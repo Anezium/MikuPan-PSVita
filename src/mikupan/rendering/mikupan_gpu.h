@@ -56,6 +56,9 @@ typedef enum MikuPan_GPUBlendMode
     MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD,
     /* The upper byte carries GS FIX until GPUSetBlendMode decodes it. */
     MIKUPAN_GPU_BLEND_FIXED_ALPHA,
+    /* Ensure >= 32-bit width on short-enum ABIs (e.g. arm-vita-eabi) so
+     * packed GS FIX bits 8..15 are never truncated. */
+    MIKUPAN_GPU_BLEND_FORCE_U32 = 0x7fffffff,
 } MikuPan_GPUBlendMode;
 
 typedef enum MikuPan_GSAlphaMode

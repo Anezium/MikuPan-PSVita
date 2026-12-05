@@ -494,7 +494,10 @@ void ShadowModelMesh(u_int *prim)
                 break;
             }
 
-            MikuPan_RenderShadowSilhouettePrepared(vuvnprim, prim, GetPreparedShadowPositions(vuvnprim, read_p));
+            if (MikuPan_IsShadowEnabled())
+            {
+                MikuPan_RenderShadowSilhouettePrepared(vuvnprim, prim, GetPreparedShadowPositions(vuvnprim, read_p));
+            }
 
             read_p[0] = 0x14000000 | ((u_int) SHADOWDRAWTYPE0 >> 3);
             read_p[1] = 0x17000000;
@@ -514,9 +517,12 @@ void ShadowModelMesh(u_int *prim)
                 break;
             }
 
-            MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER *) vuvnprim,
-                (SGDPROCUNITHEADER *) prim,
-                GetPreparedShadowPositions(vuvnprim, read_p));
+            if (MikuPan_IsShadowEnabled())
+            {
+                MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER *) vuvnprim,
+                    (SGDPROCUNITHEADER *) prim,
+                    GetPreparedShadowPositions(vuvnprim, read_p));
+            }
 
             read_p[0] = 0x14000000 | ((u_int) SHADOWDRAWTYPE2 >> 3);
             read_p[1] = 0x17000000;
@@ -528,7 +534,10 @@ void ShadowModelMesh(u_int *prim)
             FlushModel(0);
             break;
         case 0x80:
-            MikuPan_RenderShadowSilhouette0x80(vuvnprim, prim);
+            if (MikuPan_IsShadowEnabled())
+            {
+                MikuPan_RenderShadowSilhouette0x80(vuvnprim, prim);
+            }
 
             AppendDmaTag((u_int) &prim[4], prim[2]);
             AppendDmaTag((u_int) & ((u_char *) vuvnprim)[16],
@@ -544,7 +553,10 @@ void ShadowModelMesh(u_int *prim)
             FlushModel(0);
             break;
         case 0x82:
-            MikuPan_RenderMeshType0x82(vuvnprim, prim);
+            if (MikuPan_IsShadowEnabled())
+            {
+                MikuPan_RenderMeshType0x82(vuvnprim, prim);
+            }
 
             AppendDmaTag((u_int) & ((u_char *) vuvnprim)[16],
                          ((u_char *) vuvnprim)[12]);

@@ -3175,7 +3175,7 @@ void SetForcusDepth2(/* s0 16 */ EFFECT_CONT *ec)
 void MakeRDither3()
 {
 	/* 0x0(sp) */ u_char pat[16384];
-	/* 0x4000(sp) */ u_int pal[256];
+	/* 0x4000(sp) */ u_int pal[512] = {0}; /* 16x32 PSMCT32 load below reads 512 uint32s */
 	/* a3 7 */ int i;
 	// /* f0 38 */ float r;
 	// /* f0 38 */ float r;

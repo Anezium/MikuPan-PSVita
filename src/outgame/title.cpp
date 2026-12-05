@@ -2670,7 +2670,7 @@ void InitOutDither()
 void MakeOutDither()
 {
     u_char pat[0x4000];
-    u_int pal[0x100];
+    u_int pal[0x200] = {0}; /* 16x32 PSMCT32 load below reads 512 uint32s */
     int i;
     static sceGsLoadImage gs_limage1;
     static sceGsLoadImage gs_limage2;

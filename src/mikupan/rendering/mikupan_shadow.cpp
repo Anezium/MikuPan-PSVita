@@ -501,6 +501,10 @@ void MikuPan_SetShadowReceiverDebugViewEnabled(int enabled)
 
 void MikuPan_ShadowDebugProbeTexture(void)
 {
+#ifdef __vita__
+    g_shadow_debug.probe_valid = 0;
+    return;
+#else
     /* Static (not stack) so the largest resolution doesn't overflow the stack. */
     static unsigned char pixels[SHADOW_FBO_MAX_SIZE * SHADOW_FBO_MAX_SIZE];
     int nonzero = 0;
@@ -539,6 +543,7 @@ void MikuPan_ShadowDebugProbeTexture(void)
         (float)nonzero / (float)total;
     g_shadow_debug.probe_average =
         (float)sum / (float)(total * 255);
+#endif
 }
 
 MIKUPAN_NAMESPACE_END

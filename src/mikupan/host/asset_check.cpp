@@ -38,6 +38,23 @@ static bool ReadAt(SDL_IOStream* io, uint64_t offset, void* buffer, size_t size)
 
 bool RegionOfIndexSize(int64_t size, Region* region)
 {
+#if defined(MIKUPAN_SINGLE_REGION_US)
+    const int64_t us_size = int64_t(MikuPanHost::GetUsEngine().file_count()) * int64_t(kIndexEntrySize);
+    if (size == us_size)
+    {
+        *region = Region::US;
+        return true;
+    }
+    return false;
+#elif defined(MIKUPAN_SINGLE_REGION_EU)
+    const int64_t eu_size = int64_t(MikuPanHost::GetEuEngine().file_count()) * int64_t(kIndexEntrySize);
+    if (size == eu_size)
+    {
+        *region = Region::EU;
+        return true;
+    }
+    return false;
+#else
     for (const Engine* engine :
          {&MikuPanHost::GetUsEngine(), &MikuPanHost::GetEuEngine()})
     {
@@ -49,6 +66,7 @@ bool RegionOfIndexSize(int64_t size, Region* region)
     }
 
     return false;
+#endif
 }
 
 GameDataCheck CheckGameData(SDL_IOStream* index, SDL_IOStream* archive,
@@ -88,8 +106,14 @@ GameDataCheck CheckGameData(SDL_IOStream* index, SDL_IOStream* archive,
     /// An archive of the other release may still be large enough for this
     /// index, so look at an entry that can be recognized: the message bank
     /// starts with a table of offsets into itself.
+#if defined(MIKUPAN_SINGLE_REGION_US)
+    const Engine& engine = MikuPanHost::GetUsEngine();
+#elif defined(MIKUPAN_SINGLE_REGION_EU)
+    const Engine& engine = MikuPanHost::GetEuEngine();
+#else
     const Engine& engine = *region == Region::EU ? MikuPanHost::GetEuEngine()
                                                  : MikuPanHost::GetUsEngine();
+#endif
     const unsigned char* entry =
         &header[size_t(engine.message_file) * kIndexEntrySize];
     const uint64_t start = uint64_t(Read32(entry)) * kSectorSize;

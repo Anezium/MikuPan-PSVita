@@ -15,7 +15,12 @@
 #include "SDL3/SDL_timer.h"
 #include <string.h>
 
+#ifdef MIKUPAN_BOUNDED_MESH_SCRATCH
+#include <stdlib.h>
+#define MIKUPAN_MESH_BUFFER_CAPACITY (64 * 1024)
+#else
 #define MIKUPAN_MESH_BUFFER_CAPACITY (1024 * 1024)
+#endif
 
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -42,9 +47,38 @@ typedef struct
     float uvs    [MIKUPAN_MESH_BUFFER_CAPACITY];
 } MikuPan_MeshBuffers0x2;
 
+#ifdef MIKUPAN_BOUNDED_MESH_SCRATCH
+static MikuPan_MeshBuffers0x32 *g_mesh_buffers_0x32_ptr = NULL;
+static MikuPan_MeshBuffers0x82 *g_mesh_buffers_0x82_ptr = NULL;
+static MikuPan_MeshBuffers0x2  *g_mesh_buffers_0x2_ptr  = NULL;
+
+static MikuPan_MeshBuffers0x32 &MikuPan_GetMeshBuffers0x32(void)
+{
+    if (!g_mesh_buffers_0x32_ptr)
+        g_mesh_buffers_0x32_ptr = (MikuPan_MeshBuffers0x32 *)calloc(1, sizeof(*g_mesh_buffers_0x32_ptr));
+    return *g_mesh_buffers_0x32_ptr;
+}
+static MikuPan_MeshBuffers0x82 &MikuPan_GetMeshBuffers0x82(void)
+{
+    if (!g_mesh_buffers_0x82_ptr)
+        g_mesh_buffers_0x82_ptr = (MikuPan_MeshBuffers0x82 *)calloc(1, sizeof(*g_mesh_buffers_0x82_ptr));
+    return *g_mesh_buffers_0x82_ptr;
+}
+static MikuPan_MeshBuffers0x2 &MikuPan_GetMeshBuffers0x2(void)
+{
+    if (!g_mesh_buffers_0x2_ptr)
+        g_mesh_buffers_0x2_ptr = (MikuPan_MeshBuffers0x2 *)calloc(1, sizeof(*g_mesh_buffers_0x2_ptr));
+    return *g_mesh_buffers_0x2_ptr;
+}
+
+#define g_mesh_buffers_0x32 (MikuPan_GetMeshBuffers0x32())
+#define g_mesh_buffers_0x82 (MikuPan_GetMeshBuffers0x82())
+#define g_mesh_buffers_0x2  (MikuPan_GetMeshBuffers0x2())
+#else
 static MikuPan_MeshBuffers0x32 g_mesh_buffers_0x32 = {0};
 static MikuPan_MeshBuffers0x82 g_mesh_buffers_0x82 = {0};
 static MikuPan_MeshBuffers0x2  g_mesh_buffers_0x2  = {0};
+#endif
 
 static unsigned int        g_skin_palette_buffer = 0;
 static unsigned long long  g_skin_palette_uploaded_hash = 0;
@@ -78,7 +112,6 @@ static void MikuPan_BindSkinPalette(void)
 
     MikuPan_GPUSetVertexStorageBuffer(g_skin_palette_buffer);
 }
-static float g_zero_floats[MIKUPAN_MESH_BUFFER_CAPACITY] = {0};
 
 static int MikuPan_GetMeshRenderMode()
 {
@@ -800,8 +833,8 @@ void MikuPan_RenderMeshType0x82(unsigned int *pVUVN, unsigned int *pPUHead)
                sgdMeshData->astData,
                (size_t)vertex_count * pipeline->buffers[1].attributes[0].stride);
 
-        memcpy((char *)g_mesh_buffers_0x82.colors + vertex_offset * pipeline->buffers[2].attributes[0].stride,
-               g_zero_floats,
+        memset((char *)g_mesh_buffers_0x82.colors + vertex_offset * pipeline->buffers[2].attributes[0].stride,
+               0,
                (size_t)vertex_count * pipeline->buffers[2].attributes[0].stride);
 
         sgdMeshData = (SGDVUMESHSTDATA*) &sgdMeshData->astData[vertex_count];

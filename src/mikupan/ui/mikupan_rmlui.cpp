@@ -631,12 +631,17 @@ public:
             return;
         }
 
+#ifndef __vita__
         const SDL_Rect rect = {static_cast<int>(caret_position.x),
                                static_cast<int>(caret_position.y),
                                1,
                                static_cast<int>(line_height)};
         SDL_SetTextInputArea(window, &rect, 0);
         SDL_StartTextInput(window);
+#else
+        (void)caret_position;
+        (void)line_height;
+#endif
     }
 
     void DeactivateKeyboard() override

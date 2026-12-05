@@ -1310,13 +1310,17 @@ MIKUPAN_EXTERN_C void MikuPan_ServiceMissingDataFolderDialog()
         + "\n\nSelect the folder that contains the Fatal Frame data files. "
           "The selected folder will be saved to the configuration file.";
 
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__vita__)
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
                              "File not found",
                              message.c_str(),
                              nullptr);
 #endif
 
+#ifdef __vita__
+    spdlog::error("{}", message);
+    return 0;
+#else
     const char *start = mikupan_configuration.data_folder[0] != '\0'
                             ? mikupan_configuration.data_folder
                             : nullptr;
@@ -1328,6 +1332,7 @@ MIKUPAN_EXTERN_C void MikuPan_ServiceMissingDataFolderDialog()
                              nullptr,
                              start,
                              false);
+#endif
 }
 
 void MikuPan_LoadImgHdFile()

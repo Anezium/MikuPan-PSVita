@@ -1955,14 +1955,23 @@ bool MikuPan_ResolveBasePath(const char* path, char* buffer, size_t buffer_size)
 
 u_char MikuPan_FolderExists(const char *folder)
 {
-    auto relative_path = std::filesystem::path(MikuPan_GetRelativePath(folder));
+    std::string clean_folder(folder ? folder : "");
+    const size_t wildcard = clean_folder.find('*');
+    if (wildcard != std::string::npos)
+    {
+        clean_folder = clean_folder.substr(0, wildcard);
+    }
 
-    if (!std::filesystem::is_directory(relative_path))
+    auto relative_path = std::filesystem::path(MikuPan_GetRelativePath(clean_folder.c_str()));
+    std::error_code ec;
+
+    if (!std::filesystem::is_directory(relative_path, ec))
     {
         relative_path = relative_path.remove_filename();
     }
 
-    return std::filesystem::exists(relative_path);
+    ec.clear();
+    return std::filesystem::exists(relative_path, ec) && !ec;
 }
 
 u_char MikuPan_CreateFolder(const char *folder)
@@ -1975,7 +1984,7 @@ u_char MikuPan_CreateFolder(const char *folder)
 
 int MikuPan_GetListFiles(const char *folder, MikuPan_McTblGetDir *table, int max_entries)
 {
-    std::string regex_folder(folder);
+    std::string regex_folder(folder ? folder : "");
     size_t wildcard = regex_folder.find('*');
 
     if (wildcard != std::string::npos)
@@ -1984,23 +1993,33 @@ int MikuPan_GetListFiles(const char *folder, MikuPan_McTblGetDir *table, int max
     }
 
     auto relative_path = std::filesystem::path(MikuPan_GetRelativePath(regex_folder.c_str()));
+    std::error_code ec;
 
-    if (!std::filesystem::is_directory(relative_path))
+    if (!std::filesystem::is_directory(relative_path, ec))
     {
         relative_path = relative_path.remove_filename();
     }
 
-    int i = 0;
-    for (const auto& entry : std::filesystem::directory_iterator(relative_path))
+    ec.clear();
+    if (!std::filesystem::is_directory(relative_path, ec) || ec)
     {
-        if (entry.is_directory())
+        return 0;
+    }
+
+    int i = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(relative_path, ec))
+    {
+        if (ec)
+            break;
+        std::error_code entry_ec;
+        if (entry.is_directory(entry_ec) || entry_ec)
         {
             continue;
         }
 
         if (i >= max_entries)
             break;
-        table[i].FileSizeByte = entry.file_size();
+        table[i].FileSizeByte = static_cast<unsigned int>(entry.file_size(entry_ec));
         strncpy(reinterpret_cast<char *>(table[i].EntryName), entry.path().filename().generic_string().c_str(), sizeof(table[i].EntryName));
 
         ++i;

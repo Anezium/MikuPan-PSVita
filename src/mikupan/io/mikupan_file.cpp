@@ -1319,7 +1319,7 @@ MIKUPAN_EXTERN_C void MikuPan_ServiceMissingDataFolderDialog()
 
 #ifdef __vita__
     spdlog::error("{}", message);
-    return 0;
+    return;
 #else
     const char *start = mikupan_configuration.data_folder[0] != '\0'
                             ? mikupan_configuration.data_folder

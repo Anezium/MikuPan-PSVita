@@ -1,8 +1,14 @@
 #ifndef TYPEDEFS_H 
 #define TYPEDEFS_H
 
-#ifdef _WIN32
+#if defined(_WIN32)
 #define __u_char_defined
+#elif defined(__vita__)
+#ifndef __u_long_defined
+#define __u_long_defined
+#endif
+#include <cstddef>
+#include <sys/types.h>
 #else
 #include <cstddef>
 #include <sys/types.h>
@@ -28,7 +34,11 @@
 #define MIKUPAN_PACKED_STRUCT_BEGIN
 #define MIKUPAN_PACKED_STRUCT_END
 #define MIKUPAN_PACKED __attribute__((packed))
+#ifdef __vita__
+#define MIKUPAN_OPTIMIZE_O3
+#else
 #define MIKUPAN_OPTIMIZE_O3 __attribute__((optimize("O3")))
+#endif
 #endif
 
 typedef long long s_long;
@@ -39,7 +49,7 @@ typedef int s_int;
 /// TODO: CHECK FOR PROPER IMPLEMENTATION OF MODE TI
 //typedef int s_long128 __attribute__ ((mode (TI)));
 typedef int s_long128[4];
-#ifdef _MSC_VER
+#if defined(_MSC_VER) || !defined(__SIZEOF_INT128__)
 TYPEDEF_ALIGNED(16, struct {
 	uint64_t lo;
 	uint64_t hi;
@@ -50,12 +60,17 @@ typedef unsigned int u_long128 __attribute__ ((mode (TI)));
 
 static inline u_long128 u_long128_from_u64(uint64_t value)
 {
-#ifdef _MSC_VER
+#if defined(_MSC_VER) || !defined(__SIZEOF_INT128__)
 	u_long128 result = { value, 0 };
 	return result;
 #else
 	return (u_long128)value;
 #endif
+}
+
+static inline int64_t MikuPan_PtrToI64(const void *ptr)
+{
+	return (int64_t)(uintptr_t)ptr;
 }
 
 typedef int (*sceSdTransIntrHandler)(int, void *);
@@ -66,6 +81,8 @@ typedef unsigned long long u_long;
 typedef unsigned short u_short;
 typedef unsigned char u_char;
 typedef unsigned int u_int;
+#elif defined(__vita__)
+typedef unsigned long long u_long;
 #endif
 
 typedef long long dword[2] ;
@@ -74,6 +91,7 @@ TYPEDEF_ALIGNED(16, int sceVu0IVECTOR[4]);
 TYPEDEF_ALIGNED(16, float sceVu0FVECTOR[4]);
 TYPEDEF_ALIGNED(16, float sceVu0FMATRIX[4][4]);
 
+typedef char u_long_must_be_8_bytes[(sizeof(u_long) == 8) ? 1 : -1];
 typedef char u_long128_must_be_16_bytes[(sizeof(u_long128) == 16) ? 1 : -1];
 
 typedef union {

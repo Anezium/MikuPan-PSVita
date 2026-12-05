@@ -710,7 +710,7 @@ void MikuPan_RenderSpriteTextureId2DDepthStateFiltered(
 
 static void MikuPan_RenderSprite2DGSAlphaInternal(
     sceGsTex0 *tex, float *buffer, int depth_test, int depth_write,
-    unsigned int depth_func, int nearest_sampler, unsigned long gs_alpha)
+    unsigned int depth_func, int nearest_sampler, u_long gs_alpha)
 {
     switch (gs_alpha & 0xff)
     {
@@ -769,7 +769,7 @@ static void MikuPan_RenderSprite2DGSAlphaInternal(
 }
 
 void MikuPan_RenderSprite2DGSAlpha(sceGsTex0 *tex, float *buffer,
-                                   unsigned long gs_alpha)
+                                   u_long gs_alpha)
 {
     MikuPan_RenderSprite2DGSAlphaInternal(tex, buffer, 0, 0, GL_LEQUAL, 0,
                                           gs_alpha);
@@ -777,7 +777,7 @@ void MikuPan_RenderSprite2DGSAlpha(sceGsTex0 *tex, float *buffer,
 
 void MikuPan_RenderSprite2DFilteredGSAlpha(sceGsTex0 *tex, float *buffer,
                                            int nearest_sampler,
-                                           unsigned long gs_alpha)
+                                           u_long gs_alpha)
 {
     MikuPan_RenderSprite2DGSAlphaInternal(tex, buffer, 0, 0, GL_LEQUAL,
                                           nearest_sampler, gs_alpha);
@@ -785,7 +785,7 @@ void MikuPan_RenderSprite2DFilteredGSAlpha(sceGsTex0 *tex, float *buffer,
 
 void MikuPan_RenderSprite2DDepthStateFilteredGSAlpha(
     sceGsTex0 *tex, float *buffer, int depth_test, int depth_write,
-    unsigned int depth_func, int nearest_sampler, unsigned long gs_alpha)
+    unsigned int depth_func, int nearest_sampler, u_long gs_alpha)
 {
     MikuPan_RenderSprite2DGSAlphaInternal(tex, buffer, depth_test, depth_write,
                                           depth_func, nearest_sampler,
@@ -947,7 +947,7 @@ void MikuPan_RenderSprite3DWithState(sceGsTex0* tex, float* buffer,
 }
 
 void MikuPan_RenderSprite3DWithStateGSAlpha(sceGsTex0* tex, float* buffer,
-                                            unsigned long gs_alpha)
+                                            u_long gs_alpha)
 {
     MikuPan_RenderSprite3DWithState(
         tex, buffer, MikuPan_GPUBlendModeFromGSAlpha(gs_alpha));
@@ -1321,7 +1321,7 @@ void MikuPan_RenderScreenCopyTriangles3DGSAlpha(sceGsTex0 *tex,
                                                 float *buffer,
                                                 int vertex_count,
                                                 int depth_mode,
-                                                unsigned long gs_alpha)
+                                                u_long gs_alpha)
 {
     MikuPan_RenderScreenCopyTriangles3D(
         tex, buffer, vertex_count, depth_mode,
@@ -1488,7 +1488,7 @@ void MikuPan_RenderScreenCopyTriangles3DDirectUvGSAlpha(sceGsTex0 *tex,
                                                         float *buffer,
                                                         int vertex_count,
                                                         int depth_mode,
-                                                        unsigned long gs_alpha)
+                                                        u_long gs_alpha)
 {
     if (vertex_count <= 0)
     {
@@ -1691,7 +1691,7 @@ void MikuPan_RenderScreenCopyTriangles3DScreenPosGSAlpha(sceGsTex0 *tex,
                                                          float *buffer,
                                                          int vertex_count,
                                                          int depth_mode,
-                                                         unsigned long gs_alpha)
+                                                         u_long gs_alpha)
 {
     MikuPan_RenderScreenCopyTriangles3DScreenPos(
         tex, buffer, vertex_count, depth_mode,

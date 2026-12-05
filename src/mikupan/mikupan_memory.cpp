@@ -105,7 +105,7 @@ int MikuPan_TryGetHostAddressFromPs2Address(uint64_t address, int64_t *host_addr
 
 int MikuPan_GetPs2OffsetFromHostPointer(void *ptr)
 {
-    if (!MikuPan_IsPs2MemoryPointer((int64_t) ptr))
+    if (!MikuPan_IsPs2MemoryPointer(MikuPan_PtrToI64(ptr)))
     {
         return -1;
     }

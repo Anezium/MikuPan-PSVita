@@ -244,13 +244,13 @@ void MikuPan_RenderSpriteTextureId2DDepthStateFiltered(
     float *buffer, int depth_test, int depth_write, unsigned int depth_func,
     int nearest_sampler);
 void MikuPan_RenderSprite2DGSAlpha(sceGsTex0 *tex, float *buffer,
-                                   unsigned long gs_alpha);
+                                   u_long gs_alpha);
 void MikuPan_RenderSprite2DFilteredGSAlpha(sceGsTex0 *tex, float *buffer,
                                            int nearest_sampler,
-                                           unsigned long gs_alpha);
+                                           u_long gs_alpha);
 void MikuPan_RenderSprite2DDepthStateFilteredGSAlpha(
     sceGsTex0 *tex, float *buffer, int depth_test, int depth_write,
-    unsigned int depth_func, int nearest_sampler, unsigned long gs_alpha);
+    unsigned int depth_func, int nearest_sampler, u_long gs_alpha);
 void MikuPan_RenderUntexturedSprite(float* buffer);
 void MikuPan_RenderUntexturedSpriteDepth(float* buffer);
 void MikuPan_RenderUntexturedSpriteDepthState(float *buffer, int depth_test,
@@ -260,7 +260,7 @@ void MikuPan_RenderSprite3D(sceGsTex0 *tex, float* buffer);
 void MikuPan_RenderSprite3DWithState(sceGsTex0* tex, float* buffer,
                                      MikuPan_GPUBlendMode blend_mode);
 void MikuPan_RenderSprite3DWithStateGSAlpha(sceGsTex0* tex, float* buffer,
-                                            unsigned long gs_alpha);
+                                            u_long gs_alpha);
 void MikuPan_RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex_count);
 void MikuPan_RenderUntexturedTriangles3D(float *buffer, int vertex_count,
                                        int depth_mode,
@@ -308,12 +308,12 @@ void MikuPan_RenderScreenCopyTriangles3DGSAlpha(sceGsTex0 *tex,
                                                 float *buffer,
                                                 int vertex_count,
                                                 int depth_mode,
-                                                unsigned long gs_alpha);
+                                                u_long gs_alpha);
 void MikuPan_RenderScreenCopyTriangles3DDirectUvGSAlpha(sceGsTex0 *tex,
                                                         float *buffer,
                                                         int vertex_count,
                                                         int depth_mode,
-                                                        unsigned long gs_alpha);
+                                                        u_long gs_alpha);
 void MikuPan_RenderScreenCopyTriangles3DScreenPos(sceGsTex0 *tex,
                                                    float *buffer,
                                                    int vertex_count,
@@ -323,7 +323,7 @@ void MikuPan_RenderScreenCopyTriangles3DScreenPosGSAlpha(sceGsTex0 *tex,
                                                          float *buffer,
                                                          int vertex_count,
                                                          int depth_mode,
-                                                         unsigned long gs_alpha);
+                                                         u_long gs_alpha);
 void MikuPan_RenderScreenCopyTriangles3DFeedbackModulate(sceGsTex0 *tex,
                                                          float *buffer,
                                                          int vertex_count,

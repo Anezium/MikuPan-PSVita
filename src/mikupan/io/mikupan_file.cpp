@@ -1504,7 +1504,7 @@ void MikuPan_ReadFileInArchive(int sector, int size, u_int *address)
     info_log("PS2 Address 0x%x", MikuPan_GetPs2OffsetFromHostPointer(address));
 
     std::ifstream infile(archive, std::ios::binary);
-    infile.seekg(sector * 0x800, std::ios::beg);
+    infile.seekg(static_cast<std::streamoff>(static_cast<uint64_t>(sector) * 0x800ULL), std::ios::beg);
     infile.read(reinterpret_cast<char *>(address), size);
 
     infile.close();
@@ -1670,10 +1670,10 @@ void MikuPan_BufferFile(int sector, int size, int64_t address)
 
     void *file_ptr = malloc(size);
 
-    *((int64_t *) address) = (int64_t) file_ptr;
+    *((int64_t *) address) = MikuPan_PtrToI64(file_ptr);
 
     std::ifstream infile(archive, std::ios::binary);
-    infile.seekg(sector * 0x800, std::ios::beg);
+    infile.seekg(static_cast<std::streamoff>(static_cast<uint64_t>(sector) * 0x800ULL), std::ios::beg);
     infile.read(static_cast<char *>(file_ptr), size);
 
     infile.close();

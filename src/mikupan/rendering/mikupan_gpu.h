@@ -2,7 +2,9 @@
 #ifndef MIKUPAN_GPU_H
 #define MIKUPAN_GPU_H
 
+#ifndef MIKUPAN_NO_SDL_GPU
 #include "SDL3/SDL_gpu.h"
+#endif
 #include "SDL3/SDL_video.h"
 #include "mikupan/mikupan_basictypes.h"
 #include "mikupan/mikupan_types.h"
@@ -19,9 +21,13 @@ MIKUPAN_EXTERN_C {
 /// subdirectory per format, built by cmake/shadercross.cmake). The device is
 /// created with this mask so SDL can pick any backend that consumes one of
 /// them; mikupan_shader.c loads the file matching the active device.
+#ifndef MIKUPAN_NO_SDL_GPU
 #define MIKUPAN_GPU_SHADER_FORMATS                                            \
     (SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL                   \
      | SDL_GPU_SHADERFORMAT_MSL)
+#else
+#define MIKUPAN_GPU_SHADER_FORMATS 0
+#endif
 
 typedef enum MikuPan_GPUTarget
 {
@@ -142,10 +148,14 @@ int MikuPan_GPUSupportsHdrOutput(void);
 float MikuPan_GPUGetHdrSdrWhiteLevel(void);
 float MikuPan_GPUGetHdrHeadroom(void);
 
+const char *MikuPan_GPUGetDriverName(void);
+
+#ifndef MIKUPAN_NO_SDL_GPU
 SDL_GPUDevice *MikuPan_GPUGetDevice(void);
 SDL_GPUCommandBuffer *MikuPan_GPUGetCommandBuffer(void);
 SDL_GPURenderPass *MikuPan_GPUGetRenderPass(void);
 SDL_GPUTextureFormat MikuPan_GPUGetSwapchainFormat(void);
+#endif
 
 void MikuPan_GPUBeginFrame(void);
 void MikuPan_GPUEndFrame(void);
@@ -186,7 +196,11 @@ unsigned int MikuPan_GPUCreateDepthTexture(int width, int height);
 void MikuPan_GPUReleaseTexture(unsigned int id);
 /// Raw SDL_GPUTexture handle for a texture id, or NULL. Used as an ImGui
 /// ImTextureID (the SDL_GPU3 backend expects an SDL_GPUTexture*, not the id).
+#ifndef MIKUPAN_NO_SDL_GPU
 SDL_GPUTexture *MikuPan_GPUGetTextureHandle(unsigned int id);
+#else
+void *MikuPan_GPUGetTextureHandle(unsigned int id);
+#endif
 void MikuPan_GPUSetSamplerNearestOverride(int enabled);
 void MikuPan_GPUUploadTextureRGBA8(unsigned int id, int width, int height,
                                    const void *pixels, int pitch);

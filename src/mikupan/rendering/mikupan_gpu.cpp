@@ -983,6 +983,11 @@ float MikuPan_GPUGetHdrHeadroom(void)
     return value > 1.0f ? value : 1.0f;
 }
 
+const char* MikuPan_GPUGetDriverName(void)
+{
+    return g_device ? SDL_GetGPUDeviceDriver(g_device) : NULL;
+}
+
 SDL_GPUDevice* MikuPan_GPUGetDevice(void)
 {
     return g_device;

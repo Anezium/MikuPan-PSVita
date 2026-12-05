@@ -893,8 +893,8 @@ static void MikuPan_PopulateGpuDriverList(void)
     gpu_driver_count = 1;
     gpu_driver_selected = 0;
 
-    SDL_GPUDevice* device = MikuPan_GPUGetDevice();
-    const char* active_driver = device ? SDL_GetGPUDeviceDriver(device) : NULL;
+    const char* active_driver = MikuPan_GPUGetDriverName();
+#ifndef MIKUPAN_NO_SDL_GPU
     const int n = SDL_GetNumGPUDrivers();
     for (int i = 0; i < n && gpu_driver_count <= MIKUPAN_MAX_GPU_DRIVERS; i++)
     {
@@ -926,6 +926,9 @@ static void MikuPan_PopulateGpuDriverList(void)
 
         gpu_driver_count++;
     }
+#else
+    (void) active_driver;
+#endif
 
     MikuPan_ApplyGpuDriverLabels();
 }
@@ -966,9 +969,7 @@ static void MikuPan_UiGpuBackendCombo(void)
         igEndCombo();
     }
 
-    SDL_GPUDevice* device = MikuPan_GPUGetDevice();
-    const char* active =
-        (device != NULL) ? SDL_GetGPUDeviceDriver(device) : NULL;
+    const char* active = MikuPan_GPUGetDriverName();
     igTextDisabled("Active: %s", (active != NULL)
                                      ? MikuPan_GpuDriverDisplayName(active)
                                      : "none");
@@ -2263,15 +2264,13 @@ int MikuPan_SelectGpuDriverOption(int index)
 
 const char* MikuPan_GetActiveGpuDriverLabel(void)
 {
-    SDL_GPUDevice* device = MikuPan_GPUGetDevice();
-    const char* active = (device != NULL) ? SDL_GetGPUDeviceDriver(device) : NULL;
+    const char* active = MikuPan_GPUGetDriverName();
     return active != NULL ? MikuPan_GpuDriverDisplayName(active) : "none";
 }
 
 int MikuPan_IsGpuDriverRestartPending(void)
 {
-    SDL_GPUDevice* device = MikuPan_GPUGetDevice();
-    const char* active = (device != NULL) ? SDL_GetGPUDeviceDriver(device) : NULL;
+    const char* active = MikuPan_GPUGetDriverName();
 
     return gpu_driver_names[gpu_driver_selected][0] != '\0'
            && (active == NULL

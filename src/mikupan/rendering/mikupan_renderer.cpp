@@ -498,7 +498,8 @@ SDL_AppResult MikuPan_Init()
 
     MikuPan_Setup3D();
 
-    info_log("Loaded video device: %s", SDL_GetGPUDeviceDriver(MikuPan_GPUGetDevice()));
+    const char *driver_name = MikuPan_GPUGetDriverName();
+    info_log("Loaded video device: %s", driver_name ? driver_name : "none");
 
     if (!SDL_RaiseWindow(mikupan_render.window))
     {

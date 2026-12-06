@@ -72,6 +72,8 @@ const unsigned char* movvid_rgba_ptr(MovVidHandle h, int* strideBytes)
         return nullptr;
     }
 
+    h->dec.convertPending();
+
     if (strideBytes)
     {
         *strideBytes = f->linesize[0];

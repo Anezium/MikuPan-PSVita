@@ -236,6 +236,11 @@ typedef struct AudioState
 
 //static int readMpeg(VideoDec *vd, ReadBuf *rb, StrFile *file);
 static int readMpeg(VideoDecoder *vd, ReadBuffer *rb);
+static int uploadMovFrame(VideoDecoder *vd, ReadBuffer *rb);
+#ifdef __vita__
+extern "C" void MikuPan_VitaGpuUploadTextureRGBA8Opaque(unsigned int id, int width, int height,
+                                                        const void *pixels, int pitch);
+#endif
 static int beginMovPlayback(char *name);
 static int stepMovPlayback(void);
 static void beginMovFadeIn(void);
@@ -829,6 +834,11 @@ static int stepMovPlayback(void)
         wait = target_time - t;
     }
 
+    if (decoded_frames > 0 && uploadMovFrame(&g_vd, &g_rb) < 0)
+    {
+        return 0;
+    }
+
     /*
      * If we are very late, do not try to decode an enormous backlog.
      * Rebase the movie clock to the current decoded frame.
@@ -909,6 +919,18 @@ static int readMpeg(VideoDecoder *vd, ReadBuffer *rb)
         videoDec.state = 1;
     }
 
+    rb->ptsSec = pts;
+
+    return 1;
+}
+
+/*
+ * Converts the newest decoded frame to RGBA and uploads it. Called once per
+ * presented frame, after any catch-up decoding, so frames that are decoded
+ * only to keep up with the clock skip the conversion and the upload.
+ */
+static int uploadMovFrame(VideoDecoder *vd, ReadBuffer *rb)
+{
     int strideBytes = 0;
     const unsigned char *rgba = movvid_rgba_ptr(vd->mov, &strideBytes);
 
@@ -920,9 +942,13 @@ static int readMpeg(VideoDecoder *vd, ReadBuffer *rb)
 
     rb->rgba = rgba;
     rb->strideBytes = strideBytes;
-    rb->ptsSec = pts;
 
+#ifdef __vita__
+    /* FFmpeg's RGBA output is opaque, so skip the per-upload alpha scan. */
+    MikuPan_VitaGpuUploadTextureRGBA8Opaque(vd->tex, vd->w, vd->h, rgba, strideBytes);
+#else
     MikuPan_GPUUploadTextureRGBA8(vd->tex, vd->w, vd->h, rgba, strideBytes);
+#endif
 
     return 1;
 }

@@ -42,8 +42,14 @@ struct VideoDecoder
 
     bool sentFlush = false;
 
+    /// The last decoded frame is still in `frame` and has not been converted
+    /// into `rgba` yet. Conversion waits until the frame is shown, so frames
+    /// dropped while catching up never pay for it.
+    bool rgbaPending = false;
+
     bool open(const char *path, const char **outErr);
     bool decodeOneFrame(double &outPtsSec, const char **outErr);
+    void convertPending();
     void close();
 };
 MIKUPAN_NAMESPACE_END

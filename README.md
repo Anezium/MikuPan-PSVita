@@ -1,3 +1,21 @@
+> [!NOTE]
+> **PS Vita fork.** This repository
+> ([Anezium/MikuPan-PSVita](https://github.com/Anezium/MikuPan-PSVita)) is the
+> **PS Vita engine fork** of
+> [Mikompilation/MikuPan](https://github.com/Mikompilation/MikuPan), which in
+> turn ports the 100% matching PS2 decompilation
+> [Mikompilation/Himuro](https://github.com/Mikompilation/Himuro) to PC and
+> Android.
+>
+> **All original desktop and Android engine work belongs to the Mikompilation
+> team.** This fork only carries minimal `#ifdef __vita__` patches that adapt
+> the engine to the PS Vita (ILP32 ARMv7, direct `sceGxm` rendering) so the
+> game can run natively on the console. The PS Vita game port itself — the
+> `sceGxm` backend, platform layer and VPK build — lives in the companion
+> repository that pins this fork as a submodule at `engine/MikuPan`; see
+> `vita/CMakeLists.txt` there. Everything below is the upstream MikuPan
+> documentation, kept intact.
+
 # What is MikuPan?
 MikuPan is an in progress port of Fatal Frame 1 PS2 to PC running natively, no emulation. Still very early work.
 
@@ -203,6 +221,33 @@ access to that folder.
 **Smooth 2D sprites** in renderer settings enables optional bilinear
 magnification for UI sprites. It defaults to on; use **Save Configuration**
 to retain changes. Effects and screen captures keep their original filtering.
+
+## PlayStation Vita
+
+This fork adds the minimal engine-side support the PS Vita port needs. The
+changes are small, targeted `#ifdef __vita__` patches for the console's
+ILP32 ARMv7 CPU and direct `sceGxm` rendering; the full port (GPU backend,
+platform layer, VPK packaging) lives in the companion PS Vita port repository,
+which builds this fork through its `vita/CMakeLists.txt`. What changes here:
+
+- **18 MiB bounded `MeshCache`** — the streaming mesh pool is capped at a fixed
+  budget instead of growing freely, and retired GPU blocks are reused.
+- **Per-frame render-resolution cache** — caches the active frame's render
+  resolution once per frame (`MikuPan_GetFrameRenderResolution()`) instead of
+  querying `SDL_GetWindowSizeInPixels()` inside every 2D sprite/glyph loop.
+- **RmlUi geometry cache + idle skip** — static menu geometry streams are
+  cached per handle instead of rebuilt every frame, and `context->Update()` is
+  skipped while all RmlUi documents are hidden.
+- **ILP32-safe PS2 save codec + atomic `ux0:` writes** — the save codec is
+  hardened for 32-bit `size_t`/pointer arithmetic, and saves are written
+  through `.tmp`/`.bak` with `sceIoSync` for crash safety.
+- **`SWS_FAST_BILINEAR` + O(1) audio queue** — FFmpeg colour conversion and
+  the SDL3 audio mixer use the cheap paths the Vita CPU can afford.
+- **Inline CPU skinning & camera matrix cache** — skinning is done inline on
+  the CPU (no separate pass), and camera matrices are cached per frame.
+
+To build the actual PS Vita game (`MikuPanVita.vpk`), use the companion PS
+Vita port repository, not this fork directly.
 
 # PS2 save transfer
 

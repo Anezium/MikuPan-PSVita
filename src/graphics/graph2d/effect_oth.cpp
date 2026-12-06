@@ -29,6 +29,7 @@
 #include "os/eeiop/eese.h"
 
 #include <math.h>
+#include <string.h>
 
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -1598,35 +1599,48 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
             break;
     }
 
-    Reserve2DPacket(0x1000);
+    /* The GS packet is never sent on Vita (sceDmaSend is a no-op): build it
+     * only when GL cannot draw. ps2_visible stays 0 otherwise, so the
+     * per-particle packet writes below are skipped as well. */
+#ifdef __vita__
+    const int build_ps2_packet = !can_render_gl;
+#else
+    const int build_ps2_packet = 1;
+#endif
 
-    d = (u_long *)&pbuf[ndpkt];
-
+    d = NULL;
     n = 0;
 
-    d[n++] = DMAend;
-    d[n++] = 0;
+    if (build_ps2_packet)
+    {
+        Reserve2DPacket(0x1000);
 
-    d[n++] = SCE_GIF_SET_TAG(6, SCE_GS_TRUE, SCE_GS_FALSE, 0, SCE_GIF_PACKED, 1);
-    d[n++] = SCE_GIF_PACKED_AD;
+        d = (u_long *)&pbuf[ndpkt];
 
-    d[n++] = 0;
-    d[n++] = SCE_GS_TEXFLUSH;
+        d[n++] = DMAend;
+        d[n++] = 0;
 
-    d[n++] = distortion_tex0;
-    d[n++] = SCE_GS_TEX0_1;
+        d[n++] = SCE_GIF_SET_TAG(6, SCE_GS_TRUE, SCE_GS_FALSE, 0, SCE_GIF_PACKED, 1);
+        d[n++] = SCE_GIF_PACKED_AD;
 
-    d[n++] = SCE_GS_SET_TEX1_1(1, 0, SCE_GS_LINEAR, SCE_GS_LINEAR_MIPMAP_LINEAR, 0, 0, 0);
-    d[n++] = SCE_GS_TEX1_1;
+        d[n++] = 0;
+        d[n++] = SCE_GS_TEXFLUSH;
 
-    d[n++] = treg;
-    d[n++] = SCE_GS_TEST_1;
+        d[n++] = distortion_tex0;
+        d[n++] = SCE_GS_TEX0_1;
 
-    d[n++] = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 1);
-    d[n++] = SCE_GS_ZBUF_1;
+        d[n++] = SCE_GS_SET_TEX1_1(1, 0, SCE_GS_LINEAR, SCE_GS_LINEAR_MIPMAP_LINEAR, 0, 0, 0);
+        d[n++] = SCE_GS_TEX1_1;
 
-    d[n++] = areg;
-    d[n++] = SCE_GS_ALPHA_1;
+        d[n++] = treg;
+        d[n++] = SCE_GS_TEST_1;
+
+        d[n++] = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 1);
+        d[n++] = SCE_GS_ZBUF_1;
+
+        d[n++] = areg;
+        d[n++] = SCE_GS_ALPHA_1;
+    }
 
     num = 0;
 
@@ -1652,10 +1666,18 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
                 p[1][0] = p[1][1] = p[1][2] = (rr + gg + bb) / 3.0f;
             }
 
-            EffectTransformPoint(ps2_clip_pos, local_clip, p[0]);
+            ps2_visible = 0;
+#ifdef __vita__
+            /* The GS packet is never sent on Vita (sceDmaSend is a no-op), so
+             * the PS2 clip test and packet only matter when GL cannot draw. */
+            if (!can_render_gl)
+#endif
+            {
+                EffectTransformPoint(ps2_clip_pos, local_clip, p[0]);
 
-            clip_flags = EffectGetClipFlags(ps2_clip_pos);
-            ps2_visible = (clip_flags & 0x3f) == 0;
+                clip_flags = EffectGetClipFlags(ps2_clip_pos);
+                ps2_visible = (clip_flags & 0x3f) == 0;
+            }
 
             gl_visible = ps2_visible;
 
@@ -1736,33 +1758,51 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
                         cb = MikuPan_ConvertScaleColor(EffectClampColor((int)p[1][2]));
                     }
                     int k;
+                    int v;
 
-                    for (k = 0; k < DISTORTION_PARTICLE_VERTICES; k++)
+                    /* The 12 fan vertices reuse 5 distinct points: build each
+                     * point once (each costs an out-of-line NDC conversion with
+                     * four divides) and copy it into the fan slots. */
+                    if (dtex != 0)
                     {
-                        int v = fan[k];
-                        float alpha = v == 0 ? ca : 0.0f;
+                        float corner[5][12];
 
-                        if (dtex != 0)
+                        for (v = 0; v < 5; v++)
                         {
                             EffectWriteDistortionTexturedVertex(
-                                &textured_render_buffer[render_vertices][0],
+                                corner[v],
                                 window_w, window_h,
                                 dst_x[v], dst_y[v],
                                 src_x[v], src_y[v],
                                 gl_z,
-                                cr, cg, cb, alpha);
+                                cr, cg, cb, v == 0 ? ca : 0.0f);
                         }
-                        else
+
+                        for (k = 0; k < DISTORTION_PARTICLE_VERTICES; k++)
+                        {
+                            memcpy(textured_render_buffer[render_vertices++],
+                                   corner[fan[k]], sizeof(corner[0]));
+                        }
+                    }
+                    else
+                    {
+                        float corner[5][8];
+
+                        for (v = 0; v < 5; v++)
                         {
                             EffectWriteDistortionUntexturedVertex(
-                                &untextured_render_buffer[render_vertices][0],
+                                corner[v],
                                 window_w, window_h,
                                 dst_x[v], dst_y[v],
                                 gl_z,
-                                cr, cg, cb, alpha);
+                                cr, cg, cb, v == 0 ? ca : 0.0f);
                         }
 
-                        render_vertices++;
+                        for (k = 0; k < DISTORTION_PARTICLE_VERTICES; k++)
+                        {
+                            memcpy(untextured_render_buffer[render_vertices++],
+                                   corner[fan[k]], sizeof(corner[0]));
+                        }
                     }
                 }
 
@@ -1897,9 +1937,12 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
         }
     }
 
-    d[0] = DMAend + (n - 1) / 2;
+    if (build_ps2_packet)
+    {
+        d[0] = DMAend + (n - 1) / 2;
 
-    ndpkt = ndpkt + (n + 1) / 2;
+        ndpkt = ndpkt + (n + 1) / 2;
+    }
 
     if (render_vertices > 0)
     {
@@ -1916,7 +1959,8 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
             }
             else
             {
-                MikuPan_RenderScreenCopyTriangles3D(
+                /* Types 10/11: the ghost aura. */
+                MikuPan_RenderGhostAuraScreenCopyTriangles3D(
                     (sceGsTex0 *)&distortion_tex0,
                     &textured_render_buffer[0][0],
                     render_vertices,

@@ -1861,7 +1861,8 @@ void SetDeform2(/* 0x81f8(sp) */ int type, /* f30 68 */ float rate, /* 0x81fc(sp
             &sd1.g_GsTex0,
             &render_buffer[0][0],
             render_vertices,
-            MIKUPAN_DEPTH_ALWAYS);
+            MIKUPAN_DEPTH_ALWAYS,
+            MIKUPAN_SCREEN_COPY_REASON_DEFORM);
     }
     
     pbuf[bak].ui32[0] = ndpkt + DMAend - bak - 1;
@@ -3462,6 +3463,29 @@ void SubDither3(/* s0 16 */ int type, /* f27 65 */ float alp, /* f28 66 */ float
     
     sd2.clamp_u = (int)((cx + 640.0f) * 16.0f) << 16 | (int)(cx * 16.0f);
     sd2.clamp_v = (int)((cy + 512.0f) * 16.0f) << 16 | (int)(cy * 16.0f);
+
+#ifdef __vita__
+    /*
+     * The PS2 draws the noise three times, at offsets (0,0), (64,0) and
+     * (0,64), cross-fading their alphas 120 degrees apart. Most modes here
+     * (0x41 in finder mode) take two fullscreen blended passes per layer on
+     * the GXM backend, so the three layers cost six fullscreen passes per
+     * frame on the SGX543. The three alphas always sum to 3 * alp, so draw
+     * one camera-scrolled layer carrying that summed alpha instead: two
+     * passes. The sprite path clamps vertex alpha at 0x80, so in the finder
+     * (alp 53..80) the layer runs at full texel alpha: the grain amplitude
+     * stays close to the three layers combined, the average contrast lift
+     * is a little lower, and the slow three-pattern cross-fade is dropped.
+     */
+    {
+        const float total_alpha = 3.0f * alp;
+
+        sd2.alpha = total_alpha >= 255.0f ? 255 :
+                    (!(total_alpha > 0.0f) ? 0 : (u_char)total_alpha);
+    }
+
+    SetTexDirectS2(-2, &sd2, &de2, 0);
+#else
     sd2.alpha = (SgSinf((cnf * PI) / 180.0f) + 1.0f) * alp;
 
     SetTexDirectS2(-2, &sd2, &de2, 0);
@@ -3477,6 +3501,7 @@ void SubDither3(/* s0 16 */ int type, /* f27 65 */ float alp, /* f28 66 */ float
     sd2.alpha = (SgSinf(((cnf + 240.0f) * PI) / 180.0f) + 1.0f) * alp;
 
     SetTexDirectS2(-2, &sd2, &de2, 0);
+#endif
     
     if (stop_effects == 0)
     {

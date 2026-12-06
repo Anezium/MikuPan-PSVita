@@ -41,7 +41,15 @@ MikuPan_Config mikupan_configuration = {
         0,
         "",
         0,
+#ifdef __vita__
+        /* The Blur surround costs a full scene copy, two extra GXM scenes and
+         * a 9-tap blur over the pillarbox strips every finder frame on the
+         * SGX543. Default to the PS2-style black framing; Blur stays
+         * selectable in Options. */
+        MIKUPAN_FINDER_VIEWPORT_MASK_BLACK,
+#else
         MIKUPAN_FINDER_VIEWPORT_MASK_BLUR,
+#endif
         1,
         MIKUPAN_ASPECT_AUTO,
         16.0f / 9.0f,

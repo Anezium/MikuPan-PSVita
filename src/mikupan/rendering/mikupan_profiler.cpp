@@ -12,6 +12,7 @@
 #include <string.h>
 #ifdef __vita__
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #endif
 
 /// Per-section CPU timers — accumulate time spent in each high-level area of
@@ -933,7 +934,7 @@ int MikuPan_PerfGetMeshCacheMissesFullCurrent(void)  { return g_mesh_cache_misse
 
 /* ── Vita coarse section timer ───────────────────────────────────────── */
 
-/* Fixed static state (about 130 bytes): accumulated microseconds per bucket, the
+/* Fixed static state (about 270 bytes): accumulated microseconds per bucket, the
  * open begin tick per bucket, and the frame count since the last consume.
  * Only MIKUPAN_VITA_SECT_GAME's End advances the frame counter (one game
  * begin/end pair is stamped per frame by the renderer). */
@@ -945,8 +946,30 @@ static unsigned int g_vita_sect_frames;
  * that was spent while a MENU_2D scope was open (already inside menu2d). */
 #ifdef __vita__
 static unsigned int g_vita_sect_depth[MIKUPAN_VITA_SECT_COUNT];
+/* Attributed-time snapshot of an open MikuPan_VitaSectionBeginExclusive. */
+static unsigned int g_vita_sect_attr0[MIKUPAN_VITA_SECT_COUNT];
 #endif
 static unsigned int g_vita_sect_tex_in_menu_us;
+/* Main-thread scheduling over the GAME section: run clocks the kernel
+ * charged to this thread, preemptions, and the affinity mask and CPU seen at
+ * the last GAME end. Wall time minus run time is time the thread was ready
+ * or waiting but not running inside game=. */
+static unsigned long long g_vita_game_run_us;
+static unsigned int g_vita_game_preempts;
+static unsigned int g_vita_game_cpu_mask;
+static int g_vita_game_cpu_id = -1;
+#ifdef __vita__
+static unsigned long long g_vita_game_run0;
+static unsigned int g_vita_game_preempt0;
+static int g_vita_game_info_ok;
+
+static int MikuPan_VitaReadSelfThreadInfo(SceKernelThreadInfo *info)
+{
+    memset(info, 0, sizeof(*info));
+    info->size = sizeof(*info);
+    return sceKernelGetThreadInfo(sceKernelGetThreadId(), info) >= 0;
+}
+#endif
 
 #ifdef __vita__
 
@@ -960,6 +983,15 @@ void MikuPan_VitaSectionBegin(int section)
     if (section < 0 || section >= MIKUPAN_VITA_SECT_COUNT)
     {
         return;
+    }
+
+    if (section == MIKUPAN_VITA_SECT_GAME)
+    {
+        SceKernelThreadInfo info;
+
+        g_vita_game_info_ok = MikuPan_VitaReadSelfThreadInfo(&info);
+        g_vita_game_run0 = info.runClocks;
+        g_vita_game_preempt0 = info.threadPreemptCount + info.intrPreemptCount;
     }
 
     g_vita_sect_t0[section] = sceKernelGetProcessTimeLow();
@@ -987,7 +1019,21 @@ void MikuPan_VitaSectionEnd(int section)
 
     if (section == MIKUPAN_VITA_SECT_GAME)
     {
+        SceKernelThreadInfo info;
+
         ++g_vita_sect_frames;
+
+        if (g_vita_game_info_ok && MikuPan_VitaReadSelfThreadInfo(&info))
+        {
+            /* SceKernelSysClock counts microseconds. */
+            g_vita_game_run_us += info.runClocks - g_vita_game_run0;
+            g_vita_game_preempts +=
+                (info.threadPreemptCount + info.intrPreemptCount) - g_vita_game_preempt0;
+            g_vita_game_cpu_mask = (unsigned int)info.currentCpuAffinityMask;
+            g_vita_game_cpu_id = info.currentCpuId;
+        }
+
+        g_vita_game_info_ok = 0;
     }
 }
 
@@ -1035,6 +1081,60 @@ void MikuPan_VitaSectionLeave(int section, unsigned int start_us)
         --g_vita_sect_depth[section];
     }
 }
+
+unsigned int MikuPan_VitaSectionAttributedUs(void)
+{
+    /* Same terms "other" is computed without: menu2d, mesh3d and the
+     * texslots time outside both. Unsigned wraparound cancels out in the
+     * difference taken by MikuPan_VitaSectionLeaveExclusive. */
+    return g_vita_sect_us[MIKUPAN_VITA_SECT_MENU_2D]
+         + g_vita_sect_us[MIKUPAN_VITA_SECT_MESH_3D]
+         + g_vita_sect_us[MIKUPAN_VITA_SECT_TEXSLOTS]
+         - g_vita_sect_tex_in_menu_us;
+}
+
+void MikuPan_VitaSectionLeaveExclusive(int section, unsigned int start_us,
+                                       unsigned int attributed_us)
+{
+    if (section < 0 || section >= MIKUPAN_VITA_SECT_COUNT)
+    {
+        return;
+    }
+
+    const unsigned int elapsed = sceKernelGetProcessTimeLow() - start_us;
+    const unsigned int nested = MikuPan_VitaSectionAttributedUs() - attributed_us;
+
+    /* A mesh draw timed both inside a menu scope and by its own leaf scope
+     * counts twice in the attributed total; never go below zero. */
+    if (elapsed > nested)
+    {
+        g_vita_sect_us[section] += elapsed - nested;
+    }
+}
+
+void MikuPan_VitaSectionBeginExclusive(int section)
+{
+    if (section < 0 || section >= MIKUPAN_VITA_SECT_COUNT)
+    {
+        return;
+    }
+
+    g_vita_sect_attr0[section] = MikuPan_VitaSectionAttributedUs();
+    g_vita_sect_t0[section] = sceKernelGetProcessTimeLow();
+    g_vita_sect_active[section] = 1;
+}
+
+void MikuPan_VitaSectionEndExclusive(int section)
+{
+    if (section < 0 || section >= MIKUPAN_VITA_SECT_COUNT || !g_vita_sect_active[section])
+    {
+        return;
+    }
+
+    g_vita_sect_active[section] = 0;
+    MikuPan_VitaSectionLeaveExclusive(section, g_vita_sect_t0[section],
+                                      g_vita_sect_attr0[section]);
+}
 #endif /* __vita__ */
 
 #ifdef __cplusplus
@@ -1054,6 +1154,15 @@ void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames)
     const double room_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_ROOM_3D] * inv / 1000.0;
     const double chara_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_CHARA_3D] * inv / 1000.0;
     const double shadow_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_SHADOW_3D] * inv / 1000.0;
+    const double fx01_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_FX_IG01] * inv / 1000.0;
+    const double fx2_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_FX_IG2] * inv / 1000.0;
+    const double logic_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_LOGIC] * inv / 1000.0;
+    const double fx3_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_FX_IG3] * inv / 1000.0;
+    const double hud_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_FINDER_HUD] * inv / 1000.0;
+    const double spr2d_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_SPR2D] * inv / 1000.0;
+    const double ene_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_ENE] * inv / 1000.0;
+    const double plyr_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_PLYR] * inv / 1000.0;
+    const double pht_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_PHOTO] * inv / 1000.0;
     /* TEXSLOTS time already inside menu2d or mesh3d. */
     const double tex_in_menu_ms = (double)g_vita_sect_tex_in_menu_us * inv / 1000.0;
     double other_ms = game_ms - (menu_ms + mesh_ms + (tex_ms - tex_in_menu_ms));
@@ -1063,13 +1172,28 @@ void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames)
         other_ms = 0.0;
     }
 
+    double rest_ms = other_ms - (fx01_ms + fx2_ms + logic_ms + fx3_ms + hud_ms);
+
+    if (rest_ms < 0.0)
+    {
+        rest_ms = 0.0;
+    }
+
     if (out != NULL && out_sz > 0)
     {
         snprintf(out, out_sz,
                  "vita_sections frames=%u game=%.2f menu2d=%.2f mesh3d=%.2f texslots=%.2f endframe=%.2f other=%.2f"
-                 " room3d=%.2f chara3d=%.2f shadow3d=%.2f",
+                 " room3d=%.2f chara3d=%.2f shadow3d=%.2f"
+                 " fx_ig01=%.2f fx_ig2=%.2f logic=%.2f fx_ig3=%.2f finder_hud=%.2f rest=%.2f"
+                 " ene=%.2f plyr=%.2f pht=%.2f spr2d=%.2f"
+                 " game_run=%.2f game_pre=%.1f cpu=0x%x/%d",
                  (unsigned int)window, game_ms, menu_ms, mesh_ms, tex_ms, end_ms, other_ms,
-                 room_ms, chara_ms, shadow_ms);
+                 room_ms, chara_ms, shadow_ms,
+                 fx01_ms, fx2_ms, logic_ms, fx3_ms, hud_ms, rest_ms,
+                 ene_ms, plyr_ms, pht_ms, spr2d_ms,
+                 (double)g_vita_game_run_us * inv / 1000.0,
+                 (double)g_vita_game_preempts * inv,
+                 g_vita_game_cpu_mask, g_vita_game_cpu_id);
     }
 
     for (int i = 0; i < MIKUPAN_VITA_SECT_COUNT; i++)
@@ -1083,6 +1207,8 @@ void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames)
      * scope is open, and a scope that is open must still close cleanly. */
     g_vita_sect_tex_in_menu_us = 0;
     g_vita_sect_frames = 0;
+    g_vita_game_run_us = 0;
+    g_vita_game_preempts = 0;
 }
 
 MIKUPAN_NAMESPACE_END

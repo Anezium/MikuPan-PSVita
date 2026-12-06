@@ -542,7 +542,11 @@ float SgAtan2f(float y, float x)
 
 float SgSqrtf(float len)
 {
-    return sqrt(fabs(len));
+    /* Single-precision square root: correctly rounded like the old
+     * double-precision path rounded back to float, so the result is the same
+     * bit for bit, without the float/double conversions and the slower VFP
+     * double sqrt. */
+    return sqrtf(fabsf(len));
 }
 
 float SgRSqrtf(float len)

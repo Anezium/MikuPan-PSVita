@@ -138,7 +138,14 @@ bool VideoDecoder::open(const char* path, const char** outErr)
     VDBG("Video size: %dx%d", w, h);
 
     sws = sws_getContext(w, h, dec->pix_fmt, w, h, AV_PIX_FMT_RGBA,
+#ifdef __vita__
+                         // The movie frames are converted at their native size,
+                         // so the cheaper filter costs nothing in quality and
+                         // keeps the YUV to RGBA pass off the critical path.
+                         SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+#else
                          SWS_BILINEAR, nullptr, nullptr, nullptr);
+#endif
 
     pkt = av_packet_alloc();
     frame = av_frame_alloc();

@@ -1693,6 +1693,72 @@ static std::filesystem::path MikuPan_RmlSaveLoadOriginalPreviewPath(
     return directory / "MikuPanPreviewCache" / filename;
 }
 
+/// Cleans up after a crash that interrupted a save. A `<slot>.tmp` left behind
+/// is dropped, and a slot that only survived as `<slot>.bak` is restored, so the
+/// scan below always sees the last fully written version of every save.
+static void MikuPan_RmlSaveLoadRepairSlots(const std::filesystem::path& directory)
+{
+    std::error_code error;
+    std::filesystem::directory_iterator iterator(directory, error);
+    std::filesystem::directory_iterator end;
+    std::vector<std::filesystem::path> stale;
+    std::vector<std::filesystem::path> backups;
+    for (; !error && iterator != end; iterator.increment(error))
+    {
+        if (!iterator->is_regular_file(error))
+        {
+            error.clear();
+            continue;
+        }
+
+        const std::filesystem::path path = iterator->path();
+        const std::string name = MikuPanSave::PathUtf8(path.filename());
+        if (name.size() <= 4)
+        {
+            continue;
+        }
+
+        const std::size_t suffix = name.size() - 4;
+        std::filesystem::path slot = path;
+        slot.replace_extension();
+        if (!MikuPan_RmlSaveLoadIsSaveFilename(directory, slot))
+        {
+            continue;
+        }
+
+        if (name.compare(suffix, 4, ".tmp") == 0)
+        {
+            stale.push_back(path);
+        }
+        else if (name.compare(suffix, 4, ".bak") == 0)
+        {
+            backups.push_back(path);
+        }
+    }
+
+    for (const auto& path : stale)
+    {
+        std::error_code remove_error;
+        std::filesystem::remove(path, remove_error);
+    }
+
+    for (const auto& backup : backups)
+    {
+        std::filesystem::path slot = backup;
+        slot.replace_extension();
+        std::error_code exists_error;
+        if (std::filesystem::exists(slot, exists_error) || exists_error)
+        {
+            // The slot itself is the newer of the two, so the backup is only
+            // interesting when the slot never made it to the card.
+            continue;
+        }
+
+        std::error_code restore_error;
+        std::filesystem::rename(backup, slot, restore_error);
+    }
+}
+
 static void MikuPan_RmlSaveLoadScan(void)
 {
     g_save_load.entries.clear();
@@ -1701,6 +1767,8 @@ static void MikuPan_RmlSaveLoadScan(void)
     std::error_code error;
     std::filesystem::create_directories(directory, error);
     error.clear();
+
+    MikuPan_RmlSaveLoadRepairSlots(directory);
 
     MikuPan_RmlSaveLoadRequestAllChapterCards(directory);
     MikuPan_RmlSaveLoadRequestFilmHeader(directory);
@@ -1721,7 +1789,21 @@ static void MikuPan_RmlSaveLoadScan(void)
         MikuPanSaveEntry entry;
         if (!MikuPan_RmlSaveLoadReadHeader(directory_entry.path(), entry.header))
         {
-            continue;
+            // The atomic writer keeps the previous version next to every slot, so
+            // a slot with a damaged header is restored from it instead of
+            // disappearing from the list.
+            const std::filesystem::path backup =
+                MikuPanSave::SaveBackupPath(directory_entry.path());
+            std::error_code backup_error;
+            if (!std::filesystem::is_regular_file(backup, backup_error)
+                || !MikuPan_RmlSaveLoadReadHeader(backup, entry.header))
+            {
+                continue;
+            }
+
+            std::error_code promote_error;
+            std::filesystem::remove(directory_entry.path(), promote_error);
+            std::filesystem::rename(backup, directory_entry.path(), promote_error);
         }
 
         entry.path = directory_entry.path();
@@ -2414,16 +2496,10 @@ static bool MikuPan_RmlSaveLoadWrite(const std::filesystem::path& path)
     mcMakeHeaderFile();
     mcMakeSaveFile(mc_ctrl.work_addr, MC_FILE_GAMEDATA1);
 
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    if (!output)
-    {
-        MikuPan_RmlSaveLoadSetStatus(MikuPan_RmlSaveLoadTr(kSaveLoadStrCouldNotOpenSave), true);
-        return false;
-    }
-
-    output.write(reinterpret_cast<const char*>(mc_ctrl.work_addr), mc_game_size);
-    output.close();
-    if (!output)
+    std::string write_error;
+    if (!MikuPanSave::WriteSaveFileAtomically(path, mc_ctrl.work_addr,
+                                              static_cast<size_t>(mc_game_size),
+                                              write_error))
     {
         MikuPan_RmlSaveLoadSetStatus(MikuPan_RmlSaveLoadTr(kSaveLoadStrCouldNotWriteSave), true);
         return false;
@@ -2472,6 +2548,49 @@ static bool MikuPan_RmlSaveLoadWrite(const std::filesystem::path& path)
     return true;
 }
 
+enum class MikuPanSaveLoadSlotResult
+{
+    Ok,
+    InvalidSize,
+    CannotOpen,
+    CannotRead,
+    Corrupt
+};
+
+static MikuPanSaveLoadSlotResult MikuPan_RmlSaveLoadLoadSlot(
+    const std::filesystem::path& path)
+{
+    std::error_code error;
+    const uintmax_t size = std::filesystem::file_size(path, error);
+    if (error || size == 0 || size > mc_game_size)
+    {
+        return MikuPanSaveLoadSlotResult::InvalidSize;
+    }
+
+    std::memset(mc_ctrl.work_addr, 0, mc_game_size);
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+    {
+        return MikuPanSaveLoadSlotResult::CannotOpen;
+    }
+
+    input.read(reinterpret_cast<char*>(mc_ctrl.work_addr),
+               static_cast<std::streamsize>(size));
+    if (!input)
+    {
+        return MikuPanSaveLoadSlotResult::CannotRead;
+    }
+
+    mc_ctrl.rw.header_flg = 0;
+    mc_ctrl.rw.size = static_cast<int>(size);
+    if (mcSetLoadFile(mc_ctrl.work_addr, MC_FILE_GAMEDATA1) != 0)
+    {
+        return MikuPanSaveLoadSlotResult::Corrupt;
+    }
+
+    return MikuPanSaveLoadSlotResult::Ok;
+}
+
 static bool MikuPan_RmlSaveLoadRead(const MikuPanSaveEntry& entry)
 {
     if (!g_save_load.mc_active || mc_ctrl.work_addr == nullptr
@@ -2481,36 +2600,41 @@ static bool MikuPan_RmlSaveLoadRead(const MikuPanSaveEntry& entry)
         return false;
     }
 
-    std::error_code error;
-    const uintmax_t size = std::filesystem::file_size(entry.path, error);
-    if (error || size == 0 || size > mc_game_size)
+    MikuPanSaveLoadSlotResult result = MikuPan_RmlSaveLoadLoadSlot(entry.path);
+    if (result != MikuPanSaveLoadSlotResult::Ok)
     {
-        MikuPan_RmlSaveLoadSetStatus(MikuPan_RmlSaveLoadTr(kSaveLoadStrInvalidSize), true);
-        return false;
+        // The atomic writer keeps the previous version next to every slot, so a
+        // slot damaged by an interrupted write can still be loaded from it.
+        const std::filesystem::path backup =
+            MikuPanSave::SaveBackupPath(entry.path);
+        std::error_code backup_error;
+        if (std::filesystem::is_regular_file(backup, backup_error)
+            && MikuPan_RmlSaveLoadLoadSlot(backup)
+                   == MikuPanSaveLoadSlotResult::Ok)
+        {
+            std::error_code promote_error;
+            std::filesystem::remove(entry.path, promote_error);
+            std::filesystem::rename(backup, entry.path, promote_error);
+            result = MikuPanSaveLoadSlotResult::Ok;
+        }
     }
 
-    std::memset(mc_ctrl.work_addr, 0, mc_game_size);
-    std::ifstream input(entry.path, std::ios::binary);
-    if (!input)
+    switch (result)
     {
-        MikuPan_RmlSaveLoadSetStatus(MikuPan_RmlSaveLoadTr(kSaveLoadStrCouldNotOpenSave), true);
-        return false;
-    }
-
-    input.read(reinterpret_cast<char*>(mc_ctrl.work_addr),
-               static_cast<std::streamsize>(size));
-    if (!input)
-    {
-        MikuPan_RmlSaveLoadSetStatus(MikuPan_RmlSaveLoadTr(kSaveLoadStrCouldNotReadSave), true);
-        return false;
-    }
-
-    mc_ctrl.rw.header_flg = 0;
-    mc_ctrl.rw.size = static_cast<int>(size);
-    if (mcSetLoadFile(mc_ctrl.work_addr, MC_FILE_GAMEDATA1) != 0)
-    {
-        MikuPan_RmlSaveLoadSetStatus(MikuPan_RmlSaveLoadTr(kSaveLoadStrCorrupt), true);
-        return false;
+        case MikuPanSaveLoadSlotResult::Ok:
+            break;
+        case MikuPanSaveLoadSlotResult::InvalidSize:
+            MikuPan_RmlSaveLoadSetStatus(MikuPan_RmlSaveLoadTr(kSaveLoadStrInvalidSize), true);
+            return false;
+        case MikuPanSaveLoadSlotResult::CannotOpen:
+            MikuPan_RmlSaveLoadSetStatus(MikuPan_RmlSaveLoadTr(kSaveLoadStrCouldNotOpenSave), true);
+            return false;
+        case MikuPanSaveLoadSlotResult::CannotRead:
+            MikuPan_RmlSaveLoadSetStatus(MikuPan_RmlSaveLoadTr(kSaveLoadStrCouldNotReadSave), true);
+            return false;
+        case MikuPanSaveLoadSlotResult::Corrupt:
+            MikuPan_RmlSaveLoadSetStatus(MikuPan_RmlSaveLoadTr(kSaveLoadStrCorrupt), true);
+            return false;
     }
 
     mcSetHeaderFile();

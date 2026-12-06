@@ -20,6 +20,15 @@ namespace
 constexpr std::array<size_t, 30> ps2_sizes = {
     32,   16,   28,   320,  136, 1024, 4288, 20,  96,  48,  250, 250, 200, 200,   5,
     1200, 1344, 4000, 3600, 42,  5,    24,   860, 208, 216, 2,   320, 284, 25600, 540960};
+
+/// The block table mirrors the PS2 EE save layout, so the codec only needs the
+/// 64-bit integers the EE ABI uses to stay 8 bytes wide. Pointer width is free
+/// to differ: every host offset comes from `offsetof()`/`sizeof()` on the
+/// native structures, which is what makes the same conversion work on ILP32
+/// (Vita) and LP64 (desktop) builds. Blocks whose native size changes with the
+/// ABI are handled by explicit span tables (`MAP_WRK`, `AREA_WRK`,
+/// `WANDER_SOUL_WRK`) or skipped entirely (`ENE_WRK`).
+static_assert(sizeof(u_long) == 8, "The save codec stores 64-bit u_long fields.");
 struct Ps2Room
 {
     uint32_t room, furniture[30];
@@ -69,6 +78,20 @@ size_t Offset(unsigned b, bool native, bool legacy = false)
     return o;
 }
 size_t Align(size_t n) { return (n + 3) & ~size_t(3); }
+
+/// The conversion tables mix fixed PS2 offsets with host `offsetof()` values, so
+/// they rely on `mc_gamedata_str` describing the native blocks the codec indexes.
+/// They also rely on a native image being recognisable from its length alone,
+/// which fails if a native layout ever collides with the PS2 or the previous
+/// native size.
+bool LayoutConsistent(std::string &error)
+{
+    if (mc_gamedata_str_num != ps2_sizes.size())
+        return Fail(error, "Gameplay save block table is incomplete.");
+    if (NativeSize() == Ps2Size || NativeSize() - 160 == Ps2Size)
+        return Fail(error, "Save layout cannot be told apart from the PS2 format.");
+    return true;
+}
 struct Span
 {
     size_t ps2, host, size;
@@ -195,8 +218,8 @@ Bytes EmptySlot(size_t size)
 }
 bool Validate(const Bytes &d, std::string &error)
 {
-    if (sizeof(void *) != 8)
-        return Fail(error, "Save conversion requires a 64-bit build.");
+    if (!LayoutConsistent(error))
+        return false;
     size_t old = NativeSize() - 160;
     if (d.size() != Ps2Size && d.size() != NativeSize() && d.size() != old)
         return Fail(error, "Unknown gameplay save size/version.");

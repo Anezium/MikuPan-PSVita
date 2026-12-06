@@ -112,21 +112,9 @@ void Write(const fs::path& p, const Bytes& bytes, bool exclusive = false)
 }
 void SyncDirectory(const fs::path& path)
 {
-#ifndef _WIN32
-    int fd = open(path.c_str(), O_RDONLY | O_DIRECTORY);
-    if (fd < 0)
-    {
-        throw std::runtime_error("Cannot sync save directory.");
-    }
-    const int result = fsync(fd);
-    const int error = errno;
-    close(fd);
-    // Some removable/network filesystems cannot flush directory handles.
-    if (result != 0 && error != EINVAL && error != ENOTSUP)
-    {
-        throw std::runtime_error("Cannot sync save directory.");
-    }
-#endif
+    // Best effort by design: a filesystem that cannot flush a directory handle
+    // must never roll back an otherwise finished save transfer.
+    MikuPanSave::SyncSaveDirectory(path);
 }
 Folder Fresh(const Folder& source, bool ps2, SaveRegion region)
 {

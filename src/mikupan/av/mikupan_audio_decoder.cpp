@@ -97,11 +97,18 @@ bool MikupanAudioDecoder::findStartCode(uint8_t sid)
     return false;
 }
 
-static size_t findSig(const std::vector<uint8_t>& b, const char sig[4])
+static size_t findSig(const MikupanByteQueue& b, const char sig[4])
 {
-    for (size_t i = 0; i + 4 <= b.size(); i++)
+    if (b.Size() < 4)
     {
-        if (!memcmp(&b[i], sig, 4))
+        return SIZE_MAX;
+    }
+
+    const uint8_t* data = b.Data();
+    const size_t size = b.Size();
+    for (size_t i = 0; i + 4 <= size; i++)
+    {
+        if (!memcmp(data + i, sig, 4))
         {
             return i;
         }
@@ -151,24 +158,24 @@ bool MikupanAudioDecoder::readNextPrivateStream1PES()
         return true;
     }
 
-    std::vector<uint8_t> payload(payloadLen);
+    // Reused across packet reads so decoding a movie does not allocate per PES.
+    payloadScratch_.resize(static_cast<size_t>(payloadLen));
 
-    if (!readN(payload.data(), payloadLen))
+    if (!readN(payloadScratch_.data(), static_cast<size_t>(payloadLen)))
     {
         return false;
     }
 
     /* saltar prefijo FF A0 00 00 */
+    size_t skip = 0;
+    const uint8_t* payload = payloadScratch_.data();
     if (payloadLen >= 4 && payload[0] == 0xFF && payload[1] == 0xA0
         && payload[2] == 0x00 && payload[3] == 0x00)
     {
-        payload.erase(payload.begin(), payload.begin() + 4);
+        skip = 4;
     }
 
-    size_t old = payloadAcc_.size();
-    payloadAcc_.resize(old + payload.size());
-
-    memcpy(payloadAcc_.data() + old, payload.data(), payload.size());
+    payloadAcc_.Append(payload + skip, static_cast<size_t>(payloadLen) - skip);
 
     return true;
 }
@@ -180,25 +187,25 @@ void MikupanAudioDecoder::parseAccumulatedPayload()
         if (!haveHeader_)
         {
             size_t p = findSig(payloadAcc_, "SShd");
-            if (p == SIZE_MAX || p + 32 > payloadAcc_.size())
+            if (p == SIZE_MAX || p + 32 > payloadAcc_.Size())
             {
                 return;
             }
 
+            const uint8_t* acc = payloadAcc_.Data();
             size_t o = p + 8;
 
-            header_.type = rd_le32(&payloadAcc_[o]);
+            header_.type = rd_le32(acc + o);
             o += 4;
-            header_.rate = rd_le32(&payloadAcc_[o]);
+            header_.rate = rd_le32(acc + o);
             o += 4;
-            header_.channels = rd_le32(&payloadAcc_[o]);
+            header_.channels = rd_le32(acc + o);
             o += 4;
-            header_.interleave = rd_le32(&payloadAcc_[o]);
+            header_.interleave = rd_le32(acc + o);
 
             haveHeader_ = true;
 
-            payloadAcc_.erase(payloadAcc_.begin(),
-                              payloadAcc_.begin() + o + 12);
+            payloadAcc_.Consume(o + 12);
 
             info_log("[AUDIO] type=%u rate=%u ch=%u interleave=%u",
                      header_.type, header_.rate, header_.channels,
@@ -210,34 +217,31 @@ void MikupanAudioDecoder::parseAccumulatedPayload()
         if (!haveBody_)
         {
             size_t p = findSig(payloadAcc_, "SSbd");
-            if (p == SIZE_MAX || p + 8 > payloadAcc_.size())
+            if (p == SIZE_MAX || p + 8 > payloadAcc_.Size())
             {
                 return;
             }
 
-            bodyRemaining_ = rd_le32(&payloadAcc_[p + 4]);
+            bodyRemaining_ = rd_le32(payloadAcc_.Data() + p + 4);
             haveBody_ = true;
 
-            payloadAcc_.erase(payloadAcc_.begin(), payloadAcc_.begin() + p + 8);
+            payloadAcc_.Consume(p + 8);
 
             info_log("[AUDIO] audio bytes: %u", bodyRemaining_);
 
             continue;
         }
 
-        if (!bodyRemaining_ || payloadAcc_.empty())
+        if (!bodyRemaining_ || payloadAcc_.Empty())
         {
             return;
         }
 
-        size_t take = std::min((size_t) bodyRemaining_, payloadAcc_.size());
+        size_t take = std::min((size_t) bodyRemaining_, payloadAcc_.Size());
 
-        size_t old = rawAudio_.size();
-        rawAudio_.resize(old + take);
+        rawAudio_.Append(payloadAcc_.Data(), take);
 
-        std::memcpy(rawAudio_.data() + old, payloadAcc_.data(), take);
-
-        payloadAcc_.erase(payloadAcc_.begin(), payloadAcc_.begin() + take);
+        payloadAcc_.Consume(take);
 
         bodyRemaining_ -= take;
 
@@ -259,22 +263,20 @@ void MikupanAudioDecoder::convertRawToPCM()
     }
 
     size_t frame = inter * 2;
-    size_t usable = (rawAudio_.size() / frame) * frame;
+    size_t usable = (rawAudio_.Size() / frame) * frame;
 
     if (!usable)
     {
         return;
     }
 
-    size_t prev = pcmOut_.size();
-    pcmOut_.resize(prev + usable);
-
-    uint8_t* dst = pcmOut_.data() + prev;
+    const uint8_t* raw = rawAudio_.Data();
+    uint8_t* dst = pcmOut_.AppendUninitialised(usable);
 
     for (size_t b = 0; b < usable; b += frame)
     {
-        uint8_t* L = rawAudio_.data() + b;
-        uint8_t* R = rawAudio_.data() + b + inter;
+        const uint8_t* L = raw + b;
+        const uint8_t* R = raw + b + inter;
 
         for (size_t i = 0; i < inter; i += 2)
         {
@@ -285,7 +287,7 @@ void MikupanAudioDecoder::convertRawToPCM()
         }
     }
 
-    rawAudio_.erase(rawAudio_.begin(), rawAudio_.begin() + usable);
+    rawAudio_.Consume(usable);
 }
 
 bool MikupanAudioDecoder::pump(size_t minBytes)
@@ -299,7 +301,7 @@ bool MikupanAudioDecoder::pump(size_t minBytes)
         return false;
     }
 
-    while (pcmOut_.size() < minBytes && !eof_)
+    while (pcmOut_.Size() < minBytes && !eof_)
     {
         if (!readNextPrivateStream1PES())
         {
@@ -309,16 +311,14 @@ bool MikupanAudioDecoder::pump(size_t minBytes)
         parseAccumulatedPayload();
     }
 
-    return !pcmOut_.empty();
+    return !pcmOut_.Empty();
 }
 
 size_t MikupanAudioDecoder::pop(uint8_t* dst, size_t maxBytes)
 {
-    size_t n = std::min(maxBytes, pcmOut_.size());
+    size_t n = std::min(maxBytes, pcmOut_.Size());
 
-    std::memcpy(dst, pcmOut_.data(), n);
-
-    pcmOut_.erase(pcmOut_.begin(), pcmOut_.begin() + n);
+    pcmOut_.Read(dst, n);
 
     return n;
 }

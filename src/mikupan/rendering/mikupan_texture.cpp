@@ -573,18 +573,13 @@ static void MikuPan_RenderPhotoTextureInfo(MikuPan_TextureInfo *texture_info,
 
     float tl[4] = {0};
     float br[4] = {0};
+    float render_w;
+    float render_h;
+    MikuPan_GetFrameRenderResolution(&render_w, &render_h);
     MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(
-        tl,
-        (float)MikuPan_GetRenderResolutionWidth(),
-        (float)MikuPan_GetRenderResolutionHeight(),
-        (float)x,
-        (float)y);
+        tl, render_w, render_h, (float)x, (float)y);
     MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(
-        br,
-        (float)MikuPan_GetRenderResolutionWidth(),
-        (float)MikuPan_GetRenderResolutionHeight(),
-        (float)(x + w),
-        (float)(y + h));
+        br, render_w, render_h, (float)(x + w), (float)(y + h));
 
     const float a = MikuPan_ConvertScaleColor(alpha);
     const float verts[6][12] = {
@@ -711,18 +706,13 @@ static void MikuPan_RenderPhotoDebugRect(int x, int y, int w, int h,
         return;
     }
 
+    float render_w;
+    float render_h;
+    MikuPan_GetFrameRenderResolution(&render_w, &render_h);
     MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(
-        tl,
-        (float)MikuPan_GetRenderResolutionWidth(),
-        (float)MikuPan_GetRenderResolutionHeight(),
-        (float)x,
-        (float)y);
+        tl, render_w, render_h, (float)x, (float)y);
     MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(
-        br,
-        (float)MikuPan_GetRenderResolutionWidth(),
-        (float)MikuPan_GetRenderResolutionHeight(),
-        (float)(x + w),
-        (float)(y + h));
+        br, render_w, render_h, (float)(x + w), (float)(y + h));
 
     const float verts[4][8] = {
         {r, g, b, a, tl[0], tl[1], 0.0f, 1.0f},

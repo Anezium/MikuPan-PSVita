@@ -2130,6 +2130,10 @@ static void DispSprDInternal(DISP_SPRT *s,
 
     float* render_buffer = (float*)&pbuf[ndpkt];
     float ndc[2] = { 0.0f, 0.0f };
+    float render_w;
+    float render_h;
+
+    MikuPan_GetFrameRenderResolution(&render_w, &render_h);
 
     for (i = 0; i < 4; i++)
     {
@@ -2144,8 +2148,7 @@ static void DispSprDInternal(DISP_SPRT *s,
         pbuf[ndpkt++].fl32[3] = (float) ma / 128.0f;
 
         MikuPan_ConvertPs2HalfScreenCoordToNDCMaintainAspectRatio(ndc,
-            (float)MikuPan_GetRenderResolutionWidth(), (float)MikuPan_GetRenderResolutionHeight(),
-            x2[i], y2[i]);
+            render_w, render_h, x2[i], y2[i]);
 
         pbuf[ndpkt].fl32[0] = ndc[0];
         pbuf[ndpkt].fl32[1] = ndc[1];
@@ -2532,6 +2535,10 @@ void DispSqrD(DISP_SQAR *s)
         | SCE_GS_XYZF2 << (4 * 7);
 
     float ndc[2] = { 0.0f, 0.0f };
+    float render_w;
+    float render_h;
+
+    MikuPan_GetFrameRenderResolution(&render_w, &render_h);
 
     float* render_buffer = (float*)&pbuf[ndpkt];
 
@@ -2543,8 +2550,7 @@ void DispSqrD(DISP_SQAR *s)
         pbuf[ndpkt++].fl32[3] = MikuPan_ConvertScaleColor(ma);
 
         MikuPan_ConvertPs2HalfScreenCoordToNDCMaintainAspectRatio(ndc,
-            (float)MikuPan_GetRenderResolutionWidth(), (float)MikuPan_GetRenderResolutionHeight(),
-            x2[i], y2[i]);
+            render_w, render_h, x2[i], y2[i]);
 
         pbuf[ndpkt].fl32[0] = ndc[0];
         pbuf[ndpkt].fl32[1] = ndc[1];

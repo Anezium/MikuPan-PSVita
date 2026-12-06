@@ -1749,8 +1749,25 @@ static void MikuPan_ApplyWindowMode(int mode)
     g_applied_window_mode = mode;
 }
 
+static int g_frame_render_width = 0;
+static int g_frame_render_height = 0;
+
+void MikuPan_GetFrameRenderResolution(float *width, float *height)
+{
+    if (g_frame_render_width <= 0 || g_frame_render_height <= 0)
+    {
+        g_frame_render_width = MikuPan_GetRenderResolutionWidth();
+        g_frame_render_height = MikuPan_GetRenderResolutionHeight();
+    }
+
+    *width = (float)g_frame_render_width;
+    *height = (float)g_frame_render_height;
+}
+
 void MikuPan_Clear()
 {
+    MikuPan_VitaSectionBegin(MIKUPAN_VITA_SECT_GAME);
+
     if (g_applied_window_mode != MikuPan_GetWindowMode())
     {
         MikuPan_ApplyWindowMode(MikuPan_GetWindowMode());
@@ -1791,6 +1808,9 @@ void MikuPan_Clear()
     int curr_render_height = MikuPan_GetRenderResolutionHeight();
     int curr_msaa = MikuPan_GetMSAA();
 
+    g_frame_render_width = curr_render_width;
+    g_frame_render_height = curr_render_height;
+
     if (render_back_msaa.texture.width != curr_render_width || render_back_msaa.texture.height != curr_render_height || render_back_msaa.msaa != curr_msaa)
     {
         MikuPan_DestroyInternalBuffer();
@@ -1830,6 +1850,9 @@ static void MikuPan_ConvertPs2RectToRenderTextureUv(float *out,
 
 void MikuPan_EndFrame()
 {
+    MikuPan_VitaSectionEnd(MIKUPAN_VITA_SECT_GAME);
+    MikuPan_VitaSectionScope vita_sect_endframe(MIKUPAN_VITA_SECT_ENDFRAME);
+
     MikuPan_DrawQueuedGusObjects();
     MikuPan_GPUFlushRenderPass();
     MikuPan_GPUResolveSceneForPresent();

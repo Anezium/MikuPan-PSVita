@@ -2765,7 +2765,12 @@ void SubContrast3(/* t4 12 */ u_char col, /* t5 13 */ u_char alp)
     sd.b = col;
     sd.alpha = alp;
 
-    LocalCopyLtoL((sys_wrk.count & 1) * 0x8c0, 0x1a40);
+    /* The original PS2 code copied the offscreen framebuffer to 0x1a40 here
+     * before drawing, but both fullscreen draws below sample TBP0 = 0 (the
+     * live framebuffer), never 0x1a40, and every other 0x1a40 reader
+     * either refreshes that buffer itself in the same frame or goes through
+     * the GPU screen-copy path. The copy was a full-framebuffer readback
+     * plus a raw re-upload on every contrast frame, so it is removed. */
 
     {
         float eff_hw, eff_hh;

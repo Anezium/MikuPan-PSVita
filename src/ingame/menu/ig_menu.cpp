@@ -7,6 +7,7 @@
 #include "mikupan/mikupan_memory.h"
 #include "mikupan/mikupan_textoverride.h"
 #include "mikupan/io/mikupan_controller.h"
+#include "mikupan/rendering/mikupan_profiler.h"
 #include "mikupan/ui/mikupan_rml_options.h"
 #include "graphics/graph2d/effect.h"
 #include "graphics/graph2d/effect_sub.h"
@@ -157,6 +158,8 @@ static void IngameMenuOpenInit()
 
 void IngameMenuMain()
 {
+    MikuPan_VitaSectionScope vita_sect_menu_2d(MIKUPAN_VITA_SECT_MENU_2D);
+
     u_char ret;
 
     SetSprFile(MikuPan_GetHostAddress(SPR_ADDRESS_1));

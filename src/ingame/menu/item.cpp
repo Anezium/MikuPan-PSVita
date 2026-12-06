@@ -2482,8 +2482,9 @@ static float BgFusumaAlpha(float alpha)
 
 static void BgFusumaFadeQuad(float x0, float x1, float a0, float a1)
 {
-    const float render_w = (float)MikuPan_GetRenderResolutionWidth();
-    const float render_h = (float)MikuPan_GetRenderResolutionHeight();
+    float render_w;
+    float render_h;
+    MikuPan_GetFrameRenderResolution(&render_w, &render_h);
     float vertices[6][8];
     const float y0 = 0.0f;
     const float y1 = PS2_RESOLUTION_Y_FLOAT;

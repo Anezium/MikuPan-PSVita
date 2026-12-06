@@ -192,6 +192,7 @@ static void MikuPan_BindDiffuseTextureForShadowCaster(const void *slot)
 void MikuPan_RenderMeshType0x32(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUHead)
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_MESH_RENDER);
+    MikuPan_VitaSectionScope vita_sect_mesh_3d(MIKUPAN_VITA_SECT_MESH_3D);
 
     char mesh_type = GET_MESH_TYPE(pPUHead);
 
@@ -727,6 +728,7 @@ void MikuPan_RenderShadowSilhouette0x80(unsigned int *pVUVN,
 void MikuPan_RenderMeshType0x82(unsigned int *pVUVN, unsigned int *pPUHead)
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_MESH_RENDER);
+    MikuPan_VitaSectionScope vita_sect_mesh_3d(MIKUPAN_VITA_SECT_MESH_3D);
 
     if (!MikuPan_IsShadowPassActive() && !MikuPan_IsMesh0x82Rendering())
     {
@@ -906,6 +908,7 @@ void MikuPan_RenderMeshType0x82(unsigned int *pVUVN, unsigned int *pPUHead)
 void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUHead, float* vertices)
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_MESH_RENDER);
+    MikuPan_VitaSectionScope vita_sect_mesh_3d(MIKUPAN_VITA_SECT_MESH_3D);
 
     // Visibility filter is skipped during the shadow pass so the silhouette
     // captures all of the caster regardless of UI debug toggles.

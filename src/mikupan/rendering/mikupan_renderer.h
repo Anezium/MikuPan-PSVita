@@ -167,6 +167,12 @@ void MikuPan_ApplyGameCursor(void);
 void MikuPan_SetGameCursorVisible(int visible);
 int MikuPan_IsGameCursorVisible(void);
 void MikuPan_Clear();
+/// The render resolution MikuPan_Clear() sized this frame's internal buffer
+/// for. MikuPan_GetRenderResolutionWidth()/Height() resolve the window size
+/// through SDL on every call (a few microseconds each on Vita), and the 2D
+/// paths need it per sprite and glyph, about 1,400 times per menu frame.
+/// Falls back to the live query before the first frame.
+void MikuPan_GetFrameRenderResolution(float *width, float *height);
 void MikuPan_CreateInternalBuffer(int w, int h, int msaa);
 void MikuPan_DestroyInternalBuffer();
 void MikuPan_UpdateWindowSize(int width, int height);

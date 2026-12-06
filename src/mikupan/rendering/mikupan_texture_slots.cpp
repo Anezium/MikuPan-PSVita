@@ -739,6 +739,99 @@ void MikuPan_TexSlots_UploadClut(const void* picture_header, int block)
     }
 }
 
+int MikuPan_TexSlots_PictureRegistered(const void* picture_header, int block,
+                                       int is_clut)
+{
+    const uint8_t* header = (const uint8_t*)picture_header;
+    Tim2Picture p;
+    Tim2Stamp stamp;
+
+    if (header == nullptr || !g_initialized
+        || !ReadTim2Picture(header, kTrusted, &p))
+    {
+        return 0;
+    }
+
+    /// Unstamped pictures are memcmp'd against memory on every upload (fades,
+    /// dynamic CLUTs); never skip those uploads.
+    const Tex2DEntry* e = Stamped(header, p, &stamp);
+
+    if (e == nullptr)
+    {
+        return 0;
+    }
+
+    block &= kBlockMask;
+
+    const Tim2Tex0 t = SplitTex0(e->tex0);
+    const int offset = is_clut ? (block - t.cbp) & kBlockMask
+                               : (block - t.tbp0) & kBlockMask;
+
+    /// The upload re-asserts this picture as the block's owner.
+    if (g_owner[block] != stamp.id)
+    {
+        return 0;
+    }
+
+    if (is_clut == 0 ? !Indexed(t.psm) : Indexed(t.psm))
+    {
+        /// The upload writes the picture slot; it must already hold exactly
+        /// what RegisterPicture() would write again.
+        const uint64_t tex0 = Placed(e->tex0, offset);
+        const Slot& slot = is_clut ? g_by_clut[block] : g_by_texel[block];
+
+        if (!Tex0Drawable(tex0))
+        {
+            return 0;
+        }
+
+        if (slot.kind != Kind::kPicture || slot.id != stamp.id
+            || slot.key != Key(tex0)
+            || slot.check_block != (uint32_t)(tex0 & kBlockMask)
+            || slot.check_owner != stamp.owner)
+        {
+            return 0;
+        }
+
+        /// KeepSource() must already have kept the decode source (pictures
+        /// whose base picture stays unreadable retry on every upload).
+        if (e->offset == 0)
+        {
+            SizeTables();
+
+            if (g_sources[stamp.id].image.empty())
+            {
+                return 0;
+            }
+        }
+    }
+
+    /// The derived textures this upload completes must still be registered;
+    /// another picture's registration may have taken their slots.
+    if (is_clut != 0 || p.clut_size == 0)
+    {
+        for (uint32_t k = 0; k < e->derived_count; k++)
+        {
+            const Tex2DDerived* d =
+                MikuPanBakedTexture2D::Derived(e->derived_first + k);
+            const uint64_t tex0 = d != nullptr ? Placed(d->tex0, offset) : 0;
+            const Slot& slot = g_by_texel[tex0 & kBlockMask];
+
+            if (d == nullptr
+                || slot.kind != Kind::kDerived || slot.id != d->id
+                || slot.key != Key(tex0)
+                || slot.check_block
+                       != ((d->check_block + (uint32_t)offset) & kBlockMask)
+                || slot.check_owner != d->check_owner)
+            {
+                return 0;
+            }
+        }
+    }
+
+    return 1;
+}
+
 void MikuPan_TexSlots_UploadRaw(int dbp, int dbw, int dpsm, int x, int y,
                                 int w, int h, const void* data)
 {

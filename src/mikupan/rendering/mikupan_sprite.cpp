@@ -334,8 +334,9 @@ void MikuPan_RenderLine(float x1, float y1, float x2, float y2, u_char r,
                         u_char g, u_char b, u_char a)
 {
     MikuPan_FlushTexturedSpriteBatch();
-    const float render_w = (float)MikuPan_GetRenderResolutionWidth();
-    const float render_h = (float)MikuPan_GetRenderResolutionHeight();
+    float render_w;
+    float render_h;
+    MikuPan_GetFrameRenderResolution(&render_w, &render_h);
     const float dx = x2 - x1;
     const float dy = y2 - y1;
     const float len = sqrtf(dx * dx + dy * dy);
@@ -483,8 +484,11 @@ static void MikuPan_RenderSpriteInternal(MikuPan_Rect src, MikuPan_Rect dst,
     }
 
     float ndc[4] = {0};
-    MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(ndc, (float)MikuPan_GetRenderResolutionWidth(), (float)MikuPan_GetRenderResolutionHeight(), dst.x, dst.y);
-    MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(&ndc[2], (float)MikuPan_GetRenderResolutionWidth(), (float)MikuPan_GetRenderResolutionHeight(), dst.x + dst.w, dst.y + dst.h);
+    float render_w;
+    float render_h;
+    MikuPan_GetFrameRenderResolution(&render_w, &render_h);
+    MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(ndc, render_w, render_h, dst.x, dst.y);
+    MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(&ndc[2], render_w, render_h, dst.x + dst.w, dst.y + dst.h);
 
     float texW = (float) (texture_info->width);
     float texH = (float) (texture_info->height);

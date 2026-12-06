@@ -99,6 +99,20 @@ void MikuPan_PerfScopeEnd(MikuPan_PerfScope *s);
 #ifdef __cplusplus
 }
 
+/* On Vita the per-section profiler is a no-op (see MikuPan_PerfBegin/End and
+ * MIKUPAN_PERF_SCOPE below), so the guard must not read the counter either:
+ * it is a completely zero-cost type there. */
+#ifdef __vita__
+struct MikuPan_PerfScopeGuard
+{
+    explicit MikuPan_PerfScopeGuard(int) {}
+
+    ~MikuPan_PerfScopeGuard() {}
+
+    MikuPan_PerfScopeGuard(const MikuPan_PerfScopeGuard&) = delete;
+    MikuPan_PerfScopeGuard& operator=(const MikuPan_PerfScopeGuard&) = delete;
+};
+#else
 struct MikuPan_PerfScopeGuard
 {
     MikuPan_PerfScope scope;
@@ -116,6 +130,7 @@ struct MikuPan_PerfScopeGuard
     MikuPan_PerfScopeGuard(const MikuPan_PerfScopeGuard&) = delete;
     MikuPan_PerfScopeGuard& operator=(const MikuPan_PerfScopeGuard&) = delete;
 };
+#endif
 
 MIKUPAN_EXTERN_C {
 #endif
@@ -150,6 +165,81 @@ MIKUPAN_EXTERN_C {
 /// per-draw vs surrounding code.
 void MikuPan_TimedDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices);
 void MikuPan_TimedDrawArrays(GLenum mode, GLint first, GLsizei count);
+
+/* ── Vita coarse section timer ──────────────────────────────────────── */
+
+/// Coarse per-frame CPU section accounting for Vita hardware runs. Only a
+/// handful of begin/end pairs are stamped per frame (never per draw), using
+/// the cheap sceKernelGetProcessTimeLow() vdso counter. Microseconds are
+/// accumulated per bucket until MikuPan_VitaSectionStatsConsume() averages
+/// and resets them. Non-Vita builds compile every entry point to a no-op.
+#define MIKUPAN_VITA_SECT_GAME      0
+#define MIKUPAN_VITA_SECT_MENU_2D   1
+#define MIKUPAN_VITA_SECT_MESH_3D   2
+#define MIKUPAN_VITA_SECT_TEXSLOTS  3
+#define MIKUPAN_VITA_SECT_ENDFRAME  4
+#define MIKUPAN_VITA_SECT_COUNT     5
+
+#ifdef __vita__
+void MikuPan_VitaSectionBegin(int section);
+void MikuPan_VitaSectionEnd(int section);
+void MikuPan_VitaSectionAccumulate(int section, unsigned int start_us);
+unsigned int MikuPan_VitaSectionNowUs(void);
+/// Scope entry/exit: like NowUs()/Accumulate(), plus a per-section open
+/// count, so TEXSLOTS time spent inside the MENU_2D scope is not subtracted
+/// twice when "other" is computed.
+unsigned int MikuPan_VitaSectionEnter(int section);
+void MikuPan_VitaSectionLeave(int section, unsigned int start_us);
+#else
+#define MikuPan_VitaSectionBegin(section)          ((void)(section))
+#define MikuPan_VitaSectionEnd(section)            ((void)(section))
+#define MikuPan_VitaSectionAccumulate(a, b)        ((void)(a), (void)(b))
+#endif
+
+/// Formats per-section averages in milliseconds into `out` and resets the
+/// accumulators, e.g. "vita_sections frames=300 game=74.1 menu2d=3.2
+/// mesh3d=0.0 texslots=1.1 endframe=2.0 other=67.8". `frames` > 0 is used as
+/// the averaging window; otherwise the internally counted frame total is used.
+/// texslots can overlap menu2d (the menu re-walks its sprite packs); "other"
+/// is game minus menu2d, mesh3d and the texslots time outside menu2d.
+#ifdef __cplusplus
+extern "C"
+#endif
+void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames);
+
+#ifdef __cplusplus
+/// C++ scope helper for sections entered from C++ files. Keeps its start
+/// tick locally so nested sections of the same kind account correctly.
+class MikuPan_VitaSectionScope
+{
+public:
+    explicit MikuPan_VitaSectionScope(int section)
+#ifdef __vita__
+        : section_(section), start_us_(MikuPan_VitaSectionEnter(section))
+#endif
+    {
+#ifndef __vita__
+        (void)section;
+#endif
+    }
+
+    ~MikuPan_VitaSectionScope()
+    {
+#ifdef __vita__
+        MikuPan_VitaSectionLeave(section_, start_us_);
+#endif
+    }
+
+    MikuPan_VitaSectionScope(const MikuPan_VitaSectionScope&) = delete;
+    MikuPan_VitaSectionScope& operator=(const MikuPan_VitaSectionScope&) = delete;
+
+private:
+#ifdef __vita__
+    int section_;
+    unsigned int start_us_;
+#endif
+};
+#endif
 
 /* Frame timing (CPU / SDL_GPU idle-wait split) */
 

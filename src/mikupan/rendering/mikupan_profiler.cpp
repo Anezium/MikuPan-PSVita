@@ -7,8 +7,12 @@
 #include "mikupan_gpu.h"
 #include "mikupan_texture_slots.h"
 #include "mikupan/debug/mikupan_logging_c.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __vita__
+#include <psp2/kernel/processmgr.h>
+#endif
 
 /// Per-section CPU timers — accumulate time spent in each high-level area of
 /// rendering. Reset at frame start; sampled by the perf graph from the *last*
@@ -926,5 +930,142 @@ int MikuPan_PerfGetDrawCallsCurrent(void)            { return g_draw_calls_curr;
 int MikuPan_PerfGetMeshCacheHitsCurrent(void)        { return g_mesh_cache_hits_curr; }
 int MikuPan_PerfGetMeshCacheMissesNewCurrent(void)   { return g_mesh_cache_misses_new_curr; }
 int MikuPan_PerfGetMeshCacheMissesFullCurrent(void)  { return g_mesh_cache_misses_full_curr; }
+
+/* ── Vita coarse section timer ───────────────────────────────────────── */
+
+/* Fixed static state (about 130 bytes): accumulated microseconds per bucket, the
+ * open begin tick per bucket, and the frame count since the last consume.
+ * Only MIKUPAN_VITA_SECT_GAME's End advances the frame counter (one game
+ * begin/end pair is stamped per frame by the renderer). */
+static unsigned int g_vita_sect_us[MIKUPAN_VITA_SECT_COUNT];
+static unsigned int g_vita_sect_t0[MIKUPAN_VITA_SECT_COUNT];
+static unsigned int g_vita_sect_active[MIKUPAN_VITA_SECT_COUNT];
+static unsigned int g_vita_sect_frames;
+/* Open MikuPan_VitaSectionScope count per section, and the TEXSLOTS time
+ * that was spent while a MENU_2D scope was open (already inside menu2d). */
+#ifdef __vita__
+static unsigned int g_vita_sect_depth[MIKUPAN_VITA_SECT_COUNT];
+#endif
+static unsigned int g_vita_sect_tex_in_menu_us;
+
+#ifdef __vita__
+
+unsigned int MikuPan_VitaSectionNowUs(void)
+{
+    return sceKernelGetProcessTimeLow();
+}
+
+void MikuPan_VitaSectionBegin(int section)
+{
+    if (section < 0 || section >= MIKUPAN_VITA_SECT_COUNT)
+    {
+        return;
+    }
+
+    g_vita_sect_t0[section] = sceKernelGetProcessTimeLow();
+    g_vita_sect_active[section] = 1;
+}
+
+void MikuPan_VitaSectionEnd(int section)
+{
+    if (section < 0 || section >= MIKUPAN_VITA_SECT_COUNT || !g_vita_sect_active[section])
+    {
+        return;
+    }
+
+    const unsigned int now = sceKernelGetProcessTimeLow();
+    const unsigned int elapsed = now - g_vita_sect_t0[section];
+    g_vita_sect_us[section] += elapsed;
+    g_vita_sect_active[section] = 0;
+
+    if (section == MIKUPAN_VITA_SECT_TEXSLOTS
+        && g_vita_sect_depth[MIKUPAN_VITA_SECT_MENU_2D] != 0)
+    {
+        g_vita_sect_tex_in_menu_us += elapsed;
+    }
+
+    if (section == MIKUPAN_VITA_SECT_GAME)
+    {
+        ++g_vita_sect_frames;
+    }
+}
+
+void MikuPan_VitaSectionAccumulate(int section, unsigned int start_us)
+{
+    if (section < 0 || section >= MIKUPAN_VITA_SECT_COUNT)
+    {
+        return;
+    }
+
+    g_vita_sect_us[section] += sceKernelGetProcessTimeLow() - start_us;
+}
+
+unsigned int MikuPan_VitaSectionEnter(int section)
+{
+    if (section >= 0 && section < MIKUPAN_VITA_SECT_COUNT)
+    {
+        ++g_vita_sect_depth[section];
+    }
+
+    return sceKernelGetProcessTimeLow();
+}
+
+void MikuPan_VitaSectionLeave(int section, unsigned int start_us)
+{
+    if (section < 0 || section >= MIKUPAN_VITA_SECT_COUNT)
+    {
+        return;
+    }
+
+    g_vita_sect_us[section] += sceKernelGetProcessTimeLow() - start_us;
+
+    if (g_vita_sect_depth[section] != 0)
+    {
+        --g_vita_sect_depth[section];
+    }
+}
+#endif /* __vita__ */
+
+#ifdef __cplusplus
+extern "C"
+#endif
+void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames)
+{
+    const unsigned int window =
+        (frames > 0) ? (unsigned int)frames
+                     : (g_vita_sect_frames > 0 ? g_vita_sect_frames : 1u);
+    const double inv = 1.0 / (double)window;
+    const double game_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_GAME] * inv / 1000.0;
+    const double menu_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_MENU_2D] * inv / 1000.0;
+    const double mesh_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_MESH_3D] * inv / 1000.0;
+    const double tex_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_TEXSLOTS] * inv / 1000.0;
+    const double end_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_ENDFRAME] * inv / 1000.0;
+    const double tex_in_menu_ms = (double)g_vita_sect_tex_in_menu_us * inv / 1000.0;
+    double other_ms = game_ms - (menu_ms + mesh_ms + (tex_ms - tex_in_menu_ms));
+
+    if (other_ms < 0.0)
+    {
+        other_ms = 0.0;
+    }
+
+    if (out != NULL && out_sz > 0)
+    {
+        snprintf(out, out_sz,
+                 "vita_sections frames=%u game=%.2f menu2d=%.2f mesh3d=%.2f texslots=%.2f endframe=%.2f other=%.2f",
+                 (unsigned int)window, game_ms, menu_ms, mesh_ms, tex_ms, end_ms, other_ms);
+    }
+
+    for (int i = 0; i < MIKUPAN_VITA_SECT_COUNT; i++)
+    {
+        g_vita_sect_us[i] = 0;
+        g_vita_sect_t0[i] = 0;
+        g_vita_sect_active[i] = 0;
+    }
+
+    /* g_vita_sect_depth is left alone: Consume() runs between frames, when no
+     * scope is open, and a scope that is open must still close cleanly. */
+    g_vita_sect_tex_in_menu_us = 0;
+    g_vita_sect_frames = 0;
+}
 
 MIKUPAN_NAMESPACE_END

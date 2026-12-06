@@ -16,6 +16,7 @@
 #include "mikupan/mikupan_memory.h"
 #include "mikupan/mikupan_textoverride.h"
 #include "mikupan/rendering/mikupan_renderer.h"
+#include "mikupan/rendering/mikupan_profiler.h"
 #include "mikupan/rendering/mikupan_font_textures.h"
 #include "mikupan/rendering/mikupan_texture_slots.h"
 #include "os/eeiop/cdvd/eecdvd.h"
@@ -416,6 +417,15 @@ void MakeTim2Direct3(u_int *tim2_addr, int tbp, int offset)
         tbp = sgtx0.TBP0 + offset;
     }
 
+    /// The menu re-uploads its sprite packs every frame. Once this picture is
+    /// already registered at this block exactly as the upload below would
+    /// register it, the packet built here (which the port never executes —
+    /// sceDmaSend() is a stub) and the re-registration are pure waste.
+    if (MikuPan_TexSlots_PictureRegistered(tph, tbp, 0))
+    {
+        return;
+    }
+
     qwtop = ndpkt++;
 
     /// Setting up the giftag1 tag
@@ -500,6 +510,13 @@ void MakeClutDirect3(u_int *tim2_addr, int cbp, int offset)
         cbp = sgtx0.CBP + offset;
     }
 
+    /// Same per-frame re-upload skip as MakeTim2Direct3() above: registering
+    /// an unchanged stamped picture again cannot change what a draw shows.
+    if (MikuPan_TexSlots_PictureRegistered(tph, cbp, 1))
+    {
+        return;
+    }
+
     qwtop = ndpkt++;
 
     /// Setting up the giftag1 tag
@@ -563,6 +580,8 @@ void MakeTim2ClutDirect3(int64_t tm2_addr, int tbp, int cbp, int offset)
     int *offtop;
     int64_t addr;
 
+    MikuPan_VitaSectionBegin(MIKUPAN_VITA_SECT_TEXSLOTS);
+
     Reserve2DPacket_Load();
 
     pbuf[ndpkt].ui32[0] = DMAcnt;
@@ -580,6 +599,8 @@ void MakeTim2ClutDirect3(int64_t tm2_addr, int tbp, int cbp, int offset)
         MakeTim2Direct3((u_int *)(addr + offtop[i]), -1, offset);
         MakeClutDirect3((u_int *)(addr + offtop[i]), -1, offset);
     }
+
+    MikuPan_VitaSectionEnd(MIKUPAN_VITA_SECT_TEXSLOTS);
 
     pbuf[ndpkt].ui32[0] = DMAnext;
     *(uint64_t*)&pbuf[ndpkt].ui32[1] = (uint64_t)&pbuf[ndpkt+1];

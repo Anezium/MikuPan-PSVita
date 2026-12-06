@@ -36,6 +36,18 @@ void MikuPan_TexSlots_UploadImage(const void *picture_header, int block);
 /// caller's offset.
 void MikuPan_TexSlots_UploadClut(const void *picture_header, int block);
 
+/// Fast path for the per-frame 2D pack re-walks (SetSprFile()): 1 when the
+/// stamped picture at `block` is already registered exactly as
+/// MikuPan_TexSlots_UploadImage() (is_clut == 0) or
+/// MikuPan_TexSlots_UploadClut() (is_clut != 0) would register it now, so
+/// the caller can skip the redundant re-registration. A run of this test
+/// covers the owner entry, the picture slot, the derived slots and the kept
+/// source, so skipping cannot change what MikuPan_TexSlots_Resolve() shows.
+/// Unstamped pictures always return 0: their upload memcmps the picture to
+/// catch in-memory edits (fades, dynamic CLUTs), and that must keep running.
+int MikuPan_TexSlots_PictureRegistered(const void *picture_header, int block,
+                                       int is_clut);
+
 /// sceGsExecLoadImage(): a runtime image transfer of w x h pixels to (x, y)
 /// of a buffer `dbw` * 64 pixels wide at block `dbp`.
 void MikuPan_TexSlots_UploadRaw(int dbp, int dbw, int dpsm, int x, int y,

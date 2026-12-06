@@ -4227,14 +4227,15 @@ void MikuPan_GPUSetInt(const char *name, int value)
             {
                 case 'M':
                     if (strcmp(name, "uMeshLightingMode") == 0) g_uniforms.uFlags0[3] = value;
-                    return;
-                case 'i':
-                    if (strcmp(name, "uMirrorSurfacePass") == 0) g_uniforms.uFlags1[0] = value;
+                    else if (strcmp(name, "uMirrorSurfacePass") == 0) g_uniforms.uFlags1[0] = value;
                     return;
                 case 'S':
                     if (strcmp(name, "uShadowEnabled") == 0) g_uniforms.uFlags1[1] = value;
                     else if (strcmp(name, "uShadowDebugView") == 0) g_uniforms.uFlags1[2] = value;
                     else if (strcmp(name, "uScreenCopyMode") == 0) g_uniforms.uFlags2[3] = value;
+                    return;
+                case 'U':
+                    if (strcmp(name, "uUseScreenPos") == 0) g_uniforms.uFlags2[3] = value;
                     return;
                 case 'C':
                     if (strcmp(name, "uCrtEnabled") == 0) g_uniforms.uFlags1[3] = value;

@@ -37,10 +37,45 @@ void MikuPan_SetWorldClipView()
     MikuPan_SetModelTransformMatrix(WorldClipView);
 }
 
+/// viewProj and viewNormalMatrix depend only on WorldView and projection, but
+/// every model change used to recompute them (a mat4 multiply plus a 3x3
+/// inverse per mesh group). They are cached against the exact view and
+/// projection they were built from; WorldView/projection are also written
+/// directly (MikuPan_SetupCamera), so the key is their contents, not a flag.
+static mat4 g_derived_key_view;
+static mat4 g_derived_key_projection;
+static mat4 g_derived_vp;
+static mat3 g_derived_view_normal;
+static int  g_derived_valid = 0;
+
+static void MikuPan_UpdateViewDerived(void)
+{
+    if (g_derived_valid &&
+        memcmp(g_derived_key_view, WorldView, sizeof(g_derived_key_view)) == 0 &&
+        memcmp(g_derived_key_projection, projection, sizeof(g_derived_key_projection)) == 0)
+    {
+        return;
+    }
+
+    mat3 view3;
+
+    // vp = projection * view (used by shaders that don't apply model — e.g. 0xA)
+    glm_mat4_mul(projection, WorldView, g_derived_vp);
+
+    // viewNormalMatrix3 = transpose(inverse(view_3x3))
+    glm_mat4_pick3(WorldView, view3);
+    glm_mat3_inv(view3, g_derived_view_normal);
+    glm_mat3_transpose(g_derived_view_normal);
+
+    memcpy(g_derived_key_view, WorldView, sizeof(g_derived_key_view));
+    memcpy(g_derived_key_projection, projection, sizeof(g_derived_key_projection));
+    g_derived_valid = 1;
+}
+
 static void MikuPan_RecomputeAndUploadDerived(void)
 {
-    mat4 mv, mvp, vp;
-    mat3 mv3, view3, normalMatrix3, viewNormalMatrix3;
+    mat4 mv, mvp;
+    mat3 mv3, normalMatrix3;
 
     // mv = view * model
     if (g_has_cached_model)
@@ -55,18 +90,14 @@ static void MikuPan_RecomputeAndUploadDerived(void)
     // mvp = projection * mv
     glm_mat4_mul(projection, mv, mvp);
 
-    // vp = projection * view (used by shaders that don't apply model — e.g. 0xA)
-    glm_mat4_mul(projection, WorldView, vp);
-
     // normalMatrix3 = transpose(inverse(mv_3x3))
     glm_mat4_pick3(mv, mv3);
     glm_mat3_inv(mv3, normalMatrix3);
     glm_mat3_transpose(normalMatrix3);
 
-    // viewNormalMatrix3 = transpose(inverse(view_3x3))
-    glm_mat4_pick3(WorldView, view3);
-    glm_mat3_inv(view3, viewNormalMatrix3);
-    glm_mat3_transpose(viewNormalMatrix3);
+    MikuPan_UpdateViewDerived();
+    float *vp = (float *)g_derived_vp;
+    float *viewNormalMatrix3 = (float *)g_derived_view_normal;
 
     MikuPan_SetUniformMatrix4fvToAllShaders((float*)mvp,               "mvp");
     MikuPan_SetUniformMatrix4fvToAllShaders((float*)mv,                "modelView");

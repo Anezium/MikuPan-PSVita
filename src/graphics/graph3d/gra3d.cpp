@@ -2450,14 +2450,23 @@ void gra3dDraw()
             16
             );
 
+        MikuPan_VitaSectionScope vita_sect_mesh_3d(MIKUPAN_VITA_SECT_MESH_3D);
+        MikuPan_VitaSectionScope vita_sect_room_3d(MIKUPAN_VITA_SECT_ROOM_3D);
         Gra3dDrawMirrorRooms(&camera, SceneSortUnit);
     }
 
     search_num2 = 0;
     search_num = 0;
 
-    DrawRoom(-1);
-    DrawFurniture(-1);
+    /* Coarse vita_sections scopes: a handful of clock reads per frame instead
+     * of one pair per mesh draw (MikuPan_RenderMeshType* only times itself
+     * when no MESH_3D scope is open). */
+    {
+        MikuPan_VitaSectionScope vita_sect_mesh_3d(MIKUPAN_VITA_SECT_MESH_3D);
+        MikuPan_VitaSectionScope vita_sect_room_3d(MIKUPAN_VITA_SECT_ROOM_3D);
+        DrawRoom(-1);
+        DrawFurniture(-1);
+    }
     CheckDMATrans();
 
     if (disp3d_2ddraw != 0)
@@ -2469,8 +2478,17 @@ void gra3dDraw()
 
     PlyrAcsAlphaCtrl();
     SetEnvironment();
-    DrawGirl(0);
-    DrawRoomShadow();
+    {
+        MikuPan_VitaSectionScope vita_sect_mesh_3d(MIKUPAN_VITA_SECT_MESH_3D);
+        {
+            MikuPan_VitaSectionScope vita_sect_chara_3d(MIKUPAN_VITA_SECT_CHARA_3D);
+            DrawGirl(0);
+        }
+        {
+            MikuPan_VitaSectionScope vita_sect_shadow_3d(MIKUPAN_VITA_SECT_SHADOW_3D);
+            DrawRoomShadow();
+        }
+    }
     CheckDMATrans();
 
     if (disp3d_2ddraw != 0)
@@ -2482,14 +2500,19 @@ void gra3dDraw()
 
     SetEnvironment();
 
-    for (i = 0; i < 4; i++)
     {
-        DrawEnemy(i);
-    }
+        MikuPan_VitaSectionScope vita_sect_mesh_3d(MIKUPAN_VITA_SECT_MESH_3D);
+        MikuPan_VitaSectionScope vita_sect_chara_3d(MIKUPAN_VITA_SECT_CHARA_3D);
 
-    for (j = 0; j < 3; j++)
-    {
-        DrawFlyMove(j);
+        for (i = 0; i < 4; i++)
+        {
+            DrawEnemy(i);
+        }
+
+        for (j = 0; j < 3; j++)
+        {
+            DrawFlyMove(j);
+        }
     }
 
     CheckDMATrans();

@@ -59,6 +59,18 @@ struct MikuPanRmlGeometry
 {
     std::vector<Rml::Vertex> vertices;
     std::vector<int> indices;
+
+    /* Packed UV4_COLOUR4_POSITION4 stream cache for the transform-disabled
+     * path. The stream only depends on the geometry plus the draw parameters
+     * below, so static menus rebuild it once and reuse it every frame. */
+    std::vector<float> cached_verts;
+    float cached_tx = 0.0f;
+    float cached_ty = 0.0f;
+    int cached_cx = -1;
+    int cached_cy = -1;
+    int cached_ww = -1;
+    int cached_wh = -1;
+    bool cached_valid = false;
 };
 
 struct MikuPanRmlCachedTexture
@@ -758,68 +770,49 @@ public:
             }
         }
 
-        const size_t vertex_count = geometry->indices.size();
+        /* With no active transform the packed stream only depends on the
+         * translation and the context/window metrics, none of which change
+         * on static menus: serve repeated draws straight from the geometry
+         * cache and skip the transform, colour conversion and packing loop
+         * entirely. Transformed geometry rebuilds every call. */
+        const float* stream = nullptr;
+        size_t stream_float_count = 0;
 
-        scratch_vertices.clear();
-        scratch_vertices.reserve(vertex_count * 12);
-
-        for (int index : geometry->indices)
+        if (!transform_enabled
+            && geometry->cached_valid
+            && geometry->cached_tx == translation.x
+            && geometry->cached_ty == translation.y
+            && geometry->cached_cx == context_x
+            && geometry->cached_cy == context_y
+            && geometry->cached_ww == window_width
+            && geometry->cached_wh == window_height)
         {
-            if (index < 0
-                || static_cast<size_t>(index) >= geometry->vertices.size())
+            stream = geometry->cached_verts.data();
+            stream_float_count = geometry->cached_verts.size();
+        }
+        else
+        {
+            std::vector<float>& target = transform_enabled
+                ? scratch_vertices
+                : geometry->cached_verts;
+            BuildVertexStream(*geometry, translation, target);
+
+            if (!transform_enabled)
             {
-                continue;
+                geometry->cached_tx = translation.x;
+                geometry->cached_ty = translation.y;
+                geometry->cached_cx = context_x;
+                geometry->cached_cy = context_y;
+                geometry->cached_ww = window_width;
+                geometry->cached_wh = window_height;
+                geometry->cached_valid = true;
             }
 
-            const Rml::Vertex& vertex = geometry->vertices[index];
-            float x = vertex.position.x + translation.x;
-            float y = vertex.position.y + translation.y;
-
-            if (transform_enabled)
-            {
-                Rml::Vector4f transformed =
-                    current_transform * Rml::Vector4f(x, y, 0.0f, 1.0f);
-                const float w = transformed.w;
-                if (std::fabs(w) > 0.000001f)
-                {
-                    x = transformed.x / w;
-                    y = transformed.y / w;
-                }
-                else
-                {
-                    x = transformed.x;
-                    y = transformed.y;
-                }
-            }
-
-            x += static_cast<float>(context_x);
-            y += static_cast<float>(context_y);
-
-            const float ndc_x = (x / static_cast<float>(window_width)) * 2.0f
-                                - 1.0f;
-            const float ndc_y =
-                1.0f - (y / static_cast<float>(window_height)) * 2.0f;
-
-            float color[4];
-            ConvertPremultipliedColor(vertex.colour, color);
-
-            scratch_vertices.insert(
-                scratch_vertices.end(),
-                {vertex.tex_coord.x,
-                 vertex.tex_coord.y,
-                 0.0f,
-                 0.0f,
-                 color[0],
-                 color[1],
-                 color[2],
-                 color[3],
-                 ndc_x,
-                 ndc_y,
-                 0.0f,
-                 1.0f});
+            stream = target.data();
+            stream_float_count = target.size();
         }
 
-        if (scratch_vertices.empty())
+        if (stream == nullptr || stream_float_count == 0)
         {
             return;
         }
@@ -843,12 +836,12 @@ public:
         MikuPan_StreamUploadFull(
             GL_ARRAY_BUFFER,
             pipeline->buffers[0].id,
-            static_cast<GLsizeiptr>(scratch_vertices.size() * sizeof(float)),
-            scratch_vertices.data());
+            static_cast<GLsizeiptr>(stream_float_count * sizeof(float)),
+            stream);
         MikuPan_TimedDrawArrays(GL_TRIANGLES,
                                 0,
                                 static_cast<GLsizei>(
-                                    scratch_vertices.size() / 12));
+                                    stream_float_count / 12));
         MikuPan_PerfDrawCall();
     }
 
@@ -1018,6 +1011,77 @@ public:
     }
 
 private:
+    /* Expands the indexed geometry into the packed 12-float stream drawn by
+     * the sprite pipeline, writing through a raw cursor instead of growing
+     * the vector element by element. */
+    void BuildVertexStream(const MikuPanRmlGeometry& geometry,
+                           const Rml::Vector2f translation,
+                           std::vector<float>& out)
+    {
+        out.clear();
+        out.resize(geometry.indices.size() * 12);
+
+        float* base = out.data();
+        size_t written = 0;
+
+        const float inv_w_2 = 2.0f / static_cast<float>(window_width);
+        const float inv_h_2 = 2.0f / static_cast<float>(window_height);
+        const float ctx_x = static_cast<float>(context_x);
+        const float ctx_y = static_cast<float>(context_y);
+        const float tx = translation.x;
+        const float ty = translation.y;
+        const size_t vertex_count = geometry.vertices.size();
+
+        for (int index : geometry.indices)
+        {
+            if (index < 0 || static_cast<size_t>(index) >= vertex_count)
+            {
+                continue;
+            }
+
+            const Rml::Vertex& vertex = geometry.vertices[index];
+            float x = vertex.position.x + tx;
+            float y = vertex.position.y + ty;
+
+            if (transform_enabled)
+            {
+                Rml::Vector4f transformed =
+                    current_transform * Rml::Vector4f(x, y, 0.0f, 1.0f);
+                const float w = transformed.w;
+                if (std::fabs(w) > 0.000001f)
+                {
+                    x = transformed.x / w;
+                    y = transformed.y / w;
+                }
+                else
+                {
+                    x = transformed.x;
+                    y = transformed.y;
+                }
+            }
+
+            x += ctx_x;
+            y += ctx_y;
+
+            const float ndc_x = x * inv_w_2 - 1.0f;
+            const float ndc_y = 1.0f - y * inv_h_2;
+
+            float* dst = base + written;
+            dst[0] = vertex.tex_coord.x;
+            dst[1] = vertex.tex_coord.y;
+            dst[2] = 0.0f;
+            dst[3] = 0.0f;
+            ConvertPremultipliedColor(vertex.colour, dst + 4);
+            dst[8] = ndc_x;
+            dst[9] = ndc_y;
+            dst[10] = 0.0f;
+            dst[11] = 1.0f;
+            written += 12;
+        }
+
+        out.resize(written);
+    }
+
     static void ConvertPremultipliedColor(
         const Rml::ColourbPremultiplied& color,
         float out_color[4])

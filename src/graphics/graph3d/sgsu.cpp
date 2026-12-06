@@ -16,6 +16,7 @@
 #include "graphics/graph3d/sgdma.h"
 #include "graphics/graph3d/sglib.h"
 #include "graphics/graph3d/sglight.h"
+#include "graphics/graph3d/sg_skin_inline.h"
 #include "main/glob.h"
 #include "mikupan/debug/mikupan_logging_c.h"
 #include "mikupan/rendering/mikupan_baked_texture.h"
@@ -252,16 +253,24 @@ void CalcVertexBuffer(u_int *prim)
     vps = (sceVu0FVECTOR *) MikuPan_GetHostPointer(lphead->pWeightedVertex);
     vpd = vertex_buffer;
 
+    /// Bone matrices live in locals for the inner loops (see
+    /// sg_skin_inline.h); work_matrix_0/1 are still loaded per list so they
+    /// end up holding what the original per-vertex calls left there.
+    sceVu0FMATRIX bm0;
+    sceVu0FMATRIX bm1;
+
     for (i = 0; i < vli->list_num; i++)
     {
         load_matrix_0(lcp[vli->lists[i].cn0].lwmtx);
         load_matrix_1(lcp[vli->lists[i].cn1].lwmtx);
         //load_matrix_0(lcp[vli->lists[i].cn0].workm);
         //load_matrix_1(lcp[vli->lists[i].cn1].workm);
+        memcpy(bm0, work_matrix_0, sizeof(bm0));
+        memcpy(bm1, work_matrix_1, sizeof(bm1));
 
         for (j = 0; j < vli->lists[i].vIdx; j++, vpd += 1, vps += 2)
         {
-            calc_skinned_position(*vpd, vps);
+            SgSkinCalcPosition(*vpd, vps, bm0, bm1);
         }
     }
 
@@ -277,10 +286,12 @@ void CalcVertexBuffer(u_int *prim)
         load_matrix_1(lcp[vli->lists[i].cn1].lwmtx);
         //load_matrix_0(lcp[vli->lists[i].cn0].workm);
         //load_matrix_1(lcp[vli->lists[i].cn1].workm);
+        memcpy(bm0, work_matrix_0, sizeof(bm0));
+        memcpy(bm1, work_matrix_1, sizeof(bm1));
 
         for (j = 0; j < vli->lists[i].vIdx; j++, vpd += 1, vps += 2)
         {
-            calc_skinned_normal(*vpd, vps);
+            SgSkinCalcNormal(*vpd, vps, bm0, bm1);
         }
     }
 }
@@ -639,11 +650,17 @@ static int SkinPrepareWeighted(u_int *loop_prim, int vnum, int vtype)
     return 1;
 }
 
+/// The per-vertex skinning loops below run on every animated mesh, every
+/// pass, every frame. They use the inline helpers of sg_skin_inline.h (same
+/// math, same results) with the bone matrices held in locals.
 static void SkinCopyLoop(sceVu0FVECTOR *vp, u_int *prim, int vnum)
 {
     for (int i = 0; i < vnum; i++, vp += 2, prim += 2)
     {
-        copy_skinned_data(vp, (float *) MikuPan_GetHostPointer(prim[0]), (float *) MikuPan_GetHostPointer(prim[1]));
+        const void *s0 = SgSkinHostPtr(prim[0]);
+        const void *s1 = SgSkinHostPtr(prim[1]);
+        memcpy(vp[0], s0, sizeof(sceVu0FVECTOR));
+        memcpy(vp[1], s1, sizeof(sceVu0FVECTOR));
     }
 }
 
@@ -653,20 +670,51 @@ static void SkinCalcLoopType2(sceVu0FVECTOR *vp, u_int *prim, int vnum)
     load_matrix_0(lcp[cn[0x1c]].lwmtx);
     load_matrix_1(lcp[cn[0x1d]].lwmtx);
 
+    sceVu0FMATRIX bm0;
+    sceVu0FMATRIX bm1;
+    memcpy(bm0, work_matrix_0, sizeof(bm0));
+    memcpy(bm1, work_matrix_1, sizeof(bm1));
+
     for (int i = 0; i < vnum; i++, vp += 2, prim += 2)
     {
-        calc_skinned_data(vp, (float *) MikuPan_GetHostPointer(prim[0]), (float *) MikuPan_GetHostPointer(prim[1]));
+        SgSkinCalcData(vp, (const float *) SgSkinHostPtr(prim[0]),
+                       (const float *) SgSkinHostPtr(prim[1]), bm0, bm1);
     }
 }
 
 static void SkinCalcLoopType3(sceVu0FVECTOR *vp, u_int *prim, int vnum)
 {
+    /// Each vertex names its own bone pair, usually the same as the previous
+    /// vertex: reload the matrices only when the pair changes. lcp does not
+    /// change during the loop, and work_matrix_0/1 still end up holding the
+    /// last vertex's matrices.
+    sceVu0FMATRIX bm0;
+    sceVu0FMATRIX bm1;
+    const SgCOORDUNIT *loaded0 = NULL;
+    const SgCOORDUNIT *loaded1 = NULL;
+
     for (int i = 0; i < vnum; i++, vp += 2, prim += 2)
     {
-        char *cn = (char *) MikuPan_GetHostPointer(prim[0]);
-        load_matrix_0(lcp[cn[0x1c]].lwmtx);
-        load_matrix_1(lcp[cn[0x1d]].lwmtx);
-        calc_skinned_data(vp, (float *) MikuPan_GetHostPointer(prim[0]), (float *) MikuPan_GetHostPointer(prim[1]));
+        char *cn = (char *) SgSkinHostPtr(prim[0]);
+        const SgCOORDUNIT *c0 = &lcp[cn[0x1c]];
+        const SgCOORDUNIT *c1 = &lcp[cn[0x1d]];
+
+        if (c0 != loaded0)
+        {
+            load_matrix_0(lcp[cn[0x1c]].lwmtx);
+            memcpy(bm0, work_matrix_0, sizeof(bm0));
+            loaded0 = c0;
+        }
+
+        if (c1 != loaded1)
+        {
+            load_matrix_1(lcp[cn[0x1d]].lwmtx);
+            memcpy(bm1, work_matrix_1, sizeof(bm1));
+            loaded1 = c1;
+        }
+
+        SgSkinCalcData(vp, (const float *) cn,
+                       (const float *) SgSkinHostPtr(prim[1]), bm0, bm1);
     }
 }
 

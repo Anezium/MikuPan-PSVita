@@ -23,6 +23,7 @@
 #include "mikupan/mikupan_utils.h"
 #include "mikupan/gameplay/mikupan_effect_compat.h"
 #include "mikupan/rendering/mikupan_renderer.h"
+#include "mikupan/rendering/mikupan_texture_slots.h"
 #include "os/pad.h"
 #include "os/system.h"
 
@@ -3706,6 +3707,77 @@ void ClearLocalCopyLtoLCache()
     old_ltol_addr1 = old_ltol_addr2 = -1;
 }
 
+/*
+ * The last full-screen GS copies EffectSubCopyGsPsmct32() made, one per
+ * destination. The photo review screen copies the saved photo page (0x2d00)
+ * into the current framebuffer page every frame, alternating between the two
+ * framebuffer pages: a 640x448 store plus load on the CPU for an image that
+ * has not changed. MikuPan_TexSlots_RawVersion() changes on every transfer
+ * into a block, so when the source still holds the bytes it held for the last
+ * copy and nothing has written the destination since that copy, the copy
+ * would write the bytes the destination already holds and is skipped.
+ */
+typedef struct
+{
+    int src_addr;
+    int dst_addr;
+    uint64_t src_version;
+    uint64_t dst_version;
+} EffectSubGsCopyMemo;
+
+static EffectSubGsCopyMemo g_effect_sub_gs_copy_memo[2] = {
+    {-1, -1, 0, 0},
+    {-1, -1, 0, 0},
+};
+static int g_effect_sub_gs_copy_memo_next = 0;
+
+static int EffectSubGsCopyIsCurrent(int src_addr, int dst_addr, uint64_t src_version)
+{
+    if (src_version == 0)
+    {
+        return 0;
+    }
+
+    for (int i = 0; i < 2; i++)
+    {
+        const EffectSubGsCopyMemo *m = &g_effect_sub_gs_copy_memo[i];
+
+        if (m->dst_addr == dst_addr && m->src_addr == src_addr &&
+            m->src_version == src_version && m->dst_version != 0 &&
+            m->dst_version == MikuPan_TexSlots_RawVersion(dst_addr))
+        {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static void EffectSubGsCopyRemember(int src_addr, int dst_addr, uint64_t src_version)
+{
+    int slot = -1;
+
+    for (int i = 0; i < 2; i++)
+    {
+        if (g_effect_sub_gs_copy_memo[i].dst_addr == dst_addr)
+        {
+            slot = i;
+            break;
+        }
+    }
+
+    if (slot < 0)
+    {
+        slot = g_effect_sub_gs_copy_memo_next;
+        g_effect_sub_gs_copy_memo_next ^= 1;
+    }
+
+    g_effect_sub_gs_copy_memo[slot].src_addr = src_addr;
+    g_effect_sub_gs_copy_memo[slot].dst_addr = dst_addr;
+    g_effect_sub_gs_copy_memo[slot].src_version = src_version;
+    g_effect_sub_gs_copy_memo[slot].dst_version = MikuPan_TexSlots_RawVersion(dst_addr);
+}
+
 static void EffectSubCopyGsPsmct32(int src_addr, int dst_addr)
 {
     static u_long128 copy_buf[(SCR_WIDTH * SCR_HEIGHT * 4) / sizeof(u_long128)];
@@ -3713,6 +3785,16 @@ static void EffectSubCopyGsPsmct32(int src_addr, int dst_addr)
     sceGsLoadImage load_image;
 
     EffectSubMaterializeLiveFramebufferCopy(src_addr);
+
+    /* Read after the materialize above, which may have just rewritten src. */
+    const uint64_t src_version = MikuPan_TexSlots_RawVersion(src_addr);
+
+    if (src_addr != dst_addr &&
+        EffectSubGsCopyIsCurrent(src_addr, dst_addr, src_version))
+    {
+        EffectSubForgetLiveFramebufferCopy(dst_addr);
+        return;
+    }
 
     sceGsSetDefStoreImage(
         &store_image,
@@ -3736,6 +3818,11 @@ static void EffectSubCopyGsPsmct32(int src_addr, int dst_addr)
         SCR_HEIGHT);
     EffectSubForgetLiveFramebufferCopy(dst_addr);
     sceGsExecLoadImage(&load_image, copy_buf);
+
+    if (src_addr != dst_addr)
+    {
+        EffectSubGsCopyRemember(src_addr, dst_addr, src_version);
+    }
 }
 
 static void EffectSubDrawGsPsmct32ToMainFramebuffer(int src_addr)

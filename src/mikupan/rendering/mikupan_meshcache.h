@@ -49,6 +49,12 @@ typedef struct MikuPan_MeshCacheEntry
     unsigned long long stream_hash[4];
     long long stream_size[4];
     int   stream_valid[4];
+    /// Consecutive streamed uploads whose bytes differed from the previous
+    /// ones (animated CPU-skinned meshes), and uploads sent since the last
+    /// hashed one. Once a stream is known to change every frame, most of its
+    /// uploads skip the hash; see MikuPan_MeshCache_StreamVbo.
+    int   stream_change_streak[4];
+    int   stream_unhashed[4];
     /// LRU / memory-budget bookkeeping. `last_used` is a monotonic access tick
     /// bumped on every lookup hit and insert; the eviction pass drops the
     /// smallest-tick entries when the cache exceeds its GPU-memory budget. This

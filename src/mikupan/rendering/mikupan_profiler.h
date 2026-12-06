@@ -178,7 +178,14 @@ void MikuPan_TimedDrawArrays(GLenum mode, GLint first, GLsizei count);
 #define MIKUPAN_VITA_SECT_MESH_3D   2
 #define MIKUPAN_VITA_SECT_TEXSLOTS  3
 #define MIKUPAN_VITA_SECT_ENDFRAME  4
-#define MIKUPAN_VITA_SECT_COUNT     5
+/// Sub-buckets of MESH_3D, opened together with it by gra3dDraw(): room and
+/// furniture (mirror rooms included), characters (player, enemies, fly
+/// ghosts) and the room shadow pass. Reported after "other"; they are already
+/// part of mesh3d and are not subtracted again.
+#define MIKUPAN_VITA_SECT_ROOM_3D   5
+#define MIKUPAN_VITA_SECT_CHARA_3D  6
+#define MIKUPAN_VITA_SECT_SHADOW_3D 7
+#define MIKUPAN_VITA_SECT_COUNT     8
 
 #ifdef __vita__
 void MikuPan_VitaSectionBegin(int section);
@@ -190,6 +197,8 @@ unsigned int MikuPan_VitaSectionNowUs(void);
 /// twice when "other" is computed.
 unsigned int MikuPan_VitaSectionEnter(int section);
 void MikuPan_VitaSectionLeave(int section, unsigned int start_us);
+/// 1 while a scope (or a Begin/End pair) of `section` is open.
+int MikuPan_VitaSectionIsOpen(int section);
 #else
 #define MikuPan_VitaSectionBegin(section)          ((void)(section))
 #define MikuPan_VitaSectionEnd(section)            ((void)(section))
@@ -198,10 +207,12 @@ void MikuPan_VitaSectionLeave(int section, unsigned int start_us);
 
 /// Formats per-section averages in milliseconds into `out` and resets the
 /// accumulators, e.g. "vita_sections frames=300 game=74.1 menu2d=3.2
-/// mesh3d=0.0 texslots=1.1 endframe=2.0 other=67.8". `frames` > 0 is used as
-/// the averaging window; otherwise the internally counted frame total is used.
-/// texslots can overlap menu2d (the menu re-walks its sprite packs); "other"
-/// is game minus menu2d, mesh3d and the texslots time outside menu2d.
+/// mesh3d=0.0 texslots=1.1 endframe=2.0 other=67.8 room3d=0.0 chara3d=0.0
+/// shadow3d=0.0". `frames` > 0 is used as the averaging window; otherwise the
+/// internally counted frame total is used. texslots can overlap menu2d (the
+/// menu re-walks its sprite packs) and mesh3d; "other" is game minus menu2d,
+/// mesh3d and the texslots time outside both. room3d, chara3d and shadow3d
+/// split mesh3d and are listed last so older parsers keep their fields.
 #ifdef __cplusplus
 extern "C"
 #endif
@@ -232,6 +243,45 @@ public:
 
     MikuPan_VitaSectionScope(const MikuPan_VitaSectionScope&) = delete;
     MikuPan_VitaSectionScope& operator=(const MikuPan_VitaSectionScope&) = delete;
+
+private:
+#ifdef __vita__
+    int section_;
+    unsigned int start_us_;
+#endif
+};
+
+/// Scope for code that runs once per draw (MikuPan_RenderMeshType*): it only
+/// reads the clock when no scope of the same section is open yet. Under a
+/// coarse scope (gra3dDraw() opens MESH_3D around the scene) it costs one
+/// call and no timer reads; elsewhere (cutscenes, the title room) it still
+/// times each draw so those frames keep a mesh3d figure.
+class MikuPan_VitaSectionLeafScope
+{
+public:
+    explicit MikuPan_VitaSectionLeafScope(int section)
+#ifdef __vita__
+        : section_(MikuPan_VitaSectionIsOpen(section) ? -1 : section),
+          start_us_(section_ >= 0 ? MikuPan_VitaSectionEnter(section) : 0u)
+#endif
+    {
+#ifndef __vita__
+        (void)section;
+#endif
+    }
+
+    ~MikuPan_VitaSectionLeafScope()
+    {
+#ifdef __vita__
+        if (section_ >= 0)
+        {
+            MikuPan_VitaSectionLeave(section_, start_us_);
+        }
+#endif
+    }
+
+    MikuPan_VitaSectionLeafScope(const MikuPan_VitaSectionLeafScope&) = delete;
+    MikuPan_VitaSectionLeafScope& operator=(const MikuPan_VitaSectionLeafScope&) = delete;
 
 private:
 #ifdef __vita__

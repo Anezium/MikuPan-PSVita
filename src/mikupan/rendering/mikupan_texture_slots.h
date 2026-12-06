@@ -58,6 +58,12 @@ void MikuPan_TexSlots_UploadRaw(int dbp, int dbw, int dpsm, int x, int y,
 void MikuPan_TexSlots_StoreRaw(int sbp, int sbw, int spsm, int x, int y,
                                int w, int h, void *out);
 
+/// A token naming what MikuPan_TexSlots_StoreRaw() reads at block `block`
+/// right now: it changes on every runtime transfer to that block and whenever
+/// another upload takes the block over. 0 when no runtime image owns the
+/// block. Two equal non-zero tokens mean StoreRaw() returns the same pixels.
+uint64_t MikuPan_TexSlots_RawVersion(int block);
+
 /// The GPU texture ((1 << TW) x (1 << TH) RGBA8) TEX0 `tex0` shows, or 0
 /// when nothing registered shows it.
 unsigned int MikuPan_TexSlots_Resolve(uint64_t tex0);

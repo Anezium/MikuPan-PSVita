@@ -945,25 +945,45 @@ void MikuPan_TexSlots_StoreRaw(int sbp, int sbw, int spsm, int x, int y,
         r = nullptr;
     }
 
+    /// Row at a time: the pixels the image holds are one contiguous run per
+    /// row (columns x .. min(x + w, width) - 1), the rest reads as 0. Same
+    /// bytes as copying pixel by pixel; a full-screen read used to make
+    /// 286720 four-byte memcpy calls.
     for (int row = 0; row < h; row++)
     {
-        for (int col = 0; col < w; col++)
-        {
-            uint8_t* d = dst + ((size_t)row * w + col) * bpp;
-            const int sx = x + col;
-            const int sy = y + row;
+        uint8_t* d = dst + (size_t)row * w * bpp;
+        const int sy = y + row;
+        int have = 0;
 
-            if (r != nullptr && sx < r->width && sy < r->height)
-            {
-                std::memcpy(d, &r->data[((size_t)sy * r->width + sx) * bpp],
-                            bpp);
-            }
-            else
-            {
-                std::memset(d, 0, bpp);
-            }
+        if (r != nullptr && sy < r->height && x < r->width)
+        {
+            have = std::min(w, r->width - x);
+            std::memcpy(d, &r->data[((size_t)sy * r->width + x) * bpp],
+                        (size_t)have * bpp);
+        }
+
+        if (have < w)
+        {
+            std::memset(d + (size_t)have * bpp, 0, (size_t)(w - have) * bpp);
         }
     }
+}
+
+uint64_t MikuPan_TexSlots_RawVersion(int block)
+{
+    Init();
+
+    block &= kBlockMask;
+    const RawImage* r = g_raw[block].get();
+
+    if (r == nullptr || g_owner[block] != r->owner)
+    {
+        return 0;
+    }
+
+    /// Owners are unique per new image; generation counts every transfer
+    /// into it. The owner is never 0 for a runtime image.
+    return ((uint64_t)r->owner << 32) | (uint64_t)r->generation;
 }
 
 unsigned int MikuPan_TexSlots_Resolve(uint64_t tex0)

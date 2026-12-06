@@ -39,6 +39,12 @@
 /// meshes are far under the old fixed 4 MiB), so the budget tracks real usage.
 #define MIKUPAN_MESHCACHE_BUF_INITIAL (4 * 1024)
 
+/// MikuPan_MeshCache_StreamVbo: hashed uploads in a row that must have seen
+/// new bytes before a stream counts as animated, and how many unhashed
+/// uploads it then gets between two hashed rechecks.
+#define MIKUPAN_MESHCACHE_HOT_STREAK  4
+#define MIKUPAN_MESHCACHE_HOT_RECHECK 7
+
 
 MIKUPAN_NAMESPACE_BEGIN
 
@@ -396,21 +402,56 @@ void MikuPan_MeshCache_StreamVbo(MikuPan_MeshCacheEntry *entry,
 {
     if (entry == NULL || idx < 0 || idx >= entry->num_vbos || size <= 0) return;
 
+    /// A stream whose bytes changed on each of its last few hashed uploads
+    /// (an animated CPU-skinned mesh) is uploaded without hashing: the hash
+    /// would only confirm the change. Every MIKUPAN_MESHCACHE_HOT_RECHECK-th
+    /// upload is hashed again so a stream that stops changing (pause, idle
+    /// pose) returns to the dedupe below. Uploading unchanged bytes draws
+    /// exactly what skipping would, so this only trades hashing for copying.
+    if (entry->stream_change_streak[idx] >= MIKUPAN_MESHCACHE_HOT_STREAK &&
+        entry->stream_unhashed[idx] < MIKUPAN_MESHCACHE_HOT_RECHECK)
+    {
+        entry->stream_unhashed[idx]++;
+        /// The VBO no longer matches the stored hash.
+        entry->stream_valid[idx] = 0;
+        MikuPan_GPUUploadBuffer(entry->vbo[idx], (unsigned int)size, data);
+        account_buffer(entry, idx, size);
+        evict_to_budget(0);
+        MikuPan_ResetGLBindCache();
+        return;
+    }
+
     /// Skip the upload when this VBO already holds identical bytes. Under the
     /// SDL_GPU backend MikuPan_GPUUploadBuffer ends the active render pass (copy
     /// passes cannot run inside one), so an unconditional per-mesh stream tore
     /// the scene pass down and rebuilt it for every cached mesh. Skipping the
     /// no-op uploads keeps all unchanged geometry inside a single render pass.
     unsigned long long h = meshcache_hash(data, size);
+    const int recheck = entry->stream_unhashed[idx] != 0;
+    entry->stream_unhashed[idx] = 0;
     if (entry->stream_valid[idx] &&
         entry->stream_size[idx] == size &&
         entry->stream_hash[idx] == h)
     {
+        entry->stream_change_streak[idx] = 0;
         if (MikuPan_PerfGetUploadContext() == MIKUPAN_PERF_UPLOAD_MESH0X2_CPU_STREAM)
         {
             MikuPan_PerfRecordMesh0x2StreamSkip(size);
         }
         return;
+    }
+
+    if (recheck)
+    {
+        /// After unhashed uploads the stored hash says nothing about the VBO,
+        /// so this upload cannot be compared. Hash the next one too: it either
+        /// matches (the stream went static) or puts the stream back in the
+        /// unhashed mode.
+        entry->stream_change_streak[idx] = MIKUPAN_MESHCACHE_HOT_STREAK - 1;
+    }
+    else if (entry->stream_valid[idx])
+    {
+        entry->stream_change_streak[idx]++;
     }
 
     MikuPan_GPUUploadBuffer(entry->vbo[idx], (unsigned int)size, data);

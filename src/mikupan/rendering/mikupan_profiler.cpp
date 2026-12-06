@@ -979,7 +979,8 @@ void MikuPan_VitaSectionEnd(int section)
     g_vita_sect_active[section] = 0;
 
     if (section == MIKUPAN_VITA_SECT_TEXSLOTS
-        && g_vita_sect_depth[MIKUPAN_VITA_SECT_MENU_2D] != 0)
+        && (g_vita_sect_depth[MIKUPAN_VITA_SECT_MENU_2D] != 0
+            || g_vita_sect_depth[MIKUPAN_VITA_SECT_MESH_3D] != 0))
     {
         g_vita_sect_tex_in_menu_us += elapsed;
     }
@@ -998,6 +999,16 @@ void MikuPan_VitaSectionAccumulate(int section, unsigned int start_us)
     }
 
     g_vita_sect_us[section] += sceKernelGetProcessTimeLow() - start_us;
+}
+
+int MikuPan_VitaSectionIsOpen(int section)
+{
+    if (section < 0 || section >= MIKUPAN_VITA_SECT_COUNT)
+    {
+        return 0;
+    }
+
+    return (g_vita_sect_depth[section] != 0 || g_vita_sect_active[section] != 0) ? 1 : 0;
 }
 
 unsigned int MikuPan_VitaSectionEnter(int section)
@@ -1040,6 +1051,10 @@ void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames)
     const double mesh_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_MESH_3D] * inv / 1000.0;
     const double tex_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_TEXSLOTS] * inv / 1000.0;
     const double end_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_ENDFRAME] * inv / 1000.0;
+    const double room_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_ROOM_3D] * inv / 1000.0;
+    const double chara_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_CHARA_3D] * inv / 1000.0;
+    const double shadow_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_SHADOW_3D] * inv / 1000.0;
+    /* TEXSLOTS time already inside menu2d or mesh3d. */
     const double tex_in_menu_ms = (double)g_vita_sect_tex_in_menu_us * inv / 1000.0;
     double other_ms = game_ms - (menu_ms + mesh_ms + (tex_ms - tex_in_menu_ms));
 
@@ -1051,8 +1066,10 @@ void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames)
     if (out != NULL && out_sz > 0)
     {
         snprintf(out, out_sz,
-                 "vita_sections frames=%u game=%.2f menu2d=%.2f mesh3d=%.2f texslots=%.2f endframe=%.2f other=%.2f",
-                 (unsigned int)window, game_ms, menu_ms, mesh_ms, tex_ms, end_ms, other_ms);
+                 "vita_sections frames=%u game=%.2f menu2d=%.2f mesh3d=%.2f texslots=%.2f endframe=%.2f other=%.2f"
+                 " room3d=%.2f chara3d=%.2f shadow3d=%.2f",
+                 (unsigned int)window, game_ms, menu_ms, mesh_ms, tex_ms, end_ms, other_ms,
+                 room_ms, chara_ms, shadow_ms);
     }
 
     for (int i = 0; i < MIKUPAN_VITA_SECT_COUNT; i++)

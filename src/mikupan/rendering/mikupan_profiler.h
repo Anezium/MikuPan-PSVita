@@ -185,7 +185,24 @@ void MikuPan_TimedDrawArrays(GLenum mode, GLint first, GLsizei count);
 #define MIKUPAN_VITA_SECT_ROOM_3D   5
 #define MIKUPAN_VITA_SECT_CHARA_3D  6
 #define MIKUPAN_VITA_SECT_SHADOW_3D 7
-#define MIKUPAN_VITA_SECT_COUNT     8
+/// Sub-buckets of "other", opened with MikuPan_VitaOtherSectionScope. Each
+/// one excludes the menu2d, mesh3d and texslots time spent inside it, so the
+/// five of them never overlap each other or those buckets, and "rest" (other
+/// minus the five) is what no scope covers yet (MapCtrlMain, CameraMain,
+/// the non-mesh parts of gra3dDraw, the minimap, pause, ...).
+#define MIKUPAN_VITA_SECT_FX_IG01    8  ///< gra2dDraw(IG0/IG1): EffectControl inside gra3dDraw
+#define MIKUPAN_VITA_SECT_FX_IG2     9  ///< gra2dDraw(IG2)
+#define MIKUPAN_VITA_SECT_LOGIC      10 ///< InGameMain() game logic between IG2 and IG3
+#define MIKUPAN_VITA_SECT_FX_IG3     11 ///< EffectControl(IG31) + EffectControl(IG32)
+#define MIKUPAN_VITA_SECT_FINDER_HUD 12 ///< InformationDispMain()
+/// Inclusive informational timers. They overlap the buckets above (ene, plyr
+/// and pht sit inside logic; spr2d sits inside whichever bucket draws the
+/// sprite) and are never subtracted from anything.
+#define MIKUPAN_VITA_SECT_SPR2D      13 ///< MikuPan_RenderSprite2DInternal
+#define MIKUPAN_VITA_SECT_ENE        14 ///< EneCtrlMain()
+#define MIKUPAN_VITA_SECT_PLYR       15 ///< PlyrCtrlMain()
+#define MIKUPAN_VITA_SECT_PHOTO      16 ///< PhotoCtrl() and PhotoMakeSave/PhotoMakeSave2
+#define MIKUPAN_VITA_SECT_COUNT      17
 
 #ifdef __vita__
 void MikuPan_VitaSectionBegin(int section);
@@ -199,20 +216,40 @@ unsigned int MikuPan_VitaSectionEnter(int section);
 void MikuPan_VitaSectionLeave(int section, unsigned int start_us);
 /// 1 while a scope (or a Begin/End pair) of `section` is open.
 int MikuPan_VitaSectionIsOpen(int section);
+/// Running total of the time already attributed to menu2d, mesh3d and the
+/// texslots time outside both (the buckets "other" is computed without).
+unsigned int MikuPan_VitaSectionAttributedUs(void);
+/// Closes a MikuPan_VitaOtherSectionScope: adds the wall time since start_us
+/// minus the attributed time added since attributed_us.
+void MikuPan_VitaSectionLeaveExclusive(int section, unsigned int start_us,
+                                       unsigned int attributed_us);
+/// Begin/End form of MikuPan_VitaOtherSectionScope for a region that is not
+/// a C++ block. One open region per section at a time.
+void MikuPan_VitaSectionBeginExclusive(int section);
+void MikuPan_VitaSectionEndExclusive(int section);
 #else
 #define MikuPan_VitaSectionBegin(section)          ((void)(section))
 #define MikuPan_VitaSectionEnd(section)            ((void)(section))
 #define MikuPan_VitaSectionAccumulate(a, b)        ((void)(a), (void)(b))
+#define MikuPan_VitaSectionBeginExclusive(section) ((void)(section))
+#define MikuPan_VitaSectionEndExclusive(section)   ((void)(section))
 #endif
 
 /// Formats per-section averages in milliseconds into `out` and resets the
 /// accumulators, e.g. "vita_sections frames=300 game=74.1 menu2d=3.2
 /// mesh3d=0.0 texslots=1.1 endframe=2.0 other=67.8 room3d=0.0 chara3d=0.0
-/// shadow3d=0.0". `frames` > 0 is used as the averaging window; otherwise the
-/// internally counted frame total is used. texslots can overlap menu2d (the
-/// menu re-walks its sprite packs) and mesh3d; "other" is game minus menu2d,
-/// mesh3d and the texslots time outside both. room3d, chara3d and shadow3d
-/// split mesh3d and are listed last so older parsers keep their fields.
+/// shadow3d=0.0 fx_ig01=0.4 fx_ig2=1.0 logic=2.1 fx_ig3=3.0 finder_hud=1.5
+/// rest=0.8 ene=0.9 plyr=0.3 pht=0.2 spr2d=1.1". `frames` > 0 is used as the
+/// averaging window; otherwise the internally counted frame total is used.
+/// texslots can overlap menu2d (the menu re-walks its sprite packs) and
+/// mesh3d; "other" is game minus menu2d, mesh3d and the texslots time outside
+/// both. room3d, chara3d and shadow3d split mesh3d. fx_ig01 .. finder_hud
+/// split "other", rest is the uncovered remainder, and ene, plyr, pht and
+/// spr2d are inclusive informational timers. game_run is the main thread's
+/// kernel run time inside game= (game minus game_run is time the thread was
+/// not running, e.g. preempted by audio or IOP threads), game_pre its
+/// preemptions per frame, and cpu= its affinity mask / current CPU. New fields
+/// are appended so older parsers keep theirs.
 #ifdef __cplusplus
 extern "C"
 #endif
@@ -286,6 +323,43 @@ public:
 private:
 #ifdef __vita__
     int section_;
+    unsigned int start_us_;
+#endif
+};
+
+/// Scope for the sub-buckets of "other" (MIKUPAN_VITA_SECT_FX_IG01 ..
+/// MIKUPAN_VITA_SECT_FINDER_HUD). Two clock reads per scope; the menu2d,
+/// mesh3d and texslots time spent inside it is left out, so the bucket only
+/// holds time that "other" also holds.
+class MikuPan_VitaOtherSectionScope
+{
+public:
+    explicit MikuPan_VitaOtherSectionScope(int section)
+#ifdef __vita__
+        : section_(section),
+          attributed_us_(MikuPan_VitaSectionAttributedUs()),
+          start_us_(MikuPan_VitaSectionNowUs())
+#endif
+    {
+#ifndef __vita__
+        (void)section;
+#endif
+    }
+
+    ~MikuPan_VitaOtherSectionScope()
+    {
+#ifdef __vita__
+        MikuPan_VitaSectionLeaveExclusive(section_, start_us_, attributed_us_);
+#endif
+    }
+
+    MikuPan_VitaOtherSectionScope(const MikuPan_VitaOtherSectionScope&) = delete;
+    MikuPan_VitaOtherSectionScope& operator=(const MikuPan_VitaOtherSectionScope&) = delete;
+
+private:
+#ifdef __vita__
+    int section_;
+    unsigned int attributed_us_;
     unsigned int start_us_;
 #endif
 };

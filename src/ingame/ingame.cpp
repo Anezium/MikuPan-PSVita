@@ -53,6 +53,7 @@
 #include "os/eeiop/cdvd/eecdvd.h"
 #include "os/key_cnf.h"
 #include "plyr/time_ctl.h"
+#include "mikupan/rendering/mikupan_profiler.h"
 
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -446,11 +447,15 @@ void InGameMain()
         NakasuHazeSet();
         gra3dDraw();
         FallenObjectsDraw();
+        MikuPan_VitaSectionBeginExclusive(MIKUPAN_VITA_SECT_FX_IG2);
         gra2dDraw(GRA2D_CALL_IG2);
+        MikuPan_VitaSectionEndExclusive(MIKUPAN_VITA_SECT_FX_IG2);
         
         room_wrk.disp_no[1] = tmp_room_no;
     }
     
+    /* vita_sections "logic": everything between the IG2 and IG3 effect passes. */
+    MikuPan_VitaSectionBeginExclusive(MIKUPAN_VITA_SECT_LOGIC);
     AnaPonChk();
     
     switch(ingame_wrk.mode)
@@ -475,12 +480,18 @@ void InGameMain()
                 break;
             }
             
+            MikuPan_VitaSectionBegin(MIKUPAN_VITA_SECT_PLYR);
             PlyrCtrlMain();
+            MikuPan_VitaSectionEnd(MIKUPAN_VITA_SECT_PLYR);
+            MikuPan_VitaSectionBegin(MIKUPAN_VITA_SECT_PHOTO);
             PhotoCtrl();
+            MikuPan_VitaSectionEnd(MIKUPAN_VITA_SECT_PHOTO);
 
             if ((ingame_wrk.stts & 0x10) == 0)
             {
+                MikuPan_VitaSectionBegin(MIKUPAN_VITA_SECT_ENE);
                 EneCtrlMain();
+                MikuPan_VitaSectionEnd(MIKUPAN_VITA_SECT_ENE);
                 
                 if ((ap_wrk.stts & 0x20) == 0)
                 {
@@ -555,7 +566,9 @@ void InGameMain()
         SpecialEventMain();
     break;
     case INGAME_MODE_PHOTO_AFTER:
+        MikuPan_VitaSectionBegin(MIKUPAN_VITA_SECT_PHOTO);
         PhotoCtrl();
+        MikuPan_VitaSectionEnd(MIKUPAN_VITA_SECT_PHOTO);
     break;
     case INGAME_MODE_GET_ITEM:
         PlyrCtrlMain();
@@ -632,6 +645,7 @@ void InGameMain()
     }
     
     LoadUncoverCtrl();
+    MikuPan_VitaSectionEndExclusive(MIKUPAN_VITA_SECT_LOGIC);
 
     gra2dDraw(GRA2D_CALL_IG3);
     AdpcmMapCtrl();

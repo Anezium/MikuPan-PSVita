@@ -48,6 +48,19 @@ typedef struct
     float ndc_max[2];
 } MikuPan_ScreenCopyDebugInfo;
 
+/* Why a screen-copy draw needs a copy of the scene. PS Vita counts the copies
+ * actually taken per reason (perf "cpr="), and the AURA and FINDER draws may
+ * reuse the screen-copy phase snapshot (MikuPan_ScreenCopyPhaseBegin). */
+typedef enum MikuPan_ScreenCopyReason
+{
+    MIKUPAN_SCREEN_COPY_REASON_OTHER = 0,
+    MIKUPAN_SCREEN_COPY_REASON_AURA,         /* ghost aura heat haze (distortion types 10/11) */
+    MIKUPAN_SCREEN_COPY_REASON_PARTS_DEFORM, /* MakePartsDeformPacket grids */
+    MIKUPAN_SCREEN_COPY_REASON_FINDER,       /* Camera Obscura viewport blur mask */
+    MIKUPAN_SCREEN_COPY_REASON_DEFORM,       /* fullscreen deforms (effect_scr.cpp) */
+    MIKUPAN_SCREEN_COPY_REASON_COUNT
+} MikuPan_ScreenCopyReason;
+
 typedef struct
 {
     int texture_valid;
@@ -292,6 +305,12 @@ void MikuPan_RenderScreenCopyTriangles3D(sceGsTex0 *tex,
                                       int vertex_count,
                                       int depth_mode,
                                       MikuPan_GPUBlendMode blend_mode);
+/* MikuPan_RenderScreenCopyTriangles3D for the ghost aura (reason AURA). */
+void MikuPan_RenderGhostAuraScreenCopyTriangles3D(sceGsTex0 *tex,
+                                                  float *buffer,
+                                                  int vertex_count,
+                                                  int depth_mode,
+                                                  MikuPan_GPUBlendMode blend_mode);
 void MikuPan_RenderScreenCopyTriangles3DResolve(sceGsTex0 *tex,
                                                 float *buffer,
                                                 int vertex_count,
@@ -340,7 +359,17 @@ void MikuPan_RenderFinderViewportBlurTriangles3D(sceGsTex0 *tex,
                                                  int vertex_count,
                                                  int depth_mode,
                                                  MikuPan_GPUBlendMode blend_mode);
-void MikuPan_RenderScreenCopyTriangles3DSTQ(sceGsTex0 *tex, float *buffer, int vertex_count, int depth_mode);
+void MikuPan_RenderScreenCopyTriangles3DSTQ(sceGsTex0 *tex, float *buffer, int vertex_count,
+                                            int depth_mode, MikuPan_ScreenCopyReason reason);
+/* Screen-copy phase: between Begin and End, a draw whose reason is AURA or
+ * FINDER reuses the copy the previous AURA/FINDER draw of the phase used, as
+ * long as nothing else has written the copy texture since. The effects then
+ * sample one snapshot of the scene, the way the PS2 sampled one 0x1A40 copy,
+ * instead of a fresh copy per draw. Every other reason always gets an exact
+ * copy. gra2dSubG3 brackets EffectControl(IG31) .. InformationDispMain.
+ * No-ops outside PS Vita. */
+void MikuPan_ScreenCopyPhaseBegin(void);
+void MikuPan_ScreenCopyPhaseEnd(void);
 const MikuPan_TextureInfo *MikuPan_GetScreenCopyTextureInfo(void);
 const MikuPan_ScreenCopyDebugInfo *MikuPan_GetScreenCopyDebugInfo(void);
 void MikuPan_SetupFntTexture();

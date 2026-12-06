@@ -21,6 +21,8 @@
 #include "ingame/menu/pause.h"
 #include "ingame/photo/pht_make.h"
 #include "main/glob.h"
+#include "mikupan/rendering/mikupan_profiler.h"
+#include "mikupan/rendering/mikupan_renderer.h"
 
 #include <enums.h>
 
@@ -74,12 +76,14 @@ static void gra2dSubO()
 
 static void gra2dSubG0(int fl)
 {
+    MikuPan_VitaOtherSectionScope vita_sect_fx(MIKUPAN_VITA_SECT_FX_IG01);
     InitEffectsEF();
     EffectControl(fl);
 }
 
 static void gra2dSubG1(int fl)
 {
+    MikuPan_VitaOtherSectionScope vita_sect_fx(MIKUPAN_VITA_SECT_FX_IG01);
     EffectControl(fl);
 }
 
@@ -90,12 +94,29 @@ static void gra2dSubG2(int fl)
 
 static void gra2dSubG3(int fl)
 {
+    MikuPan_VitaSectionBegin(MIKUPAN_VITA_SECT_PHOTO);
     PhotoMakeSave();
-    EffectControl(GRA2D_CALL_IG31);
+    MikuPan_VitaSectionEnd(MIKUPAN_VITA_SECT_PHOTO);
+    /* The ghost aura (IG31) and the finder blur mask (InformationDispMain)
+     * share one screen copy: see MikuPan_ScreenCopyPhaseBegin. */
+    MikuPan_ScreenCopyPhaseBegin();
+    {
+        MikuPan_VitaOtherSectionScope vita_sect_fx(MIKUPAN_VITA_SECT_FX_IG3);
+        EffectControl(GRA2D_CALL_IG31);
+    }
     IngameMiniMapDisp();
-    InformationDispMain();
+    {
+        MikuPan_VitaOtherSectionScope vita_sect_hud(MIKUPAN_VITA_SECT_FINDER_HUD);
+        InformationDispMain();
+    }
+    MikuPan_ScreenCopyPhaseEnd();
+    MikuPan_VitaSectionBegin(MIKUPAN_VITA_SECT_PHOTO);
     PhotoMakeSave2();
-    EffectControl(GRA2D_CALL_IG32);
+    MikuPan_VitaSectionEnd(MIKUPAN_VITA_SECT_PHOTO);
+    {
+        MikuPan_VitaOtherSectionScope vita_sect_fx(MIKUPAN_VITA_SECT_FX_IG3);
+        EffectControl(GRA2D_CALL_IG32);
+    }
     InformationDispLateFinderMask();
     PauseDisp();
 #ifdef BUILD_EU_VERSION

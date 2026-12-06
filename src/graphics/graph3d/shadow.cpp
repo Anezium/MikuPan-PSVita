@@ -1595,10 +1595,25 @@ void CalcShadowMatrix(ShadowHandle *shandle, sceVu0FVECTOR center, float ax,
 
     sceVu0CopyMatrix(IPMatrix, touei);
 
-    SetUpShadow(shandle);
-
     write_counter = 0;
     write_flg = 0;
+
+#ifdef __vita__
+    /*
+     * With shadows disabled (the Vita default) the caster walk in DrawShadow
+     * and the receiver walk below only feed draws that are gated off, yet they
+     * cost a full SGD traversal of the caster plus a bounding-box trace and
+     * matrix inverse per block of up to 30 receiver models, every frame, for
+     * Miku and each room shadow. The shadow camera and IPMatrix above stay
+     * computed so nowcamera and the shadow globals end in the same state.
+     */
+    if (!MikuPan_IsShadowEnabled())
+    {
+        return;
+    }
+#endif
+
+    SetUpShadow(shandle);
 
     MikuPan_BeginShadowReceiverPass();
 
@@ -1842,10 +1857,12 @@ void DrawShadow(ShadowHandle *shandle, EnvFuncCallback env_func)
         DrawShadowModel(hs, shandle->smodel_num);
         MikuPan_EndShadowPass();
     }
+#ifndef __vita__
     else
     {
         DrawShadowModel(hs, shandle->smodel_num);
     }
+#endif
 
     SgSetWsMtx(shandle->camera->ws);
     SgSetClipMtx(shandle->camera->wc);

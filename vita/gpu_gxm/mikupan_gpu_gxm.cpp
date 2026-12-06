@@ -87,6 +87,9 @@ static MikuPan_GPUUniformBlock g_uniforms = {};
 alignas(16) static MikuPan_LightData g_lights = {};
 alignas(16) static MikuPan_MaterialData g_material = {};
 
+/* MIKUPAN_SCREEN_COPY_REASON_COUNT (mikupan_renderer.h); slot 0 is "other". */
+static constexpr int kCopyReasonCount = 5;
+
 /* Per-window GPU telemetry counters (reset when logged). */
 struct GxmPerfCounters
 {
@@ -123,10 +126,23 @@ struct GxmPerfCounters
      * fell back to the libgxm reserve because the uniform ring was full (ur=). */
     uint64_t uniform_uploads = 0;
     uint64_t uniform_fallbacks = 0;
+    /* Copies MikuPan_GPUCopyTexture actually ran, per MikuPan_ScreenCopyReason
+     * (cpr=aura/pdef/finder/deform/other; anything that names no reason, such
+     * as the renderer's own copies, is "other"), and screen-copy draws served
+     * by the shared phase snapshot instead of a copy (csp=). */
+    uint64_t copy_reasons[kCopyReasonCount] = {};
+    uint64_t copies_phase_reused = 0;
+    /* sceGxmFinish calls outside init/shutdown (ring overflow, allocation
+     * failure, render-target release, readback): window totals (ro= and fin=
+     * are logged as window totals while draw/copy counts are per frame). */
+    uint64_t gpu_finishes = 0;
+    uint64_t gpu_finish_us = 0;
 };
 
 int MikuPan_IsMirrorReflectionPass(void);
 static GxmPerfCounters g_perf;
+/* MikuPan_ScreenCopyReason of the next MikuPan_GPUCopyTexture. */
+static int g_copy_reason = 0;
 
 extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frames)
 {
@@ -140,7 +156,8 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
     snprintf(out, out_sz,
              "opf=%.0f op=%.0f cut=%.0f spr=%.0f oth=%.0f sc=%.1f | swap=%.1fms draw=%.1fms bs=%.1fms end=%.1fms up=%.1fms"
              " | bu=%.0f tu=%.0f tc=%.0f rd=%.0f lb=%u mc=%llu | cpy=%.1fms cs=%.1f"
-             " | mir=%.0f uu=%.0f ur=%.0f",
+             " | mir=%.0f uu=%.0f ur=%.0f"
+             " | cpr=%.1f/%.1f/%.1f/%.1f/%.1f csp=%.1f ro=%llu fin=%llu/%.1fms",
              (double)g_perf.opaque_fast_draws * inv,
              (double)g_perf.opaque_draws * inv,
              (double)g_perf.cutout_draws * inv,
@@ -162,7 +179,21 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
              (double)g_perf.copies_skipped * inv,
              (double)g_perf.mirror_draws * inv,
              (double)g_perf.uniform_uploads * inv,
-             (double)g_perf.uniform_fallbacks * inv);
+             (double)g_perf.uniform_fallbacks * inv,
+             (double)g_perf.copy_reasons[1] * inv,
+             (double)g_perf.copy_reasons[2] * inv,
+             (double)g_perf.copy_reasons[3] * inv,
+             (double)g_perf.copy_reasons[4] * inv,
+             (double)g_perf.copy_reasons[0] * inv,
+             (double)g_perf.copies_phase_reused * inv,
+             (unsigned long long)g_perf.ring_overflows,
+             (unsigned long long)g_perf.gpu_finishes,
+             (double)g_perf.gpu_finish_us / 1000.0);
+    for (int i = 0; i < kCopyReasonCount; ++i)
+        g_perf.copy_reasons[i] = 0;
+    g_perf.copies_phase_reused = 0;
+    g_perf.gpu_finishes = 0;
+    g_perf.gpu_finish_us = 0;
     g_perf.mirror_draws = 0;
     g_perf.uniform_uploads = 0;
     g_perf.uniform_fallbacks = 0;
@@ -3231,11 +3262,23 @@ void MikuPan_GPUShutdown(void)
     g_gxm_inited = false;
 }
 
+/* sceGxmFinish on a runtime path: counted and timed for the perf line. */
+static void TimedGxmFinish(void)
+{
+    const uint64_t t0 = SDL_GetPerformanceCounter();
+    sceGxmFinish(g_ctx);
+    const uint64_t t1 = SDL_GetPerformanceCounter();
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    ++g_perf.gpu_finishes;
+    if (freq > 0 && t1 >= t0)
+        g_perf.gpu_finish_us += ((t1 - t0) * 1000000ULL) / freq;
+}
+
 void MikuPan_GPUWaitIdle(void)
 {
     MikuPan_GPUFlushRenderPass();
     if (g_ctx)
-        sceGxmFinish(g_ctx);
+        TimedGxmFinish();
 }
 
 void MikuPan_GPUSetVsync(int vsync) { g_vsync = vsync ? 1 : 0; }
@@ -3443,6 +3486,17 @@ extern "C" void MikuPan_VitaGpuNoteScreenCopyReused(void)
     ++g_perf.copies_skipped;
 }
 
+extern "C" void MikuPan_VitaGpuNoteScreenCopyPhaseReused(void)
+{
+    ++g_perf.copies_phase_reused;
+}
+
+/* Reason for the next MikuPan_GPUCopyTexture only (see cpr= on the perf line). */
+extern "C" void MikuPan_VitaGpuSetCopyReason(int reason)
+{
+    g_copy_reason = (reason >= 0 && reason < kCopyReasonCount) ? reason : 0;
+}
+
 /* Maps an NDC box (x0, y0, x1, y1) drawn on the scene target to [0, 1]
  * target coordinates, y down, through the current viewport (the same mapping
  * as ApplyViewportAndClip). */
@@ -3538,7 +3592,7 @@ void MikuPan_GPUUploadBuffer(unsigned int id, unsigned int size, const void *dat
             /* Emergency flush if a huge frame fills the 2 MiB slice. */
             ++g_perf.ring_overflows;
             MikuPan_GPUFlushRenderPass();
-            sceGxmFinish(g_ctx);
+            TimedGxmFinish();
             g_ring_offset = 0;
             dst = AllocRing(size, 16U);
         }
@@ -3574,7 +3628,7 @@ void MikuPan_GPUUploadBuffer(unsigned int id, unsigned int size, const void *dat
         if (!dst)
         {
             MikuPan_GPUFlushRenderPass();
-            sceGxmFinish(g_ctx);
+            TimedGxmFinish();
             for (int s = 0; s < kRingSlots; ++s)
                 FlushDeferredFrees((uint32_t)s);
             ReleaseAllRetiredBlocksGpuIdle();
@@ -3895,7 +3949,7 @@ void MikuPan_GPUReleaseTexture(unsigned int id)
     if (t.rt)
     {
         MikuPan_GPUFlushRenderPass();
-        sceGxmFinish(g_ctx);
+        TimedGxmFinish();
         sceGxmDestroyRenderTarget(t.rt);
         t.rt = nullptr;
     }
@@ -4090,7 +4144,7 @@ int MikuPan_GPUReadTextureRGBA8(unsigned int texture_id, int width, int height,
     if (!t.data || t.is_r8 || t.is_depth)
         return 0;
     MikuPan_GPUFlushRenderPass();
-    sceGxmFinish(g_ctx);
+    TimedGxmFinish();
     const int cw = (width < t.width) ? width : t.width;
     const int ch = (height < t.height) ? height : t.height;
     const uint8_t *src = (const uint8_t *)t.data;
@@ -4327,6 +4381,9 @@ void MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_textur
      * destination, since this exact copy last ran: the destination already
      * holds the result. Skipping it also keeps the scene pass open instead
      * of ending it and reloading colour and depth for no change. */
+    const int copy_reason = g_copy_reason;
+    g_copy_reason = 0;
+
     const bool src_ok = src_texture_id > 0 && src_texture_id < kMaxTextures &&
                         g_textures[src_texture_id].used;
     const bool dst_ok = dst_texture_id > 0 && dst_texture_id < kMaxTextures &&
@@ -4342,6 +4399,7 @@ void MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_textur
     }
 
     ++g_stats.copy_tex_calls;
+    ++g_perf.copy_reasons[copy_reason];
     if (BlitTexQuad(src_texture_id, 0.0f, 0.0f, 1.0f, 1.0f, dst_texture_id, dw, dh, false) &&
         src_ok && dst_ok)
     {

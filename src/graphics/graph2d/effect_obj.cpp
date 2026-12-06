@@ -108,6 +108,35 @@ static inline void Vu0Func0000(sceVu0FVECTOR v0, sceVu0FVECTOR v1)
     v0[3] = 1.0f;
 }
 
+/*
+ * STQ for the deform grid loops. The GS packet is not built on Vita, so the
+ * only consumer there is the GL path's validity test on stq[i][2] (Q): compute
+ * only the w row of the projection (same operand order as glm_mat4_mulv, so
+ * the same bits) and the Q lane, and leave S and T zero.
+ */
+static inline void PartsDeformGridSTQ(sceVu0FVECTOR v0, sceVu0FVECTOR v1)
+{
+#ifdef __vita__
+    const float trate = g_vu0_stq_params[0][2];
+    const float w = g_vu0_stq_matrix[0][3] * (v1[0] * trate) +
+                    g_vu0_stq_matrix[1][3] * (v1[1] * trate) +
+                    g_vu0_stq_matrix[2][3] * v1[2] +
+                    g_vu0_stq_matrix[3][3] * v1[3];
+
+    v0[0] = v0[1] = 0.0f;
+    if (w == 0.0f)
+    {
+        v0[2] = v0[3] = 0.0f;
+        return;
+    }
+
+    v0[2] = g_vu0_stq_params[2][2] * (1.0f / w) * g_vu0_stq_params[2][3];
+    v0[3] = 1.0f;
+#else
+    Vu0Func0000(v0, v1);
+#endif
+}
+
 static inline void dummy1(sceVu0FMATRIX m0)
 {
     /* PS2: loaded m0 into VF registers vf4-vf7 (used by Vu0Func0000 as the
@@ -125,14 +154,21 @@ static inline void dummy2(sceVu0FVECTOR *v0)
     Vu0CopyVector(g_vu0_stq_params[2], v0[2]);
 }
 
+/* Inline finite test: the out-of-line MikuPan_IsFiniteFloat was called up to
+ * six times per grid vertex per pass. */
+static inline int PartsDeformIsFinite(float value)
+{
+    return isfinite(value);
+}
+
 static int PartsDeformClipHasUsableW(const sceVu0FVECTOR clip)
 {
     const float min_w = 0.00001f;
 
-    return MikuPan_IsFiniteFloat(clip[0]) &&
-           MikuPan_IsFiniteFloat(clip[1]) &&
-           MikuPan_IsFiniteFloat(clip[2]) &&
-           MikuPan_IsFiniteFloat(clip[3]) &&
+    return PartsDeformIsFinite(clip[0]) &&
+           PartsDeformIsFinite(clip[1]) &&
+           PartsDeformIsFinite(clip[2]) &&
+           PartsDeformIsFinite(clip[3]) &&
            clip[3] > min_w;
 }
 
@@ -157,9 +193,9 @@ static int PartsDeformClipToNDC(float *ndc, const sceVu0FVECTOR clip)
     ndc[1] = clip[1] * inv_w;
     ndc[2] = clip[2] * inv_w;
 
-    return MikuPan_IsFiniteFloat(ndc[0]) &&
-           MikuPan_IsFiniteFloat(ndc[1]) &&
-           MikuPan_IsFiniteFloat(ndc[2]);
+    return PartsDeformIsFinite(ndc[0]) &&
+           PartsDeformIsFinite(ndc[1]) &&
+           PartsDeformIsFinite(ndc[2]);
 }
 
 static void CalcPartsDeformSourceUV(float (*src_uv)[2], int total, sceVu0FVECTOR *vt, sceVu0FMATRIX wlm, float trate)
@@ -186,8 +222,8 @@ static void CalcPartsDeformSourceUV(float (*src_uv)[2], int total, sceVu0FVECTOR
             src_uv[i][0] = clip[0] * inv_w * 0.5f + 0.5f;
             src_uv[i][1] = 0.5f - clip[1] * inv_w * 0.5f;
 
-            if (!MikuPan_IsFiniteFloat(src_uv[i][0]) ||
-                !MikuPan_IsFiniteFloat(src_uv[i][1]))
+            if (!PartsDeformIsFinite(src_uv[i][0]) ||
+                !PartsDeformIsFinite(src_uv[i][1]))
             {
                 src_uv[i][0] = 0.0f;
                 src_uv[i][1] = 0.0f;
@@ -561,16 +597,18 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
     sceVu0IVECTOR colvec;
     sceVu0FMATRIX slm;
 
+    /* Also fills the shared work_matrix_0/1, so it stays on every target. */
     _SetMulMatrixBB(SgWSMtx, SgCMtx, wlm);
 
+    m = pnumh * (pnumw + 1);
+
+#ifndef __vita__
     for (i = 0; i <  (pnumw + 1) * (pnumh + 1); i++)
     {
         clip[i] = CalcPartsDeformXYZ(vtiw[i], vt[i]) & 0x3f;
     }
 
     bak = ndpkt;
-
-    m = pnumh * (pnumw + 1);
 
     ppbuf = Get2DPacketBufferAddress();
 
@@ -698,6 +736,12 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
     Set2DPacketBufferAddress(ppbuf);
 
     pbuf[bak].ui32[0] = ndpkt + DMAend - bak - 1;
+#else
+    /* The GS packet above is never sent on Vita (sceDmaSend is a no-op) and
+     * CalcPartsDeformXYZ is a stub, so skip building it. Only the GL path
+     * below draws. */
+    (void)bak; (void)plong; (void)pint; (void)ppbuf; (void)clip; (void)vtiw;
+#endif
 
     /* -------------------------------------------------------------------
      * GL rendering path
@@ -726,7 +770,16 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
         /* Max grid: 17×17 = 289 vertices; max triangles: 16×16×2 = 512. */
         #define PARTS_DEFORM_MAX_TRI_VERTS (16 * 16 * 2 * 3)
         static float render_buffer[PARTS_DEFORM_MAX_TRI_VERTS][12];
+        static float vert_alpha[289];
         int out = 0;
+
+        /* aprate is 0 when the camera is within 100 units of the effect: every
+         * vertex alpha is then 0 and the draw (no depth write, normal blend)
+         * leaves the target unchanged, so skip it and its screen copy. */
+        if (aprate == 0.0f)
+        {
+            return;
+        }
 
         sceVu0FMATRIX fslm;
         sceVu0MulMatrix(fslm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
@@ -743,7 +796,7 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
             gl_clip[i] = 0;
 
             if (PartsDeformClipToNDC(gl_ndc[i], clip) &&
-                MikuPan_IsFiniteFloat(stq[i][2]) &&
+                PartsDeformIsFinite(stq[i][2]) &&
                 stq[i][2] > 0.00000001f)
             {
                 continue;
@@ -753,12 +806,17 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
             gl_ndc[i][0] = gl_ndc[i][1] = gl_ndc[i][2] = 0.0f;
         }
 
+        /* Each grid vertex is written by up to six triangles. */
+        for (i = 0; i < total; i++)
+        {
+            vert_alpha[i] = (float)((float)use_alpha[i] * aprate) / 128.0f;
+        }
+
 /* Write one vertex into the render_buffer (UV4_COLOUR4_POSITION4). */
 #define WRITE_VERT(idx)                                                   \
     do {                                                                  \
         float *_v = render_buffer[out++];                                 \
-        float _a  = (float)((float)use_alpha[(idx)] * aprate)             \
-                    / 128.0f;                                              \
+        float _a  = vert_alpha[(idx)];                                    \
         _v[0]  = src_uv[(idx)][0];      /* source screen U */             \
         _v[1]  = src_uv[(idx)][1];      /* source screen V */             \
         _v[2]  = 0.0f;                                                       \
@@ -812,7 +870,8 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
                 (sceGsTex0 *)&tex0,
                 &render_buffer[0][0],
                 out,
-                MIKUPAN_DEPTH_LEQUAL);
+                MIKUPAN_DEPTH_LEQUAL,
+                MIKUPAN_SCREEN_COPY_REASON_PARTS_DEFORM);
         }
         #undef PARTS_DEFORM_MAX_TRI_VERTS
     }
@@ -1075,7 +1134,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
     for (i = 0; i < vnumh*vnumw; i++)
     {
-        Vu0Func0000(stq[i], vt[i]);
+        PartsDeformGridSTQ(stq[i], vt[i]);
     }
 
     CalcPartsDeformSourceUV(src_uv, vnumh * vnumw, vt, wlm, trate);
@@ -1714,7 +1773,7 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
             vt[k][2] = 0.0f;
             vt[k][3] = 1.0f;
 
-            Vu0Func0000(stq[k], vt[k]);
+            PartsDeformGridSTQ(stq[k], vt[k]);
 
             xx += sclx2;
             k++;

@@ -870,7 +870,6 @@ const void *MikuPan_SkinPalette(int *out_bones)
 u_int *SetVUVNData(u_int *prim)
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_SKIN_PREP);
-    int i;
     VUVN_PRIM *vh;
     sceVu0FVECTOR *vp;
     SkinReset();
@@ -886,10 +885,10 @@ u_int *SetVUVNData(u_int *prim)
     prim += 12;
 
     void* bak = vp;
-    for (i = 0; i < vh->vnum; i++, vp += 2, prim += 2)
-    {
-        copy_skinned_data(vp, (float *) MikuPan_GetHostPointer(prim[0]), (float *) MikuPan_GetHostPointer(prim[1]));
-    }
+    /* Rigid meshes copy every vertex here each pass: use the inlined copy
+     * loop (same host-pointer mapping, same bytes) instead of two out-of-line
+     * calls per vertex. */
+    SkinCopyLoop(vp, prim, vh->vnum);
 
     return (u_int *) bak;
 }

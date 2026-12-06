@@ -205,6 +205,8 @@ extern "C" int MikuPan_VitaGpuCopyIsCurrent(unsigned int src, unsigned int dst)
     return 0;
 }
 extern "C" void MikuPan_VitaGpuNoteScreenCopyReused(void) {}
+extern "C" void MikuPan_VitaGpuNoteScreenCopyPhaseReused(void) {}
+extern "C" void MikuPan_VitaGpuSetCopyReason(int reason) { (void)reason; }
 extern "C" void MikuPan_VitaGpuSceneNdcBoxToUv(const float ndc[4], float out[4])
 {
     out[0] = (ndc[0] + 1.0f) * 0.5f;

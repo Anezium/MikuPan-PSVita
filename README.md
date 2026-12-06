@@ -40,11 +40,11 @@ with real-hardware benchmarks measured on a PS Vita at **444 / 222 MHz**:
 | Pause menu (`Triangle`) | **59.7 FPS** (locked 60 FPS, 4.3 ms) |
 | FMV cutscenes (`.pss` MPEG-2, 3 slice threads) | **59.7 FPS** (13.6 ms) |
 | RmlUi menus (Load / Options) | **48.5 – 59.8 FPS** |
-| Prologue (`R000`) | **46.8 FPS** steady (max **57.2 FPS**, 9.8 ms CPU) |
+| Prologue (`R000`) | **47.2 FPS** steady (max **57.2 FPS**, 9.0 ms CPU) |
 | Night 1 Entrance Hall (`R000`) | **48.1 FPS** steady (max **55.7 FPS**) |
 | Himuro Courtyard (`R016`) | **42.8 FPS** steady (max **55.9 FPS**) |
-| Camera Obscura hardware depth visibility (`sceGxm` visibility buffer) | **Verified on hardware** (`vis=1, occ=0`, **33.8 FPS** steady w/ finder) |
-| Static `.bss` footprint | **44.18 MiB** (within the 45 MiB gate, `ATTRIBUTE2=12` extended memory) |
+| Camera Obscura viewfinder + hardware depth visibility (`sceGxm` visibility buffer) | **Verified on hardware** (`vis=1, occ=0`, **36.0 FPS** steady w/ finder raised, 0 screen copies) |
+| Static `.bss` footprint | **44.19 MiB** (within the 45 MiB gate, `ATTRIBUTE2=12` extended memory) |
 
 ### Remaining work
 

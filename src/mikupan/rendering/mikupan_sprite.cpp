@@ -2775,4 +2775,200 @@ void MikuPan_RenderTexturedTriangles3DWithState(sceGsTex0 *tex,
     MikuPan_RestoreParticleTriangleState();
 }
 
+#ifdef __vita__
+/*
+ * Frame rate readout for the "Show FPS" option: a dark backing box and up to
+ * three seven-segment digits in the top-left corner of the window, drawn as
+ * one untextured triangle list after the scene has been resolved, so it never
+ * lands in screen copies, photos or pause captures. The rate is averaged over
+ * 30 frames.
+ */
+enum
+{
+    FPS_OVERLAY_WINDOW_FRAMES = 30,
+    FPS_OVERLAY_MAX_DIGITS = 3,
+    /* Backing box plus seven segments per digit, two triangles each. */
+    FPS_OVERLAY_MAX_VERTS = 6 + FPS_OVERLAY_MAX_DIGITS * 7 * 6,
+};
+
+/* Segment bits: a top, b upper right, c lower right, d bottom, e lower left,
+ * f upper left, g middle. */
+static const unsigned char kFpsOverlayDigitSegments[10] = {
+    0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F,
+};
+static const unsigned char kFpsOverlayDashSegments = 0x40;
+
+typedef struct
+{
+    float *verts;
+    int count;
+    float inv_w2;
+    float inv_h2;
+} MikuPan_FpsOverlayBuilder;
+
+/* Appends a pixel-space rectangle (top-left origin) as two triangles. */
+static void MikuPan_FpsOverlayRect(MikuPan_FpsOverlayBuilder *b,
+                                   float x0, float y0, float x1, float y1,
+                                   const float colour[4])
+{
+    const float nx0 = x0 * b->inv_w2 - 1.0f;
+    const float nx1 = x1 * b->inv_w2 - 1.0f;
+    const float ny0 = 1.0f - y0 * b->inv_h2;
+    const float ny1 = 1.0f - y1 * b->inv_h2;
+    const float corners[6][2] = {
+        {nx0, ny0}, {nx1, ny0}, {nx0, ny1},
+        {nx1, ny0}, {nx1, ny1}, {nx0, ny1},
+    };
+
+    for (int i = 0; i < 6; i++)
+    {
+        float *v = b->verts + b->count * 8;
+        v[0] = colour[0];
+        v[1] = colour[1];
+        v[2] = colour[2];
+        v[3] = colour[3];
+        v[4] = corners[i][0];
+        v[5] = corners[i][1];
+        v[6] = 0.0f;
+        v[7] = 1.0f;
+        b->count++;
+    }
+}
+
+static void MikuPan_FpsOverlayDigit(MikuPan_FpsOverlayBuilder *b,
+                                    unsigned int segments,
+                                    float x, float y, float w, float h,
+                                    float t, const float colour[4])
+{
+    const float mid = y + (h - t) * 0.5f;
+    const float half = y + h * 0.5f;
+
+    if (segments & 0x01) MikuPan_FpsOverlayRect(b, x, y, x + w, y + t, colour);
+    if (segments & 0x02) MikuPan_FpsOverlayRect(b, x + w - t, y, x + w, half, colour);
+    if (segments & 0x04) MikuPan_FpsOverlayRect(b, x + w - t, half, x + w, y + h, colour);
+    if (segments & 0x08) MikuPan_FpsOverlayRect(b, x, y + h - t, x + w, y + h, colour);
+    if (segments & 0x10) MikuPan_FpsOverlayRect(b, x, half, x + t, y + h, colour);
+    if (segments & 0x20) MikuPan_FpsOverlayRect(b, x, y, x + t, half, colour);
+    if (segments & 0x40) MikuPan_FpsOverlayRect(b, x, mid, x + w, mid + t, colour);
+}
+
+void MikuPan_DrawFpsOverlay(void)
+{
+    static Uint64 window_start = 0;
+    static Uint64 last_call = 0;
+    static int window_frames = 0;
+    static int shown_fps = -1;
+    static float verts[FPS_OVERLAY_MAX_VERTS * 8];
+
+    const int target_w = mikupan_render.width;
+    const int target_h = mikupan_render.height;
+
+    if (target_w <= 0 || target_h <= 0)
+    {
+        return;
+    }
+
+    const Uint64 now = SDL_GetPerformanceCounter();
+    const Uint64 freq = SDL_GetPerformanceFrequency();
+
+    /* Restart the window after a gap (the option was off, or loading stalled
+     * the frame loop) so the first reading covers only shown frames. */
+    if (window_frames == 0 || freq == 0 || now - last_call > freq / 2)
+    {
+        window_start = now;
+        window_frames = 0;
+    }
+    last_call = now;
+
+    if (++window_frames > FPS_OVERLAY_WINDOW_FRAMES)
+    {
+        const double seconds = (double)(now - window_start) / (double)freq;
+        int fps = seconds > 0.0
+                      ? (int)((double)FPS_OVERLAY_WINDOW_FRAMES / seconds + 0.5)
+                      : 0;
+
+        shown_fps = fps < 0 ? 0 : (fps > 999 ? 999 : fps);
+        window_start = now;
+        window_frames = 1;
+    }
+
+    unsigned char digits[FPS_OVERLAY_MAX_DIGITS];
+    int digit_count = 0;
+
+    if (shown_fps < 0)
+    {
+        digits[0] = kFpsOverlayDashSegments;
+        digits[1] = kFpsOverlayDashSegments;
+        digit_count = 2;
+    }
+    else
+    {
+        int value = shown_fps;
+        unsigned char reversed[FPS_OVERLAY_MAX_DIGITS];
+
+        do
+        {
+            reversed[digit_count++] = kFpsOverlayDigitSegments[value % 10];
+            value /= 10;
+        } while (value != 0 && digit_count < FPS_OVERLAY_MAX_DIGITS);
+
+        for (int i = 0; i < digit_count; i++)
+        {
+            digits[i] = reversed[digit_count - 1 - i];
+        }
+    }
+
+    /* Sizes in window pixels, tuned for 960x544 and scaled with the height so
+     * the readout keeps its size on other windows. Whole pixels keep the
+     * segment edges sharp. */
+    const float scale = (float)target_h / 544.0f;
+    const float digit_w = floorf(12.0f * scale + 0.5f);
+    const float digit_h = floorf(22.0f * scale + 0.5f);
+    const float stroke = fmaxf(2.0f, floorf(3.0f * scale + 0.5f));
+    const float gap = floorf(5.0f * scale + 0.5f);
+    const float pad = floorf(5.0f * scale + 0.5f);
+    const float origin = floorf(8.0f * scale + 0.5f);
+    const float backing[4] = {0.0f, 0.0f, 0.0f, 0.55f};
+    const float lit[4] = {0.3f, 1.0f, 0.4f, 1.0f};
+
+    MikuPan_FpsOverlayBuilder b;
+    b.verts = verts;
+    b.count = 0;
+    b.inv_w2 = 2.0f / (float)target_w;
+    b.inv_h2 = 2.0f / (float)target_h;
+
+    const float box_w = pad * 2.0f + digit_count * digit_w + (digit_count - 1) * gap;
+    const float box_h = pad * 2.0f + digit_h;
+    MikuPan_FpsOverlayRect(&b, origin, origin, origin + box_w, origin + box_h, backing);
+
+    for (int i = 0; i < digit_count; i++)
+    {
+        MikuPan_FpsOverlayDigit(&b, digits[i],
+                                origin + pad + i * (digit_w + gap), origin + pad,
+                                digit_w, digit_h, stroke, lit);
+    }
+
+    MikuPan_FlushTexturedSpriteBatch();
+    MikuPan_SetCurrentShaderProgram(UNTEXTURED_COLOURED_SPRITE_SHADER);
+    MikuPan_PipelineInfo *pipeline = MikuPan_GetPipelineInfo(COLOUR4_POSITION4);
+
+    MikuPan_BindVAO(pipeline->vao);
+    /* Force the 2D state through the cache: no depth test, no culling,
+     * normal blending, vertex alpha (uFixedAlpha < 0). */
+    MikuPan_ResetRenderStateCache();
+    MikuPan_SetRenderState2D();
+    MikuPan_GPUSetBlendMode(1, MIKUPAN_GPU_BLEND_NORMAL);
+
+    MikuPan_StreamUploadFull(
+        GL_ARRAY_BUFFER,
+        pipeline->buffers[0].id,
+        (GLsizeiptr)(b.count * 8 * (int)sizeof(float)),
+        verts);
+    MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, b.count);
+
+    /* Whoever draws next re-applies its own state. */
+    MikuPan_ResetRenderStateCache();
+}
+#endif
+
 MIKUPAN_NAMESPACE_END

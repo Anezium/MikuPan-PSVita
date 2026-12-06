@@ -1407,6 +1407,8 @@ int DispPhotoFrame1(int fl)
         }
         else
         {
+            /* This sprite samples the raw bytes of page 0x2d00. */
+            EffectSubFlushDeferredLiveCopy();
             DispSprD(&ds);
         }
 
@@ -1475,6 +1477,12 @@ int DispPhotoFrame1(int fl)
             ds.r = 0x40;
             ds.g = 0x40;
             ds.b = 0x40;
+
+            if (hint_3d == 0)
+            {
+                /* This sprite samples the raw bytes of page 0x2d00. */
+                EffectSubFlushDeferredLiveCopy();
+            }
 
             DispSprD(&ds);
         }
@@ -2348,6 +2356,7 @@ void PhotoMake()
 
     if (plyr_wrk.mode != 1)
     {
+        EffectSubClearDeferredLiveCopy();
         MikuPan_ResetPhotoFrameOverlay();
         return;
     }
@@ -2592,6 +2601,7 @@ void PhotoMake()
             MakeSPhotoFromWorkArea(photo_wrk.adr_no);
             WaitFrameTop(0);
             LocalCopyLtoL(0x1a40, ((sys_wrk.count + 1) & 1) * 0x8c0);
+            EffectSubClearDeferredLiveCopy();
             DrawAll2D();
             DispPhotoFrame1(2);
             DrawAll2D();
@@ -2633,6 +2643,7 @@ void PhotoMake_EneDead()
 
     if (plyr_wrk.mode != 1)
     {
+        EffectSubClearDeferredLiveCopy();
         MikuPan_ResetPhotoFrameOverlay();
         return;
     }
@@ -2728,6 +2739,7 @@ void PhotoMake_EneDead()
             MikuPan_ExportAlbumPhotoPng(photo_wrk.adr_no);
             MakeSPhotoFromWorkArea(photo_wrk.adr_no);
             LocalCopyLtoL(0x1a40, ((sys_wrk.count + 1) & 1) * 0x8c0);
+            EffectSubClearDeferredLiveCopy();
             DrawAll2D();
             FModeScreenEffect();
             DispPhotoFrame0();

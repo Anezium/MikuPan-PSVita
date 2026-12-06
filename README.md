@@ -43,7 +43,7 @@ with real-hardware benchmarks measured on a PS Vita at **444 / 222 MHz**:
 | Prologue (`R000`) | **47.2 FPS** steady (max **57.2 FPS**, 9.0 ms CPU) |
 | Night 1 Entrance Hall (`R000`) | **48.1 FPS** steady (max **55.7 FPS**) |
 | Himuro Courtyard (`R016`) | **42.8 FPS** steady (max **55.9 FPS**) |
-| Camera Obscura viewfinder + hardware depth visibility (`sceGxm` visibility buffer) | **Verified on hardware** (`vis=1, occ=0`, **36.0 FPS** steady w/ finder raised, 0 screen copies) |
+| Camera Obscura viewfinder + hardware depth visibility (`sceGxm` visibility buffer) | **Verified on hardware** (`vis=1, occ=0`, **36.0 FPS** steady w/ finder raised, **33.5 FPS** photo review) |
 | Static `.bss` footprint | **44.19 MiB** (within the 45 MiB gate, `ATTRIBUTE2=12` extended memory) |
 
 ### Remaining work
@@ -114,6 +114,9 @@ Normal boots skip the self-tests (ILP32 contract tests, FFmpeg MPEG-2 probe,
   suspend/resume recovery (`scePower` callbacks re-open stalled I/O).
 - **ILP32-safe atomic saves**: PS2 save codec hardened for 32-bit ARMv7
   (`size_t`/pointer width), with `.tmp` + `.bak` + `sceIoSync` write ordering.
+- **Built-in FPS counter**: optional top-left 7-segment overlay toggleable in
+  `Options -> Display -> Show FPS` (single GXM draw call, zero overhead when
+  disabled).
 
 ## Building from Source
 

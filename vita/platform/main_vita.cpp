@@ -321,7 +321,7 @@ int main(int argc, char **argv)
                     const double copies_pf = win_frames > 0 ? (double)(st->copy_tex_calls - g_win_copies_prev) / (double)win_frames : 0.0;
 #ifdef MIKUPAN_USE_GXM_BACKEND
                     char detail[400] = "";
-                    char sect[400] = "";
+                    char sect[480] = "";
                     MikuPan_GxmConsumePerfDetail(detail, sizeof(detail), win_frames);
                     MikuPan_VitaSectionStatsConsume(sect, sizeof(sect), win_frames);
                     MikuPan_DiagLog("perf frame=%d fps=%.1f work_avg=%.2f ms draws/f=%.1f verts/f=%.0f copies/f=%.1f | %s",

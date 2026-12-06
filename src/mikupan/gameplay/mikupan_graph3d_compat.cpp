@@ -15,8 +15,12 @@
 
 MIKUPAN_NAMESPACE_BEGIN
 
+unsigned int MikuPan_SgLightEpoch = 0;
+
 void MikuPan_OnBlackWhiteClutTransition(u_int **previous_tri2_prim)
 {
+    ++MikuPan_SgLightEpoch;
+
     /* Reset the original TRI2 packet shortcut and drop the mesh cache across
      * a B/W transition.
      */
@@ -126,6 +130,7 @@ void MikuPan_ApplyBlackWhiteToBaseVertexColor(sceVu0FVECTOR col)
 
 void MikuPan_OnSgPreRenderBegin(void *sgd_top)
 {
+    ++MikuPan_SgLightEpoch;
     MikuPan_MeshCache_InvalidateSgd(sgd_top);
 }
 

@@ -18,6 +18,7 @@ MIKUPAN_NAMESPACE_END
 #include "main/glob.h"
 #include "mikupan/debug/mikupan_logging_c.h"
 #include "mikupan/gameplay/mikupan_enemy_motion.h"
+#include "mikupan/gameplay/mikupan_graph3d_compat.h"
 #include "mikupan/mikupan_memory.h"
 #include "mikupan/rendering/mikupan_baked_texture.h"
 #include "mikupan/rendering/mikupan_profiler.h"
@@ -44,6 +45,8 @@ void ManmdlSetAlpha(void *sgd_top, u_char alpha)
         matp->Diffuse[3] = alpha;
         matp++;
     }
+
+    ++MikuPan_SgLightEpoch;
 }
 
 char motCheckTrRateMdl(u_int mdl_no)

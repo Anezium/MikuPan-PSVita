@@ -85,6 +85,8 @@ static unsigned int g_live_buffers = 0;
 
 static MikuPan_GPUUniformBlock g_uniforms = {};
 alignas(16) static MikuPan_LightData g_lights = {};
+/* Bumped whenever g_lights may have changed (see ActiveSpots). */
+static uint32_t g_lights_gen = 0;
 alignas(16) static MikuPan_MaterialData g_material = {};
 
 /* MIKUPAN_SCREEN_COPY_REASON_COUNT (mikupan_renderer.h); slot 0 is "other". */
@@ -102,20 +104,28 @@ struct GxmPerfCounters
     uint64_t ring_bytes = 0;
     uint64_t ring_overflows = 0;
     uint64_t spot_draws = 0;
-    uint64_t swap_wait_us = 0;
-    uint64_t draw_cpu_us = 0;
-    uint64_t end_scene_us = 0;
+    /* Timers hold raw SDL_GetPerformanceCounter ticks; they are converted to
+     * milliseconds once per window in MikuPan_GxmConsumePerfDetail, so the
+     * per-draw paths do no 64-bit division. */
+    uint64_t swap_wait_ticks = 0;
+    /* draw= is draw_prep + draw_gxm: CPU time in MikuPan_GPUDraw* before
+     * sceGxmDraw (dp=) and inside sceGxmDraw (dg=). */
+    uint64_t draw_prep_ticks = 0;
+    uint64_t draw_gxm_ticks = 0;
+    uint64_t end_scene_ticks = 0;
     /* sceGxmBeginScene: where a frame waits when the GPU falls behind and
      * the display queue is not yet full, so swap= alone can read 0. */
-    uint64_t begin_scene_us = 0;
-    uint64_t upload_us = 0;
+    uint64_t begin_scene_ticks = 0;
+    uint64_t upload_ticks = 0;
     /* MikuPan_GPUCopyTexture: CPU time spent in the copy scene's
      * sceGxmBeginScene/sceGxmEndScene (not in bs=/end=), and copies skipped
      * because neither texture changed since the identical previous copy. */
-    uint64_t copy_scene_us = 0;
+    uint64_t copy_scene_ticks = 0;
     uint64_t copies_skipped = 0;
     /* Upload/create/readback diagnostics (per window). */
     uint64_t buffer_uploads = 0;
+    /* Bytes passed to MikuPan_GPUUploadBuffer (bu_kb= on the perf line). */
+    uint64_t buffer_upload_bytes = 0;
     uint64_t texture_uploads = 0;
     uint64_t texture_creates = 0;
     uint64_t readbacks = 0;
@@ -136,8 +146,15 @@ struct GxmPerfCounters
      * failure, render-target release, readback): window totals (ro= and fin=
      * are logged as window totals while draw/copy counts are per frame). */
     uint64_t gpu_finishes = 0;
-    uint64_t gpu_finish_us = 0;
+    uint64_t gpu_finish_ticks = 0;
 };
+
+/* Adds the ticks between t0 and t1 to a GxmPerfCounters timer. */
+static inline void PerfAddTicks(uint64_t &acc, uint64_t t0, uint64_t t1)
+{
+    if (t1 >= t0)
+        acc += t1 - t0;
+}
 
 int MikuPan_IsMirrorReflectionPass(void);
 static GxmPerfCounters g_perf;
@@ -149,6 +166,8 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
     if (!out || out_sz == 0)
         return;
     const double inv = (frames > 0) ? (1.0 / (double)frames) : 0.0;
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    const double tick_ms = (freq > 0) ? (1000.0 / (double)freq) : 0.0;
     const unsigned long long mc_now = MikuPan_MeshCache_GetInsertCount();
     const unsigned long long mc_delta =
         (mc_now >= g_perf.meshcache_inserts_prev) ? (mc_now - g_perf.meshcache_inserts_prev) : 0;
@@ -157,25 +176,26 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
              "opf=%.0f op=%.0f cut=%.0f spr=%.0f oth=%.0f sc=%.1f | swap=%.1fms draw=%.1fms bs=%.1fms end=%.1fms up=%.1fms"
              " | bu=%.0f tu=%.0f tc=%.0f rd=%.0f lb=%u mc=%llu | cpy=%.1fms cs=%.1f"
              " | mir=%.0f uu=%.0f ur=%.0f"
-             " | cpr=%.1f/%.1f/%.1f/%.1f/%.1f csp=%.1f ro=%llu fin=%llu/%.1fms",
+             " | cpr=%.1f/%.1f/%.1f/%.1f/%.1f csp=%.1f ro=%llu fin=%llu/%.1fms"
+             " | bu_kb=%.1f dp=%.2fms dg=%.2fms",
              (double)g_perf.opaque_fast_draws * inv,
              (double)g_perf.opaque_draws * inv,
              (double)g_perf.cutout_draws * inv,
              (double)g_perf.sprite_draws * inv,
              (double)g_perf.other_draws * inv,
              (double)g_perf.scenes_begun * inv,
-             (double)g_perf.swap_wait_us * inv / 1000.0,
-             (double)g_perf.draw_cpu_us * inv / 1000.0,
-             (double)g_perf.begin_scene_us * inv / 1000.0,
-             (double)g_perf.end_scene_us * inv / 1000.0,
-             (double)g_perf.upload_us * inv / 1000.0,
+             (double)g_perf.swap_wait_ticks * inv * tick_ms,
+             (double)(g_perf.draw_prep_ticks + g_perf.draw_gxm_ticks) * inv * tick_ms,
+             (double)g_perf.begin_scene_ticks * inv * tick_ms,
+             (double)g_perf.end_scene_ticks * inv * tick_ms,
+             (double)g_perf.upload_ticks * inv * tick_ms,
              (double)g_perf.buffer_uploads * inv,
              (double)g_perf.texture_uploads * inv,
              (double)g_perf.texture_creates * inv,
              (double)g_perf.readbacks * inv,
              g_live_buffers,
              (unsigned long long)mc_delta,
-             (double)g_perf.copy_scene_us * inv / 1000.0,
+             (double)g_perf.copy_scene_ticks * inv * tick_ms,
              (double)g_perf.copies_skipped * inv,
              (double)g_perf.mirror_draws * inv,
              (double)g_perf.uniform_uploads * inv,
@@ -188,18 +208,22 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
              (double)g_perf.copies_phase_reused * inv,
              (unsigned long long)g_perf.ring_overflows,
              (unsigned long long)g_perf.gpu_finishes,
-             (double)g_perf.gpu_finish_us / 1000.0);
+             (double)g_perf.gpu_finish_ticks * tick_ms,
+             (double)g_perf.buffer_upload_bytes * inv / 1024.0,
+             (double)g_perf.draw_prep_ticks * inv * tick_ms,
+             (double)g_perf.draw_gxm_ticks * inv * tick_ms);
     for (int i = 0; i < kCopyReasonCount; ++i)
         g_perf.copy_reasons[i] = 0;
     g_perf.copies_phase_reused = 0;
     g_perf.gpu_finishes = 0;
-    g_perf.gpu_finish_us = 0;
+    g_perf.gpu_finish_ticks = 0;
     g_perf.mirror_draws = 0;
     g_perf.uniform_uploads = 0;
     g_perf.uniform_fallbacks = 0;
-    g_perf.copy_scene_us = 0;
+    g_perf.copy_scene_ticks = 0;
     g_perf.copies_skipped = 0;
     g_perf.buffer_uploads = 0;
+    g_perf.buffer_upload_bytes = 0;
     g_perf.texture_uploads = 0;
     g_perf.texture_creates = 0;
     g_perf.readbacks = 0;
@@ -212,11 +236,12 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
     g_perf.ring_bytes = 0;
     g_perf.ring_overflows = 0;
     g_perf.spot_draws = 0;
-    g_perf.swap_wait_us = 0;
-    g_perf.draw_cpu_us = 0;
-    g_perf.end_scene_us = 0;
-    g_perf.begin_scene_us = 0;
-    g_perf.upload_us = 0;
+    g_perf.swap_wait_ticks = 0;
+    g_perf.draw_prep_ticks = 0;
+    g_perf.draw_gxm_ticks = 0;
+    g_perf.end_scene_ticks = 0;
+    g_perf.begin_scene_ticks = 0;
+    g_perf.upload_ticks = 0;
 }
 
 /* --- GXM core objects ----------------------------------------------------- */
@@ -467,67 +492,84 @@ struct LoadedProgram
     const SceGxmProgram *program = nullptr;
 };
 
+/* A default-uniform parameter with its resource index resolved once, when
+ * the shader loads. UniPut runs for every uniform of every draw, and
+ * sceGxmProgramParameterGetResourceIndex is an import call each time. */
+struct GxmUniformParam
+{
+    const SceGxmProgramParameter *p = nullptr;
+    /* Resource index * 2: the UniformImage shadow offset (see UniPut). */
+    unsigned int shadow_base = 0;
+
+    GxmUniformParam &operator=(const SceGxmProgramParameter *param)
+    {
+        p = param;
+        shadow_base = param ? sceGxmProgramParameterGetResourceIndex(param) * 2U : 0U;
+        return *this;
+    }
+};
+
 struct VsParams
 {
-    const SceGxmProgramParameter *uModel = nullptr;
-    const SceGxmProgramParameter *uView = nullptr;
-    const SceGxmProgramParameter *uProjection = nullptr;
-    const SceGxmProgramParameter *uModelView = nullptr;
-    const SceGxmProgramParameter *uMvp = nullptr;
-    const SceGxmProgramParameter *uShadowMatrix = nullptr;
-    const SceGxmProgramParameter *uNormalMat = nullptr;
-    const SceGxmProgramParameter *uFog = nullptr;
-    const SceGxmProgramParameter *uColor = nullptr;
-    const SceGxmProgramParameter *uAmbient = nullptr;
-    const SceGxmProgramParameter *uLightCounts = nullptr;
-    const SceGxmProgramParameter *uParDir = nullptr;
-    const SceGxmProgramParameter *uParDiffuse = nullptr;
-    const SceGxmProgramParameter *uParSpecular = nullptr;
-    const SceGxmProgramParameter *uParHalfway = nullptr;
-    const SceGxmProgramParameter *uPointPos = nullptr;
-    const SceGxmProgramParameter *uPointDiffuse = nullptr;
-    const SceGxmProgramParameter *uPointSpecular = nullptr;
-    const SceGxmProgramParameter *uPointPower = nullptr;
+    GxmUniformParam uModel;
+    GxmUniformParam uView;
+    GxmUniformParam uProjection;
+    GxmUniformParam uModelView;
+    GxmUniformParam uMvp;
+    GxmUniformParam uShadowMatrix;
+    GxmUniformParam uNormalMat;
+    GxmUniformParam uFog;
+    GxmUniformParam uColor;
+    GxmUniformParam uAmbient;
+    GxmUniformParam uLightCounts;
+    GxmUniformParam uParDir;
+    GxmUniformParam uParDiffuse;
+    GxmUniformParam uParSpecular;
+    GxmUniformParam uParHalfway;
+    GxmUniformParam uPointPos;
+    GxmUniformParam uPointDiffuse;
+    GxmUniformParam uPointSpecular;
+    GxmUniformParam uPointPower;
 };
 
 struct FsParams
 {
     int tex0_unit = -1;
     int tex1_unit = -1;
-    const SceGxmProgramParameter *uFog = nullptr;
-    const SceGxmProgramParameter *uFogColor = nullptr;
-    const SceGxmProgramParameter *uParams0 = nullptr;
-    const SceGxmProgramParameter *uParams1 = nullptr;
-    const SceGxmProgramParameter *uMaterialAlpha = nullptr;
-    const SceGxmProgramParameter *uBwAlpha = nullptr;
-    const SceGxmProgramParameter *uFlags0 = nullptr;
-    const SceGxmProgramParameter *uFlags1 = nullptr;
-    const SceGxmProgramParameter *uFlags2 = nullptr;
-    const SceGxmProgramParameter *uFlags3 = nullptr;
-    const SceGxmProgramParameter *uPadFlags = nullptr;
-    const SceGxmProgramParameter *uFixedAlpha = nullptr;
-    const SceGxmProgramParameter *uRenderSize = nullptr;
-    const SceGxmProgramParameter *uTextureSize = nullptr;
-    const SceGxmProgramParameter *uFramebufferUvOffset = nullptr;
-    const SceGxmProgramParameter *uFramebufferUvScale = nullptr;
-    const SceGxmProgramParameter *uFramebufferContentUvMax = nullptr;
-    const SceGxmProgramParameter *uPhotoNegativeContentRect = nullptr;
-    const SceGxmProgramParameter *uPhotoNegativeRect = nullptr;
-    const SceGxmProgramParameter *uPs2Feedback = nullptr;
-    const SceGxmProgramParameter *uScreenNegative = nullptr;
-    const SceGxmProgramParameter *uSpotCount = nullptr;
-    const SceGxmProgramParameter *uSpotPos = nullptr;
-    const SceGxmProgramParameter *uSpotDir = nullptr;
-    const SceGxmProgramParameter *uSpotDiff = nullptr;
-    const SceGxmProgramParameter *uSpotSpec = nullptr;
-    const SceGxmProgramParameter *uSpotPow = nullptr;
-    const SceGxmProgramParameter *uSpotInt = nullptr;
-    const SceGxmProgramParameter *uSpot0Pos = nullptr;
-    const SceGxmProgramParameter *uSpot0Dir = nullptr;
-    const SceGxmProgramParameter *uSpot0Diff = nullptr;
-    const SceGxmProgramParameter *uSpot0Spec = nullptr;
-    const SceGxmProgramParameter *uSpot0Pow = nullptr;
-    const SceGxmProgramParameter *uSpot0Int = nullptr;
+    GxmUniformParam uFog;
+    GxmUniformParam uFogColor;
+    GxmUniformParam uParams0;
+    GxmUniformParam uParams1;
+    GxmUniformParam uMaterialAlpha;
+    GxmUniformParam uBwAlpha;
+    GxmUniformParam uFlags0;
+    GxmUniformParam uFlags1;
+    GxmUniformParam uFlags2;
+    GxmUniformParam uFlags3;
+    GxmUniformParam uPadFlags;
+    GxmUniformParam uFixedAlpha;
+    GxmUniformParam uRenderSize;
+    GxmUniformParam uTextureSize;
+    GxmUniformParam uFramebufferUvOffset;
+    GxmUniformParam uFramebufferUvScale;
+    GxmUniformParam uFramebufferContentUvMax;
+    GxmUniformParam uPhotoNegativeContentRect;
+    GxmUniformParam uPhotoNegativeRect;
+    GxmUniformParam uPs2Feedback;
+    GxmUniformParam uScreenNegative;
+    GxmUniformParam uSpotCount;
+    GxmUniformParam uSpotPos;
+    GxmUniformParam uSpotDir;
+    GxmUniformParam uSpotDiff;
+    GxmUniformParam uSpotSpec;
+    GxmUniformParam uSpotPow;
+    GxmUniformParam uSpotInt;
+    GxmUniformParam uSpot0Pos;
+    GxmUniformParam uSpot0Dir;
+    GxmUniformParam uSpot0Diff;
+    GxmUniformParam uSpot0Spec;
+    GxmUniformParam uSpot0Pow;
+    GxmUniformParam uSpot0Int;
 };
 
 static LoadedProgram g_vs_progs[VS_COUNT];
@@ -1318,14 +1360,15 @@ static void FreeUniformImage(UniformImage &u)
     u = UniformImage{};
 }
 
-static inline void UniPut(UniformImage &u, const SceGxmProgramParameter *p,
+static inline void UniPut(UniformImage &u, const GxmUniformParam &prm,
                           unsigned int count, const float *data)
 {
+    const SceGxmProgramParameter *p = prm.p;
     if (!p)
         return;
     /* Resource indices count 32-bit words; F16 parameters pack two values per
      * word, so 2 shadow floats per word keep every parameter's slot apart. */
-    const unsigned int base = sceGxmProgramParameterGetResourceIndex(p) * 2U;
+    const unsigned int base = prm.shadow_base;
     if (base + count <= u.size / 2U)
     {
         float *sh = u.shadow + base;
@@ -1569,12 +1612,7 @@ static bool BeginActiveScene()
 
     const uint64_t bt0 = SDL_GetPerformanceCounter();
     int rc = sceGxmBeginScene(g_ctx, 0, rt, nullptr, nullptr, frag_sync, cs, ds);
-    {
-        const uint64_t bt1 = SDL_GetPerformanceCounter();
-        const uint64_t freq = SDL_GetPerformanceFrequency();
-        if (freq > 0 && bt1 >= bt0)
-            g_perf.begin_scene_us += ((bt1 - bt0) * 1000000ULL) / freq;
-    }
+    PerfAddTicks(g_perf.begin_scene_ticks, bt0, SDL_GetPerformanceCounter());
     if (rc != 0)
     {
         MikuPan_DiagLog("GXM: sceGxmBeginScene(target=%d %dx%d) failed: 0x%08x",
@@ -1703,6 +1741,29 @@ static int PackActiveSpots(PackedSpots *out)
     return c;
 }
 
+/* PackActiveSpots depends on g_lights alone, so its result is kept until
+ * g_lights changes instead of being rebuilt for every mesh draw. Only entries
+ * 0 .. count-1 are ever read (UploadDrawUniforms uploads count * 4 floats, or
+ * entry 0 for the SPOT1 programs, which need count == 1), so the cached
+ * struct is never cleared between packs. */
+static const PackedSpots g_no_spots;
+static PackedSpots g_cached_spots;
+static uint32_t g_cached_spots_gen = 0;
+static bool g_cached_spots_valid = false;
+
+static const PackedSpots *ActiveSpots(void)
+{
+    if (g_lights.uSpotCount[0] <= 0)
+        return &g_no_spots;
+    if (!g_cached_spots_valid || g_cached_spots_gen != g_lights_gen)
+    {
+        PackActiveSpots(&g_cached_spots);
+        g_cached_spots_gen = g_lights_gen;
+        g_cached_spots_valid = true;
+    }
+    return &g_cached_spots;
+}
+
 static void Mat4MulColMajor(const float *a, const float *b, float *out)
 {
     for (int col = 0; col < 4; ++col)
@@ -1760,9 +1821,9 @@ static bool IsMeshFragmentProgram(GxmFsId fs)
     }
 }
 
-static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, PackedSpots *out_spots)
+static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots **out_spots)
 {
-    out_spots->count = 0;
+    *out_spots = &g_no_spots;
     const int sh = (g_shader_override >= 0 && g_shader_override < MAX_SHADER_PROGRAMS)
                        ? g_shader_override
                        : g_current_shader;
@@ -1818,7 +1879,8 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, PackedSpots *out_sp
                 *out_fs = FS_MESH_SHADOW_CASTER;
             else
             {
-                const int n_spots = PackActiveSpots(out_spots);
+                *out_spots = ActiveSpots();
+                const int n_spots = (*out_spots)->count;
                 const unsigned int t0 = g_bound_tex[0];
                 const bool tex_valid = (t0 > 0 && t0 < kMaxTextures && g_textures[t0].used);
                 const bool tex_cutout = tex_valid ? g_textures[t0].has_cutout : false;
@@ -2160,7 +2222,7 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
     VaoEntry *vao = &g_vaos[g_bound_vao];
     GxmVsId vs;
     GxmFsId fs;
-    PackedSpots spots;
+    const PackedSpots *spots = &g_no_spots;
     SelectPrograms(&vs, &fs, &spots);
 
     /* The desktop mesh shader discards every fragment with
@@ -2175,7 +2237,7 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
     else if (fs == FS_MESH_CUTOUT_FAST || fs == FS_MESH_CUTOUT_SPOT1 || fs == FS_MESH_CUTOUT_SPOT || fs == FS_MESH_CUTOUT) ++g_perf.cutout_draws;
     else if (fs == FS_SPRITE_FAST || fs == FS_SPRITE || fs == FS_SPRITE_ALPHA || fs == FS_UNTEX || fs == FS_HEAT_HAZE || fs == FS_FINDER_BLUR) ++g_perf.sprite_draws;
     else ++g_perf.other_draws;
-    if (spots.count > 0) ++g_perf.spot_draws;
+    if (spots->count > 0) ++g_perf.spot_draws;
     if (MikuPan_IsMirrorReflectionPass()) ++g_perf.mirror_draws;
 
     SceGxmVertexProgram *vp = GetOrCreateVertexProgram(vs, vao->pipeline_type);
@@ -2299,7 +2361,7 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
     if (fparams.tex1_unit >= 0)
         BindSamplerSlot(fparams.tex1_unit, g_bound_tex[1], false);
 
-    UploadDrawUniforms(vs, fs, spots);
+    UploadDrawUniforms(vs, fs, *spots);
     *out_vs = vs;
     *out_fs = fs;
     *out_vao = vao;
@@ -3267,11 +3329,8 @@ static void TimedGxmFinish(void)
 {
     const uint64_t t0 = SDL_GetPerformanceCounter();
     sceGxmFinish(g_ctx);
-    const uint64_t t1 = SDL_GetPerformanceCounter();
-    const uint64_t freq = SDL_GetPerformanceFrequency();
     ++g_perf.gpu_finishes;
-    if (freq > 0 && t1 >= t0)
-        g_perf.gpu_finish_us += ((t1 - t0) * 1000000ULL) / freq;
+    PerfAddTicks(g_perf.gpu_finish_ticks, t0, SDL_GetPerformanceCounter());
 }
 
 void MikuPan_GPUWaitIdle(void)
@@ -3366,10 +3425,7 @@ void MikuPan_GPUEndFrame(void)
         const uint64_t st0 = SDL_GetPerformanceCounter();
         GxmDisplayData dd = {g_disp_ptrs[g_back_idx], g_vsync};
         sceGxmDisplayQueueAddEntry(g_disp_syncs[g_front_idx], g_disp_syncs[g_back_idx], &dd);
-        const uint64_t st1 = SDL_GetPerformanceCounter();
-        const uint64_t freq = SDL_GetPerformanceFrequency();
-        if (freq > 0 && st1 >= st0)
-            g_perf.swap_wait_us += ((st1 - st0) * 1000000ULL) / freq;
+        PerfAddTicks(g_perf.swap_wait_ticks, st0, SDL_GetPerformanceCounter());
         g_front_idx = g_back_idx;
         g_back_idx = (g_back_idx + 1) % kDispBuffers;
         ++g_frame_index;
@@ -3385,10 +3441,7 @@ void MikuPan_GPUFlushRenderPass(void)
         sceGxmEndScene(g_ctx, nullptr, dq::g_armed ? &dq::g_arm_notif : nullptr);
         dq::g_armed = false;
         InvalidateDrawCache();
-        const uint64_t et1 = SDL_GetPerformanceCounter();
-        const uint64_t freq = SDL_GetPerformanceFrequency();
-        if (freq > 0 && et1 >= et0)
-            g_perf.end_scene_us += ((et1 - et0) * 1000000ULL) / freq;
+        PerfAddTicks(g_perf.end_scene_ticks, et0, SDL_GetPerformanceCounter());
         g_in_scene = false;
     }
 }
@@ -3564,6 +3617,7 @@ void MikuPan_GPUUploadBuffer(unsigned int id, unsigned int size, const void *dat
     ++g_stats.buffer_uploads;
     ++g_perf.buffer_uploads;
     g_stats.buffer_upload_bytes += size;
+    g_perf.buffer_upload_bytes += size;
 
     BufferEntry &b = g_buffers[id];
     ++b.upload_count;
@@ -3671,7 +3725,10 @@ void MikuPan_GPUUpdateUniformCPUBuffer(unsigned int id, unsigned int size, const
     if (!data || size == 0)
         return;
     if (size == sizeof(MikuPan_LightData))
+    {
         memcpy(&g_lights, data, size);
+        ++g_lights_gen;
+    }
     else if (size == sizeof(MikuPan_MaterialData))
         memcpy(&g_material, data, size);
 }
@@ -4276,12 +4333,7 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
      * MikuPan_GPUCopyTexture record it in g_last_copy and skip the retry. */
     if (drew)
         MarkTextureWritten(dst_id);
-    {
-        const uint64_t ct1 = SDL_GetPerformanceCounter();
-        const uint64_t freq = SDL_GetPerformanceFrequency();
-        if (freq > 0 && ct1 >= ct0)
-            g_perf.copy_scene_us += ((ct1 - ct0) * 1000000ULL) / freq;
-    }
+    PerfAddTicks(g_perf.copy_scene_ticks, ct0, SDL_GetPerformanceCounter());
     return drew ? 1 : 0;
 }
 
@@ -4693,12 +4745,20 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
     struct DrawTimer
     {
         uint64_t t0 = SDL_GetPerformanceCounter();
+        /* Set right before sceGxmDraw; 0 when the draw returned early. */
+        uint64_t tg = 0;
         ~DrawTimer()
         {
             const uint64_t t1 = SDL_GetPerformanceCounter();
-            const uint64_t freq = SDL_GetPerformanceFrequency();
-            if (freq > 0 && t1 >= t0)
-                g_perf.draw_cpu_us += ((t1 - t0) * 1000000ULL) / freq;
+            if (tg != 0)
+            {
+                PerfAddTicks(g_perf.draw_prep_ticks, t0, tg);
+                PerfAddTicks(g_perf.draw_gxm_ticks, tg, t1);
+            }
+            else
+            {
+                PerfAddTicks(g_perf.draw_prep_ticks, t0, t1);
+            }
         }
     } draw_timer;
 
@@ -4720,6 +4780,7 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
             idx[i * 2 + 0] = (uint16_t)(first + i);
             idx[i * 2 + 1] = (uint16_t)(first + i + 1);
         }
+        draw_timer.tg = SDL_GetPerformanceCounter();
         sceGxmDraw(g_ctx, SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16, idx, seg_idx_count);
         return;
     }
@@ -4730,6 +4791,7 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
          * for 16-bit indexed sprite/untex streams, g_seq_indices + first works directly! */
         if (vao->pipeline_type == UV4_COLOUR4_POSITION4 || vao->pipeline_type == COLOUR4_POSITION4)
         {
+            draw_timer.tg = SDL_GetPerformanceCounter();
             sceGxmDraw(g_ctx, PrimFromGL(gl_mode), SCE_GXM_INDEX_FORMAT_U16,
                        g_seq_indices + first, (unsigned int)count);
         }
@@ -4740,6 +4802,7 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
                 return;
             for (int i = 0; i < count; ++i)
                 u32[i] = (uint32_t)(first + i);
+            draw_timer.tg = SDL_GetPerformanceCounter();
             sceGxmDraw(g_ctx, PrimFromGL(gl_mode), SCE_GXM_INDEX_FORMAT_U32, u32, (unsigned int)count);
         }
     }
@@ -4766,16 +4829,20 @@ void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_in
     const SceGxmIndexFormat fmt = (gl_index_type == GL_UNSIGNED_SHORT)
                                       ? SCE_GXM_INDEX_FORMAT_U16
                                       : SCE_GXM_INDEX_FORMAT_U32;
+    const uint64_t dtg = SDL_GetPerformanceCounter();
     sceGxmDraw(g_ctx, PrimFromGL(gl_mode), fmt, idx_ptr, (unsigned int)count);
-    const uint64_t dt1 = SDL_GetPerformanceCounter();
-    const uint64_t freq = SDL_GetPerformanceFrequency();
-    if (freq > 0 && dt1 >= dt0)
-        g_perf.draw_cpu_us += ((dt1 - dt0) * 1000000ULL) / freq;
+    PerfAddTicks(g_perf.draw_prep_ticks, dt0, dtg);
+    PerfAddTicks(g_perf.draw_gxm_ticks, dtg, SDL_GetPerformanceCounter());
 }
 
 /* --- Uniforms & Shaders --------------------------------------------------- */
 MikuPan_GPUUniformBlock *MikuPan_GPUUniforms(void) { return &g_uniforms; }
-MikuPan_LightData *MikuPan_GPULightData(void) { return &g_lights; }
+MikuPan_LightData *MikuPan_GPULightData(void)
+{
+    /* The caller may write through the pointer. */
+    ++g_lights_gen;
+    return &g_lights;
+}
 MikuPan_MaterialData *MikuPan_GPUMaterialData(void) { return &g_material; }
 
 void MikuPan_GPUSetMatrix4(const char *name, const float *mat)
@@ -4829,6 +4896,28 @@ void MikuPan_GPUSetMatrix3(const char *name, const float *mat)
     else if (strcmp(name, "viewNormalMatrix") == 0) dst = g_uniforms.viewNormalMatrix;
     if (!dst) return;
     /* Pack column-major 3x3 into std140 3 x float4 */
+    dst[0] = mat[0]; dst[1] = mat[1]; dst[2] = mat[2]; dst[3] = 0.0f;
+    dst[4] = mat[3]; dst[5] = mat[4]; dst[6] = mat[5]; dst[7] = 0.0f;
+    dst[8] = mat[6]; dst[9] = mat[7]; dst[10] = mat[8]; dst[11] = 0.0f;
+}
+
+void MikuPan_GPUSetMatrixById(MikuPan_GPUMatrixId id, const float *mat)
+{
+    if (!mat) return;
+    float *dst = nullptr;
+    switch (id)
+    {
+        case MIKUPAN_GPU_MATRIX_MODEL: memcpy(g_uniforms.model, mat, sizeof(g_uniforms.model)); return;
+        case MIKUPAN_GPU_MATRIX_VIEW: memcpy(g_uniforms.view, mat, sizeof(g_uniforms.view)); return;
+        case MIKUPAN_GPU_MATRIX_PROJECTION: memcpy(g_uniforms.projection, mat, sizeof(g_uniforms.projection)); return;
+        case MIKUPAN_GPU_MATRIX_MODEL_VIEW: memcpy(g_uniforms.modelView, mat, sizeof(g_uniforms.modelView)); return;
+        case MIKUPAN_GPU_MATRIX_MVP: memcpy(g_uniforms.mvp, mat, sizeof(g_uniforms.mvp)); return;
+        case MIKUPAN_GPU_MATRIX_VIEW_PROJ: memcpy(g_uniforms.viewProj, mat, sizeof(g_uniforms.viewProj)); return;
+        case MIKUPAN_GPU_MATRIX_NORMAL3: dst = g_uniforms.normalMatrix; break;
+        case MIKUPAN_GPU_MATRIX_VIEW_NORMAL3: dst = g_uniforms.viewNormalMatrix; break;
+        default: return;
+    }
+    /* Same std140 packing as MikuPan_GPUSetMatrix3. */
     dst[0] = mat[0]; dst[1] = mat[1]; dst[2] = mat[2]; dst[3] = 0.0f;
     dst[4] = mat[3]; dst[5] = mat[4]; dst[6] = mat[5]; dst[7] = 0.0f;
     dst[8] = mat[6]; dst[9] = mat[7]; dst[10] = mat[8]; dst[11] = 0.0f;

@@ -48,6 +48,7 @@
 #include "ingame/camera/camera.h"
 #include "main/glob.h"
 #include "mikupan/gameplay/mikupan_first_person.h"
+#include "mikupan/gameplay/mikupan_graph3d_compat.h"
 #include "mikupan/rendering/mikupan_flashlight_dust.h"
 #include "mikupan/rendering/mikupan_renderer.h"
 #include "mikupan/gameplay/mikupan_title_scene.h"
@@ -1518,6 +1519,7 @@ void Kagu027Control(void *sgd_top)
         if (strncmp("sha_", matp->name, 4) == 0)
         {
             matp->Diffuse[3] = trans_rate;
+            ++MikuPan_SgLightEpoch;
         }
 
         matp++;

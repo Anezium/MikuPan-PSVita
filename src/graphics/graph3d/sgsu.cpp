@@ -229,6 +229,7 @@ void SetVU1Header()
 
 void CalcVertexBuffer(u_int *prim)
 {
+    MikuPan_VitaSectionTimer vita_sect_sv_calc(MIKUPAN_VITA_SECT_SV_CALC);
     int i;
     int j;
     sceVu0FVECTOR *vpd;
@@ -896,6 +897,7 @@ u_int *SetVUVNData(u_int *prim)
 u_int *SetVUVNDataPost(u_int *prim, int allow_gpu_skin)
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_SKIN_PREP);
+    MikuPan_VitaSectionTimer vita_sect_sv_copy(MIKUPAN_VITA_SECT_SV_COPY);
     VUVN_PRIM *vh;
     sceVu0FVECTOR *vp;
 

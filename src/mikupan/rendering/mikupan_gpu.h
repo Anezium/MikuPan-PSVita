@@ -307,6 +307,23 @@ MikuPan_LightData *MikuPan_GPULightData(void);
 MikuPan_MaterialData *MikuPan_GPUMaterialData(void);
 void MikuPan_GPUSetMatrix4(const char *name, const float *mat);
 void MikuPan_GPUSetMatrix3(const char *name, const float *mat);
+#ifdef __vita__
+/// Camera and model matrices set on every model change, by id instead of by
+/// name (MikuPan_GPUSetMatrix4/3 compare strings). The 3x3 ids take a packed
+/// column-major mat3, like MikuPan_GPUSetMatrix3. Vita backends only.
+typedef enum MikuPan_GPUMatrixId
+{
+    MIKUPAN_GPU_MATRIX_MODEL = 0,
+    MIKUPAN_GPU_MATRIX_VIEW,
+    MIKUPAN_GPU_MATRIX_PROJECTION,
+    MIKUPAN_GPU_MATRIX_MODEL_VIEW,
+    MIKUPAN_GPU_MATRIX_MVP,
+    MIKUPAN_GPU_MATRIX_VIEW_PROJ,
+    MIKUPAN_GPU_MATRIX_NORMAL3,
+    MIKUPAN_GPU_MATRIX_VIEW_NORMAL3
+} MikuPan_GPUMatrixId;
+void MikuPan_GPUSetMatrixById(MikuPan_GPUMatrixId id, const float *mat);
+#endif
 void MikuPan_GPUSetVec4(const char *name, const float *vec);
 void MikuPan_GPUSetInt(const char *name, int value);
 /// Per-draw flag of the textured mesh shader: gray the sampled texel. Only

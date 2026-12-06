@@ -174,7 +174,7 @@ void MikuPan_DiagSetWatchdogArmed(int armed)
 
 void MikuPan_DiagLog(const char *fmt, ...)
 {
-    char buf[512];
+    char buf[768];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
@@ -184,7 +184,7 @@ void MikuPan_DiagLog(const char *fmt, ...)
     fflush(stderr);
 #ifdef __vita__
     {
-        char line[544];
+        char line[800];
         int n = snprintf(line, sizeof(line), "[FFV] %s\n", buf);
         if (n > 0)
         {

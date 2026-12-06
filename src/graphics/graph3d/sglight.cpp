@@ -333,6 +333,8 @@ void SetMaterialDataVU(u_int *prim)
     qword *base;
     SgMaterialC *pmatC;
     static SgMaterialC *old_pmatC = NULL;
+    /* MikuPan_SgLightEpoch right after the last cached upload of old_pmatC. */
+    static unsigned int old_upload_epoch = 0;
     int i;
     int qwc;
 
@@ -340,6 +342,7 @@ void SetMaterialDataVU(u_int *prim)
     {
         ClearMaterialCache((HeaderSection *) sgd_top_addr);
         old_tag_buf = tagswap;
+        ++MikuPan_SgLightEpoch;
     }
 
     pmatC = (SgMaterialC *) MikuPan_GetHostPointer(prim[2]);
@@ -373,13 +376,23 @@ void SetMaterialDataVU(u_int *prim)
 
             if (pmatC == old_pmatC)
             {
+                /* Nothing the upload reads changed since it last ran for
+                 * this material: the renderer already holds the same light
+                 * and material data. */
+                if (MikuPan_SgLightEpoch == old_upload_epoch)
+                {
+                    return;
+                }
+
                 MikuPan_UploadCachedSgMaterialLighting(pmatC);
+                old_upload_epoch = MikuPan_SgLightEpoch;
                 return;
             }
 
             old_pmatC = pmatC;
 
             MikuPan_UploadCachedSgMaterialLighting(pmatC);
+            old_upload_epoch = MikuPan_SgLightEpoch;
 
             AppendDmaTag(pmatC->tagd_addr, pmatC->qwc);
             FlushModel(0);
@@ -392,6 +405,8 @@ label:
     base = (qword *) getObjWrk();
 
     old_pmatC = pmatC;
+    /* pmatC is rebuilt below: its next cached call must upload again. */
+    ++MikuPan_SgLightEpoch;
     pmatC->tagd_addr =
         (u_int) MikuPan_GetPs2OffsetFromHostPointer(base) & 0x0fffffff;
     qwc = 0;
@@ -459,11 +474,13 @@ label:
 
 void SetMaterialPointerCoord()
 {
+    ++MikuPan_SgLightEpoch;
     SgLightCoordp = (SgVULightCoord *) &SCRATCHPAD[0x1a0];
 }
 
 void SetMaterialPointerCoordVU()
 {
+    ++MikuPan_SgLightEpoch;
     SgLightCoordp = (SgVULightCoord *) &((u_char *) getObjWrk())[0x1a0];
 }
 
@@ -803,6 +820,7 @@ void SetSpotGroup(sceVu0FMATRIX wlmtx)
 void SetLightData(SgCOORDUNIT *cp0, SgCOORDUNIT *cp1)
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_LIGHT_SETUP);
+    ++MikuPan_SgLightEpoch;
     int i;
     sceVu0FMATRIX tmp = {0};
     sceVu0FMATRIX tmp2;
@@ -873,6 +891,7 @@ void SetLightData(SgCOORDUNIT *cp0, SgCOORDUNIT *cp1)
 
 void SgSetInfiniteLights(sceVu0FVECTOR eye, SgLIGHT *lights, int num)
 {
+    ++MikuPan_SgLightEpoch;
     SgInfiniteLight = lights;
     SgInfiniteNum = num;
 
@@ -969,6 +988,7 @@ void PopLight()
         Vu0CopyVector(eye, stack_eye[stack_num]);
 
         SgInfiniteNum = stack_light_num[stack_num * 3 + 0];
+        ++MikuPan_SgLightEpoch;
         SgPointNum = stack_light_num[stack_num * 3 + 1];
         SgSpotNum = stack_light_num[stack_num * 3 + 2];
 

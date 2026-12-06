@@ -473,6 +473,9 @@ MikuPan_MaterialData *MikuPan_GPUMaterialData(void) { return &g_material; }
 
 void MikuPan_GPUSetMatrix4(const char *name, const float *mat) { (void)name; (void)mat; }
 void MikuPan_GPUSetMatrix3(const char *name, const float *mat) { (void)name; (void)mat; }
+#ifdef __vita__
+void MikuPan_GPUSetMatrixById(MikuPan_GPUMatrixId id, const float *mat) { (void)id; (void)mat; }
+#endif
 void MikuPan_GPUSetVec4(const char *name, const float *vec) { (void)name; (void)vec; }
 void MikuPan_GPUSetInt(const char *name, int value) { (void)name; (void)value; }
 void MikuPan_GPUSetBlackWhiteTexel(int enabled) { g_uniforms.uFlags3[0] = enabled ? 1 : 0; }

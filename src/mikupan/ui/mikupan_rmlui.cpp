@@ -2013,6 +2013,61 @@ void UpdateGamepadNavigation(void)
     UpdatePadAction(MIKUPAN_RML_PAD_NEXT_SECTION, next_section, false, now);
 }
 
+#ifdef __vita__
+/*
+ * Vita-only gate for Rml::Context::Update() (document layout, animation,
+ * hover-chain and data-model work for every loaded document). During normal
+ * gameplay every RmlUi document is hidden, so the per-frame Update is pure
+ * CPU waste on the Vita. It is safe to skip it only while nothing can be
+ * affected by it, which is why this check is deliberately over-conservative:
+ *
+ *  1. Document visibility is the source of truth. Every UI module in this
+ *     port (options, save/load, save point, data setup, title, mode select)
+ *     owns exactly one RmlUi document and toggles it synchronously with
+ *     ElementDocument::Show()/Hide(). RmlUi's Element::IsVisible() is
+ *     recomputed inside Show()/Hide() themselves (both call UpdateDocument()
+ *     after setting the visibility property), so by the time this runs —
+ *     after all *StartFrame() calls — the flag already reflects any screen
+ *     opened this frame, including debug/config/pause menus, toasts and
+ *     modals (message-box borders are decorators inside those documents,
+ *     not separate contexts). Show() also performs the document's first
+ *     layout internally, so a freshly opened menu never depends on a
+ *     skipped earlier Update.
+ *  2. Module open-state helpers are checked as a fallback in case a module
+ *     ever reports active without its document being visible yet.
+ *  3. Pending input needs no Update: MikuPan_RmlUiProcessEvent feeds mouse,
+ *     key and text events straight into the context, and the hover chain /
+ *     cursor they affect only matters while a document is visible — at which
+ *     point Update runs again and refreshes it.
+ *  4. Context::SetDimensions/SetDensityIndependentPixelRatio from
+ *     UpdateContextDimensions() only dirty layout of visible documents;
+ *     hidden documents lay out lazily inside Show()/UpdateDocument().
+ */
+bool MikuPanRmlContextUpdateNeeded(void)
+{
+    if (g_rml.context == nullptr)
+    {
+        return false;
+    }
+
+    const int num_documents = g_rml.context->GetNumDocuments();
+    for (int i = 0; i < num_documents; i++)
+    {
+        Rml::ElementDocument* document = g_rml.context->GetDocument(i);
+        if (document != nullptr && document->IsVisible())
+        {
+            return true;
+        }
+    }
+
+    return MikuPan_RmlOptionsIsOpen() != 0
+        || MikuPan_RmlSaveLoadIsOpen() != 0
+        || MikuPan_RmlSavePointIsOpen() != 0
+        || MikuPan_RmlSavePointInputEnabled() != 0
+        || MikuPan_RmlDataSetupIsOpen() != 0;
+}
+#endif
+
 } // namespace
 
 
@@ -2151,6 +2206,14 @@ void MikuPan_RmlUiStartFrame(void)
     MikuPan_RmlTitleStartFrame();
     MikuPan_RmlDataSetupStartFrame();
     UpdateGamepadNavigation();
+#ifdef __vita__
+    /* Skip the full-context document update while every RmlUi document is
+     * hidden (see MikuPanRmlContextUpdateNeeded for the safety analysis). */
+    if (!MikuPanRmlContextUpdateNeeded())
+    {
+        return;
+    }
+#endif
     g_rml.context->Update();
 }
 

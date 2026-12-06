@@ -14,13 +14,25 @@
 /// used entries are evicted. This bounds the cache regardless of whether stale
 /// entries (PS2 memory overwritten/freed without a clean invalidation) are ever
 /// explicitly dropped — they fall to the bottom of the LRU and get reclaimed.
+#ifdef __vita__
+/// The Vita GXM backend allocates MeshCache VBO/IBO storage from its 28 MiB
+/// persistent LPDDR pool (shared with the index table, zero-stream fallback and
+/// clear quad), not from desktop VRAM: the 320 MiB desktop budget would just
+/// never evict and let the pool overflow.
+#define MIKUPAN_MESHCACHE_BUDGET_BYTES (18ull * 1024 * 1024)
+#else
 #define MIKUPAN_MESHCACHE_BUDGET_BYTES (320ull * 1024 * 1024)
+#endif
 
 /// The byte budget alone is not enough: many tiny cached meshes can stay well
 /// under the byte cap while still consuming thousands of SDL_GPUBuffer slots.
 /// Keep the cache comfortably below the global GPU buffer table limit so stale
 /// room/furniture entries are evicted before AllocBufferId reaches 8191.
+#ifdef __vita__
+#define MIKUPAN_MESHCACHE_MAX_CACHE_BUFFERS 6144u
+#else
 #define MIKUPAN_MESHCACHE_MAX_CACHE_BUFFERS 4096u
+#endif
 #define MIKUPAN_MESHCACHE_GPU_BUFFER_HEADROOM 512u
 
 /// Mesh buffers are created small and grown to the actual upload size (most PS2

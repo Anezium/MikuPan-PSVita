@@ -188,6 +188,14 @@ void MikuPan_GPUCreateInternalBuffer(int width, int height, int msaa)
 
 void MikuPan_GPUDestroyInternalBuffer(void) {}
 unsigned int MikuPan_GPUGetSceneTextureId(void) { return g_scene_tex_id; }
+/* The null backend draws nothing, so the copy-free screen effect path in
+ * mikupan_sprite.cpp only needs the symbol to exist. */
+extern "C" int MikuPan_VitaGpuIsSceneTargetActive(void) { return 0; }
+extern "C" void MikuPan_VitaGpuUploadTextureRGBA8Opaque(unsigned int id, int width, int height,
+                                                        const void *pixels, int pitch)
+{
+    MikuPan_GPUUploadTextureRGBA8(id, width, height, pixels, pitch);
+}
 unsigned int MikuPan_GPUGetSceneWidth(void) { return g_scene_w; }
 unsigned int MikuPan_GPUGetSceneHeight(void) { return g_scene_h; }
 int MikuPan_GPUGetSceneMSAA(void) { return g_scene_msaa; }

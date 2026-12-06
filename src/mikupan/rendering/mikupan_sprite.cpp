@@ -76,8 +76,14 @@ static int g_late_2d_overlay_queue_count = 0;
 static int g_late_2d_overlay_queue_depth = 0;
 static int g_late_2d_overlay_queue_flushing = 0;
 static GLuint g_screen_copy_texture = 0;
+/* Logical size the effect UV math and uRenderSize are written against. */
 static int g_screen_copy_w = 0;
 static int g_screen_copy_h = 0;
+/* Size the copy texture was allocated at. Equal to the logical size on
+ * desktop; the physical scene size on PS Vita (see
+ * MikuPan_UpdateScreenCopyTexture). */
+static int g_screen_copy_alloc_w = 0;
+static int g_screen_copy_alloc_h = 0;
 static float g_screen_copy_uv_offset[2] = {0.0f, 0.0f};
 static float g_screen_copy_uv_scale[2] = {1.0f, 1.0f};
 static float g_screen_copy_content_uv_max[2] = {1.0f, 1.0f};
@@ -1011,6 +1017,52 @@ static void MikuPan_ApplyParticleTriangleState(int depth_mode, MikuPan_GPUBlendM
     MikuPan_GPUSetBlendMode(1, blend_mode);
 }
 
+#ifdef __vita__
+extern "C" int MikuPan_VitaGpuIsSceneTargetActive(void);
+#endif
+
+/*
+ * GS ALPHA 0x64 ((Cs - Cd) * FIX + Cd) arrives as MIKUPAN_GPU_BLEND_FIXED_ALPHA.
+ * The desktop backend blends it with a constant colour, so the fixed factor
+ * applies whatever alpha the shader writes. The GXM backend has no constant
+ * blend colour: its sprite shaders substitute uFixedAlpha for the output
+ * alpha, but heat_haze_f and finder_blur_f have no such uniform and write the
+ * vertex alpha. Every fixed-alpha screen-copy draw therefore landed at full
+ * vertex alpha on Vita (SubBlur's 57/128 blend replaced the frame outright).
+ *
+ * Those shaders write saturate(vertex alpha) as the output alpha, so putting
+ * the fixed factor in the vertex alpha and blending SRC_ALPHA /
+ * ONE_MINUS_SRC_ALPHA gives the desktop result. Vertices the shader would
+ * discard (alpha <= 0.004) stay at zero. The deform resolve mode writes 1.0
+ * and is only ever drawn with NORMAL blending.
+ */
+static MikuPan_GPUBlendMode MikuPan_ScreenCopyBlendForHeatHaze(float *buffer,
+                                                               int vertex_count,
+                                                               MikuPan_GPUBlendMode blend_mode)
+{
+#ifdef __vita__
+    if ((((unsigned int)blend_mode) & 0xFFu) == MIKUPAN_GPU_BLEND_FIXED_ALPHA &&
+        buffer != NULL)
+    {
+        const float fixed_alpha =
+            (float)((((unsigned int)blend_mode) >> 8) & 0xFFu) / 128.0f;
+        int i;
+
+        for (i = 0; i < vertex_count; i++)
+        {
+            float *vertex = buffer + i * 12;
+            vertex[7] = vertex[7] > 0.004f ? fixed_alpha : 0.0f;
+        }
+
+        return MIKUPAN_GPU_BLEND_NORMAL;
+    }
+#else
+    (void)buffer;
+    (void)vertex_count;
+#endif
+    return blend_mode;
+}
+
 static void MikuPan_ApplyHeatHazeTriangleState(int depth_mode, MikuPan_GPUBlendMode blend_mode)
 {
     MikuPan_SetRenderStateSprite3D();
@@ -1035,8 +1087,8 @@ static int MikuPan_EnsureScreenCopyTexture(int width, int height)
     }
 
     if (g_screen_copy_texture != 0 &&
-        g_screen_copy_w == width &&
-        g_screen_copy_h == height)
+        g_screen_copy_alloc_w == width &&
+        g_screen_copy_alloc_h == height)
     {
         return 1;
     }
@@ -1048,8 +1100,8 @@ static int MikuPan_EnsureScreenCopyTexture(int width, int height)
         MikuPan_ResetGLBindCache();
     }
 
-    g_screen_copy_w = 0;
-    g_screen_copy_h = 0;
+    g_screen_copy_alloc_w = 0;
+    g_screen_copy_alloc_h = 0;
 
     g_screen_copy_texture = MikuPan_GPUCreateRenderTextureRGBA8(width, height);
     if (g_screen_copy_texture == 0)
@@ -1058,8 +1110,8 @@ static int MikuPan_EnsureScreenCopyTexture(int width, int height)
         return 0;
     }
 
-    g_screen_copy_w = width;
-    g_screen_copy_h = height;
+    g_screen_copy_alloc_w = width;
+    g_screen_copy_alloc_h = height;
     return 1;
 }
 
@@ -1146,10 +1198,40 @@ static int MikuPan_UpdateScreenCopyTexture(sceGsTex0 *tex)
     copy_w = render_w;
     copy_h = render_h;
 
+#ifdef __vita__
+    /*
+     * The Vita scene target is smaller than the logical render size
+     * (672x384 for a 791x448 logical frame). A logical-size copy meant a
+     * bilinear 672->791 upscale on the copy and a second bilinear resample
+     * when the effect sampled it back onto the 672x384 target, so every
+     * screen-copy effect blurred the frame it was meant to reproduce. It
+     * also made the copy a 791x448 linear surface instead of a tiled one.
+     *
+     * Copy at the physical scene size instead: a 1:1 copy of the scene.
+     * Every UV the effects use is normalized (offset/scale/content max or
+     * gl_FragCoord / uRenderSize, and the GXM backend feeds uRenderSize the
+     * physical target size), so the mapping is unchanged.
+     */
+    {
+        const int scene_w = (int)MikuPan_GPUGetSceneWidth();
+        const int scene_h = (int)MikuPan_GPUGetSceneHeight();
+
+        if (scene_w > 0 && scene_h > 0)
+        {
+            copy_w = scene_w;
+            copy_h = scene_h;
+        }
+    }
+#endif
+
     if (!MikuPan_EnsureScreenCopyTexture(copy_w, copy_h))
     {
         return 0;
     }
+
+    /* Uniforms that describe the copy stay in logical units. */
+    g_screen_copy_w = render_w;
+    g_screen_copy_h = render_h;
 
     g_screen_copy_uv_offset[0] = viewport_x / (float)render_w;
     g_screen_copy_uv_offset[1] = viewport_y / (float)render_h;
@@ -1281,7 +1363,9 @@ void MikuPan_RenderScreenCopyTriangles3D(sceGsTex0 *tex, float *buffer, int vert
     MikuPan_BindVAO(pipeline->vao);
     MikuPan_ActiveTextureCached(GL_TEXTURE0);
     MikuPan_BindTexture2DCached(g_screen_copy_texture);
-    MikuPan_ApplyHeatHazeTriangleState(depth_mode, blend_mode);
+    MikuPan_ApplyHeatHazeTriangleState(
+        depth_mode,
+        MikuPan_ScreenCopyBlendForHeatHaze(buffer, vertex_count, blend_mode));
     MikuPan_NormalizeTexturedTriangleDepths(buffer, vertex_count);
 
     g_screen_copy_debug.vertex_count = vertex_count;
@@ -1534,7 +1618,9 @@ void MikuPan_RenderScreenCopyTriangles3DDirectUvGSAlpha(sceGsTex0 *tex,
     MikuPan_ActiveTextureCached(GL_TEXTURE0);
     MikuPan_BindTexture2DCached(g_screen_copy_texture);
     MikuPan_ApplyHeatHazeTriangleState(
-        depth_mode, MikuPan_GPUBlendModeFromGSAlpha(gs_alpha));
+        depth_mode,
+        MikuPan_ScreenCopyBlendForHeatHaze(
+            buffer, vertex_count, MikuPan_GPUBlendModeFromGSAlpha(gs_alpha)));
     MikuPan_NormalizeTexturedTriangleDepths(buffer, vertex_count);
 
     MikuPan_StreamUploadFull(
@@ -1566,6 +1652,162 @@ static MikuPan_ScreenCopyScreenPosMode MikuPan_ScreenCopyScreenPosModeFromTex(co
     return MIKUPAN_SCREEN_COPY_SCREEN_POS_NORMAL;
 }
 
+#ifdef __vita__
+#define MIKUPAN_COPY_FREE_MAX_VERTICES 96
+
+/*
+ * Screen-position modes 1 (plain) and 4 (modulate) sample the screen copy at
+ * the pixel being shaded. With a 1:1 copy of the live scene, that sample is
+ * the destination colour Cd itself, so the draw only depends on Cd:
+ *
+ *   shader rgb:            mode 1: Cd          mode 4: Cd * c
+ *   NORMAL / FIXED_ALPHA:  rgb * a + Cd * (1 - a)
+ *   ADDITIVE:              rgb * a + Cd
+ *
+ * With c == 1 (always true in mode 1) the NORMAL / FIXED_ALPHA result is Cd.
+ * SubBlur at scale 1.0 is exactly that case: a scene copy plus a fullscreen
+ * pass that leave the frame unchanged on desktop.
+ *
+ * ADDITIVE is Cd + Cd * (c * a). The SRC_TIMES_DST_ADD blend (src * Cd + Cd)
+ * draws it from an untextured colour k = c * a, without a copy. That covers
+ * SubContrast2, the EF_NCONTRAST / EF_NCONTRAST2 fullscreen passes. It needs
+ * c <= 1, so the shader's clamp of Cd * c cannot differ, and one colour on
+ * every vertex, so the per-pixel product c * a matches the interpolated k.
+ *
+ * Returns 1 when the draw is fully handled here (drawn, or a proven no-op).
+ */
+static int MikuPan_TryCopyFreeScreenPosDraw(sceGsTex0 *tex,
+                                            const float *buffer,
+                                            int vertex_count,
+                                            int depth_mode,
+                                            MikuPan_GPUBlendMode blend_mode,
+                                            MikuPan_ScreenCopyScreenPosMode screen_pos_mode)
+{
+    static float untextured[MIKUPAN_COPY_FREE_MAX_VERTICES][8];
+    const unsigned int blend_low = ((unsigned int)blend_mode) & 0xFFu;
+    const int modulate =
+        screen_pos_mode == MIKUPAN_SCREEN_COPY_SCREEN_POS_MODULATE;
+    const float eps = 0.5f / 255.0f;
+    float k[3];
+    float alpha;
+    int i;
+    int c;
+
+    if (screen_pos_mode == MIKUPAN_SCREEN_COPY_SCREEN_POS_RESOLVE ||
+        buffer == NULL || vertex_count <= 0)
+    {
+        return 0;
+    }
+
+    /* Only valid when the copy would be the live scene and the draw lands
+     * on that same scene. */
+    if (render_back_msaa.texture.id == 0 ||
+        MikuPan_GetScreenCopySourceTexture(tex) != render_back_msaa.texture.id ||
+        !MikuPan_VitaGpuIsSceneTargetActive())
+    {
+        return 0;
+    }
+
+    if (blend_low == MIKUPAN_GPU_BLEND_NORMAL ||
+        blend_low == MIKUPAN_GPU_BLEND_FIXED_ALPHA)
+    {
+        if (modulate)
+        {
+            for (i = 0; i < vertex_count; i++)
+            {
+                const float *v = buffer + i * 12;
+
+                if (fabsf(v[4] - 1.0f) > eps ||
+                    fabsf(v[5] - 1.0f) > eps ||
+                    fabsf(v[6] - 1.0f) > eps)
+                {
+                    return 0;
+                }
+            }
+        }
+
+        return 1;
+    }
+
+    if (blend_low != MIKUPAN_GPU_BLEND_ADDITIVE ||
+        vertex_count > MIKUPAN_COPY_FREE_MAX_VERTICES)
+    {
+        return 0;
+    }
+
+    for (i = 1; i < vertex_count; i++)
+    {
+        const float *v = buffer + i * 12;
+
+        for (c = 4; c < 8; c++)
+        {
+            if (fabsf(v[c] - buffer[c]) > eps)
+            {
+                return 0;
+            }
+        }
+    }
+
+    alpha = buffer[7] < 0.0f ? 0.0f : (buffer[7] > 1.0f ? 1.0f : buffer[7]);
+    if (alpha <= 0.004f)
+    {
+        /* The shader discards every fragment of this draw. */
+        return 1;
+    }
+
+    for (c = 0; c < 3; c++)
+    {
+        const float colour = modulate ? buffer[4 + c] : 1.0f;
+
+        if (colour < 0.0f || colour > 1.0f + eps)
+        {
+            return 0;
+        }
+
+        k[c] = (colour > 1.0f ? 1.0f : colour) * alpha;
+    }
+
+    if (k[0] < eps && k[1] < eps && k[2] < eps)
+    {
+        return 1;
+    }
+
+    for (i = 0; i < vertex_count; i++)
+    {
+        const float *v = buffer + i * 12;
+
+        untextured[i][0] = k[0];
+        untextured[i][1] = k[1];
+        untextured[i][2] = k[2];
+        untextured[i][3] = 1.0f;
+        untextured[i][4] = v[8];
+        untextured[i][5] = v[9];
+        untextured[i][6] = v[10];
+        untextured[i][7] = v[11];
+    }
+
+    MIKUPAN_PERF_SCOPE(PERF_SECT_SPRITE_RENDER);
+    MikuPan_SetCurrentShaderProgram(UNTEXTURED_COLOURED_SPRITE_SHADER);
+    MikuPan_PipelineInfo *pipeline = MikuPan_GetPipelineInfo(COLOUR4_POSITION4);
+
+    MikuPan_BindVAO(pipeline->vao);
+    MikuPan_ApplyHeatHazeTriangleState(depth_mode,
+                                       MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD);
+    MikuPan_NormalizeUntexturedTriangleDepths(&untextured[0][0], vertex_count);
+
+    MikuPan_StreamUploadFull(
+        GL_ARRAY_BUFFER,
+        pipeline->buffers[0].id,
+        (GLsizeiptr)(vertex_count * 8 * (int)sizeof(float)),
+        &untextured[0][0]);
+
+    MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, vertex_count);
+    MikuPan_PerfDrawCall();
+    MikuPan_RestoreParticleTriangleState();
+    return 1;
+}
+#endif
+
 static void MikuPan_RenderScreenCopyTriangles3DScreenPosMode(sceGsTex0 *tex,
                                                               float *buffer,
                                                               int vertex_count,
@@ -1584,6 +1826,14 @@ static void MikuPan_RenderScreenCopyTriangles3DScreenPosMode(sceGsTex0 *tex,
     }
 
     MikuPan_FlushTexturedSpriteBatch();
+
+#ifdef __vita__
+    if (MikuPan_TryCopyFreeScreenPosDraw(tex, buffer, vertex_count, depth_mode,
+                                         blend_mode, screen_pos_mode))
+    {
+        return;
+    }
+#endif
 
     if (!MikuPan_UpdateScreenCopyTexture(tex))
     {
@@ -1615,7 +1865,11 @@ static void MikuPan_RenderScreenCopyTriangles3DScreenPosMode(sceGsTex0 *tex,
     MikuPan_BindVAO(pipeline->vao);
     MikuPan_ActiveTextureCached(GL_TEXTURE0);
     MikuPan_BindTexture2DCached(g_screen_copy_texture);
-    MikuPan_ApplyHeatHazeTriangleState(depth_mode, blend_mode);
+    MikuPan_ApplyHeatHazeTriangleState(
+        depth_mode,
+        screen_pos_mode == MIKUPAN_SCREEN_COPY_SCREEN_POS_RESOLVE
+            ? blend_mode
+            : MikuPan_ScreenCopyBlendForHeatHaze(buffer, vertex_count, blend_mode));
     MikuPan_NormalizeTexturedTriangleDepths(buffer, vertex_count);
 
     MikuPan_StreamUploadFull(
@@ -1751,7 +2005,9 @@ void MikuPan_RenderScreenCopyTriangles3DFeedbackModulate(sceGsTex0 *tex,
     MikuPan_BindVAO(pipeline->vao);
     MikuPan_ActiveTextureCached(GL_TEXTURE0);
     MikuPan_BindTexture2DCached(g_screen_copy_texture);
-    MikuPan_ApplyHeatHazeTriangleState(depth_mode, blend_mode);
+    MikuPan_ApplyHeatHazeTriangleState(
+        depth_mode,
+        MikuPan_ScreenCopyBlendForHeatHaze(buffer, vertex_count, blend_mode));
     MikuPan_NormalizeTexturedTriangleDepths(buffer, vertex_count);
 
     MikuPan_StreamUploadFull(
@@ -1799,7 +2055,9 @@ void MikuPan_RenderFinderViewportBlurTriangles3D(sceGsTex0 *tex,
     MikuPan_BindVAO(pipeline->vao);
     MikuPan_ActiveTextureCached(GL_TEXTURE0);
     MikuPan_BindTexture2DCached(g_screen_copy_texture);
-    MikuPan_ApplyHeatHazeTriangleState(depth_mode, blend_mode);
+    MikuPan_ApplyHeatHazeTriangleState(
+        depth_mode,
+        MikuPan_ScreenCopyBlendForHeatHaze(buffer, vertex_count, blend_mode));
     MikuPan_NormalizeTexturedTriangleDepths(buffer, vertex_count);
 
     MikuPan_StreamUploadFull(

@@ -126,6 +126,17 @@ bool VideoDecoder::open(const char* path, const char** outErr)
 
     avcodec_parameters_to_context(dec, stream->codecpar);
 
+#ifdef __vita__
+    // One MPEG-2 frame takes about as long as a movie frame on a single
+    // Cortex-A9 core, so playback fell behind and decoded two or three frames
+    // per presented one. Slice threads put the two spare user cores to work
+    // (the calling thread runs slices too). FLAG2_FAST skips the IDCT
+    // mismatch control, which only changes rounding in the last bit.
+    dec->thread_count = 3;
+    dec->thread_type = FF_THREAD_SLICE;
+    dec->flags2 |= AV_CODEC_FLAG2_FAST;
+#endif
+
     if (avcodec_open2(dec, codec, nullptr) < 0)
     {
         VDBG("Failed to open video decoder");
@@ -168,6 +179,9 @@ bool VideoDecoder::decodeOneFrame(double& outPtsSec, const char** outErr)
         *outErr = nullptr;
     }
 
+    // avcodec_receive_frame() drops whatever `frame` still references.
+    rgbaPending = false;
+
     for (;;)
     {
         int r = avcodec_receive_frame(dec, frame);
@@ -179,10 +193,7 @@ bool VideoDecoder::decodeOneFrame(double& outPtsSec, const char** outErr)
 
             lastPtsSec = outPtsSec;
 
-            sws_scale(sws, frame->data, frame->linesize, 0, h, rgba->data,
-                      rgba->linesize);
-
-            av_frame_unref(frame);
+            rgbaPending = true;
 
             return true;
         }
@@ -208,6 +219,21 @@ bool VideoDecoder::decodeOneFrame(double& outPtsSec, const char** outErr)
 
         av_packet_unref(pkt);
     }
+}
+
+void VideoDecoder::convertPending()
+{
+    if (!rgbaPending || !sws || !frame || !rgba)
+    {
+        rgbaPending = false;
+        return;
+    }
+
+    sws_scale(sws, frame->data, frame->linesize, 0, h, rgba->data,
+              rgba->linesize);
+
+    av_frame_unref(frame);
+    rgbaPending = false;
 }
 
 void VideoDecoder::close()
@@ -266,5 +292,6 @@ void VideoDecoder::close()
     fmt = nullptr;
     dec = nullptr;
     sws = nullptr;
+    rgbaPending = false;
 }
 MIKUPAN_NAMESPACE_END

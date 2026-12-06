@@ -6,6 +6,7 @@ half4 main(
     uniform sampler2D uTexture,
     uniform float4 uFog,
     uniform half4 uFogColor,
+    uniform half4 uMaterialAlpha,
     uniform half4 uFlags2,
     uniform half4 uFlags3,
     uniform float4 uSpotCount,
@@ -16,7 +17,8 @@ half4 main(
     uniform float4 uSpotPow[3],
     uniform float4 uSpotInt[3])
 {
-    half3 tex = (half3)tex2D(uTexture, vUV).rgb;
+    half4 texel = (half4)tex2D(uTexture, vUV);
+    half3 tex = texel.rgb;
     half g = dot(tex, half3(0.3333h, 0.3333h, 0.3333h));
     tex = lerp(tex, half3(g, g, g), uFlags3.x);
 
@@ -49,5 +51,7 @@ half4 main(
     half3 col = saturate(saturate(lightCol) * tex * 1.9921875h);
     half fogFactor = clamp(vLitColor.w, (half)uFog.x, (half)uFog.y);
     col = lerp(uFogColor.rgb, col, fogFactor);
-    return half4(col, 1.0h);
+    /* Same alpha as mesh_opaque_f without fixed alpha, so this program is
+     * also correct when the draw keeps GS blending enabled. */
+    return half4(col, texel.a * saturate(uMaterialAlpha.x));
 }

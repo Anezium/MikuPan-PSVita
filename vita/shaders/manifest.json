@@ -97,9 +97,9 @@
       "discard": false
     },
     "mesh_opaque_spot_f": {
-      "cg_sha256": "c326e3a055908c7b70da6aca127fc51ff172e7d0032c8c1af03deb2f9e8485f0",
-      "gxp_sha256": "216cabc37809b7e68fa95600bb40f3d00ecf3e88e6410a3b8499822a10443006",
-      "gxp_bytes": 1360,
+      "cg_sha256": "9bcb781ae4492dd857eb4b9f4e4447923336aaaf81fed9d9a0a973bbe8c80332",
+      "gxp_sha256": "b2b08009a768b5d0210b2b7858921cd2a7d233736fcd0904855b0c213d8d0439",
+      "gxp_bytes": 1408,
       "discard": false
     },
     "mesh_opaque_f": {

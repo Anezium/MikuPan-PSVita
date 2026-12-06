@@ -4,6 +4,9 @@ set -euo pipefail
 # Cross-builds a project-private trimmed static FFmpeg n8.1 for PS Vita
 # (mpeg1video, mpeg2video, mpegvideo parser, mpegps/mpegvideo demuxers, baseline swscale).
 # Never installs into the shared VitaSDK prefix.
+# pthreads stay enabled: the MPEG-2 decoder uses slice threads on the spare
+# Vita cores (VideoDecoder::open sets thread_count). VitaSDK's libpthread is
+# already on the game's link line.
 
 VITASDK="${VITASDK:-$HOME/vitasdk}"
 export PATH="$VITASDK/bin:$PATH"
@@ -53,7 +56,7 @@ if [ ! -f "$PREFIX_DIR/lib/libavcodec.a" ] || [ "${FORCE_REBUILD:-0}" = "1" ]; t
     --disable-avfilter \
     --disable-swresample \
     --disable-network \
-    --disable-pthreads \
+    --enable-pthreads \
     --enable-decoder=mpeg1video,mpeg2video \
     --enable-parser=mpegvideo \
     --enable-demuxer=mpegps,mpegvideo \

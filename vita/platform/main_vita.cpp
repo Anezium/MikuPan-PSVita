@@ -22,6 +22,9 @@
 /* Fixed 128 MiB newlib heap (tunable post-Spike 1) and 4 MiB main thread stack. */
 unsigned int _newlib_heap_size_user = 128 * 1024 * 1024;
 unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
+/* Default stack for pthread_create without attributes (libpthread falls back
+ * to 32 KiB). The only such threads are FFmpeg's MPEG-2 slice workers. */
+unsigned int _pthread_stack_default_user = 128 * 1024;
 #endif
 
 static const MikuPanHost::Engine &GetCompiledEngine(void)

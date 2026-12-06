@@ -106,6 +106,11 @@ struct GxmPerfCounters
      * the display queue is not yet full, so swap= alone can read 0. */
     uint64_t begin_scene_us = 0;
     uint64_t upload_us = 0;
+    /* MikuPan_GPUCopyTexture: CPU time spent in the copy scene's
+     * sceGxmBeginScene/sceGxmEndScene (not in bs=/end=), and copies skipped
+     * because neither texture changed since the identical previous copy. */
+    uint64_t copy_scene_us = 0;
+    uint64_t copies_skipped = 0;
     /* Upload/create/readback diagnostics (per window). */
     uint64_t buffer_uploads = 0;
     uint64_t texture_uploads = 0;
@@ -126,7 +131,7 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
     g_perf.meshcache_inserts_prev = mc_now;
     snprintf(out, out_sz,
              "opf=%.0f op=%.0f cut=%.0f spr=%.0f oth=%.0f sc=%.1f | swap=%.1fms draw=%.1fms bs=%.1fms end=%.1fms up=%.1fms"
-             " | bu=%.0f tu=%.0f tc=%.0f rd=%.0f lb=%u mc=%llu",
+             " | bu=%.0f tu=%.0f tc=%.0f rd=%.0f lb=%u mc=%llu | cpy=%.1fms cs=%.1f",
              (double)g_perf.opaque_fast_draws * inv,
              (double)g_perf.opaque_draws * inv,
              (double)g_perf.cutout_draws * inv,
@@ -143,7 +148,11 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
              (double)g_perf.texture_creates * inv,
              (double)g_perf.readbacks * inv,
              g_live_buffers,
-             (unsigned long long)mc_delta);
+             (unsigned long long)mc_delta,
+             (double)g_perf.copy_scene_us * inv / 1000.0,
+             (double)g_perf.copies_skipped * inv);
+    g_perf.copy_scene_us = 0;
+    g_perf.copies_skipped = 0;
     g_perf.buffer_uploads = 0;
     g_perf.texture_uploads = 0;
     g_perf.texture_creates = 0;
@@ -810,6 +819,9 @@ struct TextureEntry
     bool has_cutout = false;
     bool has_semi_alpha = true;
     int last_nearest = -1;
+    /* Bumped from g_texture_write_serial whenever something renders into or
+     * uploads this texture; lets MikuPan_GPUCopyTexture skip repeat copies. */
+    uint32_t write_serial = 0;
     void *data = nullptr;
     SceGxmTexture gxm_tex;
     SceGxmColorSurface color_surf;
@@ -837,6 +849,28 @@ static BufferEntry (&g_buffers)[kMaxBuffers] = *new BufferEntry[1][kMaxBuffers];
 static TextureEntry (&g_textures)[kMaxTextures] = *new TextureEntry[1][kMaxTextures];
 static VaoEntry (&g_vaos)[kMaxVaos] = *new VaoEntry[1][kMaxVaos];
 static unsigned int g_white_tex_id = 0;
+
+/* Monotonic source for TextureEntry::write_serial. */
+static uint32_t g_texture_write_serial = 0;
+
+static inline void MarkTextureWritten(unsigned int id)
+{
+    if (id > 0 && id < kMaxTextures && g_textures[id].used)
+        g_textures[id].write_serial = ++g_texture_write_serial;
+}
+
+/* The last MikuPan_GPUCopyTexture, with both textures' write serials as they
+ * stood right after it. */
+struct LastCopy
+{
+    unsigned int src = 0;
+    unsigned int dst = 0;
+    int w = 0;
+    int h = 0;
+    uint32_t src_serial = 0;
+    uint32_t dst_serial = 0;
+};
+static LastCopy g_last_copy;
 
 /* Buffers that currently hold retired blocks, swept once per frame. May list
  * an id twice or name a released slot; the sweep drops such entries. */
@@ -1207,11 +1241,32 @@ static bool EnsureRenderTargetCreated(TextureEntry *t)
     rtp.flags = 0;
     rtp.width = (uint16_t)t->width;
     rtp.height = (uint16_t)t->height;
-    rtp.scenesPerFrame = 8;
+    /* Mid-frame copies split the scene target and start a scene on the copy
+     * target several times a frame. Ask for 16 scene slots per frame; the
+     * SDK caps this at SCE_GXM_MAX_SCENES_PER_RENDERTARGET, which the vitasdk
+     * headers do not define, so fall back to 8 (the previous value) if the
+     * driver rejects 16. The accepted value is logged once. */
+    static uint16_t s_scenes_per_frame = 16;
+    static bool s_scenes_logged = false;
+    rtp.scenesPerFrame = s_scenes_per_frame;
     rtp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
     rtp.multisampleLocations = 0;
     rtp.driverMemBlock = -1;
     int rc = sceGxmCreateRenderTarget(&rtp, &t->rt);
+    if (rc != 0 && s_scenes_per_frame > 8)
+    {
+        MikuPan_DiagLog("GXM: CreateRenderTarget scenesPerFrame=%u rejected (0x%08x), using 8",
+                        (unsigned)s_scenes_per_frame, (unsigned)rc);
+        s_scenes_per_frame = 8;
+        rtp.scenesPerFrame = s_scenes_per_frame;
+        rc = sceGxmCreateRenderTarget(&rtp, &t->rt);
+    }
+    if (rc == 0 && !s_scenes_logged)
+    {
+        s_scenes_logged = true;
+        MikuPan_DiagLog("GXM: offscreen render targets use scenesPerFrame=%u",
+                        (unsigned)s_scenes_per_frame);
+    }
     if (rc != 0)
     {
         MikuPan_DiagLog("GXM: CreateRenderTarget(%dx%d) failed: 0x%08x", t->width, t->height, (unsigned)rc);
@@ -1225,6 +1280,9 @@ static bool BeginActiveScene()
 {
     if (!g_gxm_inited || !g_ctx)
         return false;
+    /* Every draw and clear into an offscreen target comes through here. */
+    if (g_target != MIKUPAN_GPU_TARGET_WINDOW)
+        MarkTextureWritten(g_target_color_id);
     if (g_in_scene)
     {
         if (g_pending_clear_color || g_pending_clear_depth)
@@ -1543,9 +1601,12 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, PackedSpots *out_sp
                         *out_fs = FS_MESH_OPAQUE_FAST;
                     else if (no_special && n_spots == 1)
                         *out_fs = FS_MESH_OPAQUE_SPOT1;
-                    else if (no_special && n_spots > 1 && MeshBlendIsNoop(false))
-                        /* mesh_opaque_spot_f writes alpha 1.0, so it is only
-                         * correct when PrepareDrawCommon turns blending off. */
+                    else if (no_special && n_spots > 1)
+                        /* mesh_opaque_spot_f outputs tex.a * materialAlpha
+                         * like mesh_opaque_f, so it is valid with or without
+                         * blending. Flashlight scenes with 2-3 spots used to
+                         * fall back to the generic shader whenever the GS
+                         * blend stayed on. */
                         *out_fs = FS_MESH_OPAQUE_SPOT;
                     else
                         *out_fs = FS_MESH_OPAQUE;
@@ -1718,8 +1779,7 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
             SetCachedUniform(fbuf, fp.uFogColor, 4, g_uniforms.uFogColor);
             SetCachedUniform(fbuf, fp.uFlags2, 4, f2);
             SetCachedUniform(fbuf, fp.uFlags3, 4, f3);
-            if (fs == FS_MESH_CUTOUT_SPOT)
-                SetCachedUniform(fbuf, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
+            SetCachedUniform(fbuf, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
             float scnt[4] = {(float)spots.count, 0.0f, 0.0f, 0.0f};
             SetCachedUniform(fbuf, fp.uSpotCount, 4, scnt);
             if (spots.count > 0)
@@ -3041,6 +3101,13 @@ void MikuPan_GPUDestroyInternalBuffer(void)
 }
 
 unsigned int MikuPan_GPUGetSceneTextureId(void) { return g_scene_color_id; }
+
+/* True while draws land on the internal scene target (mikupan_sprite.cpp uses
+ * it to draw same-pixel screen-copy effects without a copy). */
+extern "C" int MikuPan_VitaGpuIsSceneTargetActive(void)
+{
+    return (g_target == MIKUPAN_GPU_TARGET_SCENE && g_scene_color_id != 0) ? 1 : 0;
+}
 unsigned int MikuPan_GPUGetSceneWidth(void) { return (unsigned int)g_scene_w; }
 unsigned int MikuPan_GPUGetSceneHeight(void) { return (unsigned int)g_scene_h; }
 int MikuPan_GPUGetSceneMSAA(void) { return 1; }
@@ -3285,6 +3352,7 @@ static unsigned int CreateTextureInternal(int width, int height, const void *pix
     t.height = height;
     t.is_r8 = is_r8;
     t.is_render_target = is_render_target;
+    t.write_serial = ++g_texture_write_serial;
     t.repeat = (repeat != 0);
 
     const size_t bpp = is_r8 ? 1U : 4U;
@@ -3519,8 +3587,8 @@ static bool ReinitLinearTexture(TextureEntry &t, void *mem)
     return true;
 }
 
-void MikuPan_GPUUploadTextureRGBA8(unsigned int id, int width, int height,
-                                   const void *pixels, int pitch)
+static void UploadTextureRGBA8(unsigned int id, int width, int height,
+                               const void *pixels, int pitch, bool known_opaque)
 {
     if (id == 0 || id >= kMaxTextures || !g_textures[id].used || !pixels)
         return;
@@ -3529,13 +3597,19 @@ void MikuPan_GPUUploadTextureRGBA8(unsigned int id, int width, int height,
     TextureEntry &t = g_textures[id];
     if (width != t.width || height != t.height || !t.data)
         return;
+    MarkTextureWritten(id);
     const uint8_t *src = (const uint8_t *)pixels;
     const size_t src_pitch = (pitch > 0) ? (size_t)pitch : (size_t)width * 4U;
     const size_t total_bytes = t.byte_stride * (size_t)height;
 
     /* New pixels can change the alpha classification that drives cutout
      * shader selection and the blend-off shortcut for mesh draws. */
-    if (!t.is_r8)
+    if (known_opaque)
+    {
+        t.has_cutout = false;
+        t.has_semi_alpha = false;
+    }
+    else if (!t.is_r8)
         ScanRgba8AlphaFlags(src, src_pitch, width, height, &t.has_cutout, &t.has_semi_alpha);
 
     /* Up to two frames of draws that sample this texture may still be queued
@@ -3620,8 +3694,11 @@ void MikuPan_GPUUploadTextureRGBA8(unsigned int id, int width, int height,
 
     uint8_t *dst = (uint8_t *)dst_mem;
     const size_t row_bytes = (size_t)width * 4U;
-    for (int y = 0; y < height; ++y)
-        memcpy(dst + (size_t)y * t.byte_stride, src + (size_t)y * src_pitch, row_bytes);
+    if (src_pitch == row_bytes && t.byte_stride == row_bytes)
+        memcpy(dst, src, row_bytes * (size_t)height);
+    else
+        for (int y = 0; y < height; ++y)
+            memcpy(dst + (size_t)y * t.byte_stride, src + (size_t)y * src_pitch, row_bytes);
 
     if (orphaned)
     {
@@ -3629,6 +3706,20 @@ void MikuPan_GPUUploadTextureRGBA8(unsigned int id, int width, int height,
         t.data = dst_mem;
         t.is_cdram = dst_cdram;
     }
+}
+
+void MikuPan_GPUUploadTextureRGBA8(unsigned int id, int width, int height,
+                                   const void *pixels, int pitch)
+{
+    UploadTextureRGBA8(id, width, height, pixels, pitch, false);
+}
+
+/* For sources whose alpha is 255 everywhere (FFmpeg RGBA movie frames): skips
+ * the alpha classification pass over the whole frame. */
+extern "C" void MikuPan_VitaGpuUploadTextureRGBA8Opaque(unsigned int id, int width, int height,
+                                                        const void *pixels, int pitch)
+{
+    UploadTextureRGBA8(id, width, height, pixels, pitch, true);
 }
 
 int MikuPan_GPUReadTextureRGBA8(unsigned int texture_id, int width, int height,
@@ -3711,10 +3802,24 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
 
     MikuPan_GPUFlushRenderPass();
 
+    /* Time this scene's begin/end CPU cost: a render target that is out of
+     * free scene slots makes sceGxmBeginScene wait for the GPU, and none of
+     * that shows in bs= or end=. */
+    const uint64_t ct0 = SDL_GetPerformanceCounter();
     int rc = sceGxmBeginScene(g_ctx, 0, dst.rt, nullptr, nullptr, nullptr, &dst.color_surf, nullptr);
     if (rc != 0)
+    {
+        static unsigned int s_blit_fail_logs = 0;
+        if (s_blit_fail_logs < 8U)
+        {
+            ++s_blit_fail_logs;
+            MikuPan_DiagLog("GXM: copy sceGxmBeginScene(%dx%d) failed: 0x%08x",
+                            dst.width, dst.height, (unsigned)rc);
+        }
         return 0;
+    }
     ++g_perf.scenes_begun;
+    MarkTextureWritten(dst_id);
 
     /* Map [0..dst_w, 0..dst_h] into NDC on the destination surface. */
     const float x1 = -1.0f + 2.0f * ((float)dst_w / (float)dst.width);
@@ -3753,6 +3858,12 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
         }
     }
     sceGxmEndScene(g_ctx, nullptr, nullptr);
+    {
+        const uint64_t ct1 = SDL_GetPerformanceCounter();
+        const uint64_t freq = SDL_GetPerformanceFrequency();
+        if (freq > 0 && ct1 >= ct0)
+            g_perf.copy_scene_us += ((ct1 - ct0) * 1000000ULL) / freq;
+    }
     return 1;
 }
 
@@ -3841,14 +3952,46 @@ int MikuPan_GPUDepthQueryPointVisibleWorldScreenQueued(int kind, int object_id, 
 
 void MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_texture_id, int width, int height)
 {
-    ++g_stats.copy_tex_calls;
     int dw = width, dh = height;
     if (dst_texture_id > 0 && dst_texture_id < kMaxTextures && g_textures[dst_texture_id].used)
     {
         if (dw > g_textures[dst_texture_id].width) dw = g_textures[dst_texture_id].width;
         if (dh > g_textures[dst_texture_id].height) dh = g_textures[dst_texture_id].height;
     }
-    BlitTexQuad(src_texture_id, 0.0f, 0.0f, 1.0f, 1.0f, dst_texture_id, dw, dh, false);
+
+    /* Nothing has been drawn into the source, and nothing has touched the
+     * destination, since this exact copy last ran: the destination already
+     * holds the result. Skipping it also keeps the scene pass open instead
+     * of ending it and reloading colour and depth for no change. */
+    const bool src_ok = src_texture_id > 0 && src_texture_id < kMaxTextures &&
+                        g_textures[src_texture_id].used;
+    const bool dst_ok = dst_texture_id > 0 && dst_texture_id < kMaxTextures &&
+                        g_textures[dst_texture_id].used;
+    if (src_ok && dst_ok &&
+        g_last_copy.src == src_texture_id && g_last_copy.dst == dst_texture_id &&
+        g_last_copy.w == dw && g_last_copy.h == dh &&
+        g_last_copy.src_serial == g_textures[src_texture_id].write_serial &&
+        g_last_copy.dst_serial == g_textures[dst_texture_id].write_serial)
+    {
+        ++g_perf.copies_skipped;
+        return;
+    }
+
+    ++g_stats.copy_tex_calls;
+    if (BlitTexQuad(src_texture_id, 0.0f, 0.0f, 1.0f, 1.0f, dst_texture_id, dw, dh, false) &&
+        src_ok && dst_ok)
+    {
+        g_last_copy.src = src_texture_id;
+        g_last_copy.dst = dst_texture_id;
+        g_last_copy.w = dw;
+        g_last_copy.h = dh;
+        g_last_copy.src_serial = g_textures[src_texture_id].write_serial;
+        g_last_copy.dst_serial = g_textures[dst_texture_id].write_serial;
+    }
+    else
+    {
+        g_last_copy = LastCopy{};
+    }
 }
 
 unsigned int MikuPan_GPURegisterVertexArray(int pipeline_type, unsigned int num_buffers,
@@ -4050,6 +4193,9 @@ void MikuPan_GPUSetTarget(MikuPan_GPUTarget target, int clear)
         g_target_h = g_scene_h;
         g_target_has_depth = (g_scene_depth_id != 0);
         g_target_is_r8 = false;
+        /* A pending clear changes the target even if nothing is drawn. */
+        if (clear)
+            MarkTextureWritten(g_target_color_id);
     }
 }
 
@@ -4066,6 +4212,8 @@ void MikuPan_GPUSetShadowTarget(unsigned int texture_id, int size, int clear)
     g_target_is_r8 = (texture_id > 0 && texture_id < kMaxTextures) ? g_textures[texture_id].is_r8 : true;
     g_pending_clear_color = (clear != 0);
     g_pending_clear_depth = false;
+    if (clear)
+        MarkTextureWritten(g_target_color_id);
 }
 
 void MikuPan_GPUSetScreenCopyTarget(unsigned int texture_id, int width, int height, int clear)
@@ -4081,6 +4229,8 @@ void MikuPan_GPUSetScreenCopyTarget(unsigned int texture_id, int width, int heig
     g_target_is_r8 = false;
     g_pending_clear_color = (clear != 0);
     g_pending_clear_depth = false;
+    if (clear)
+        MarkTextureWritten(g_target_color_id);
 }
 
 void MikuPan_GPUSetMirrorTarget(unsigned int color_id, unsigned int depth_id, int clear)
@@ -4096,6 +4246,8 @@ void MikuPan_GPUSetMirrorTarget(unsigned int color_id, unsigned int depth_id, in
     g_target_is_r8 = false;
     g_pending_clear_color = (clear != 0);
     g_pending_clear_depth = (clear != 0);
+    if (clear)
+        MarkTextureWritten(g_target_color_id);
 }
 
 void MikuPan_GPUBindTextureSlot(int slot, unsigned int texture_id)

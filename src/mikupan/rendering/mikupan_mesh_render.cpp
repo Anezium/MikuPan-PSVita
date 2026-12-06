@@ -248,7 +248,7 @@ void MikuPan_RenderMeshType0x32(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPU
     /// Per-frame state setup. Shader/texture/render-state can change between
     /// frames even when the underlying geometry doesn't, so they stay outside
     /// the mesh-buffer cache and run on every draw.
-    Uint64 _sc_t0 = SDL_GetPerformanceCounter();
+    Uint64 _sc_t0 = MikuPan_PerfBegin();
     Uint64 _t = MikuPan_PerfBegin();
     MikuPan_SetCurrentShaderProgram(MESH_0x12_SHADER);
     MikuPan_PerfEnd(PERF_SECT_SC_SHADER, _t);
@@ -754,7 +754,7 @@ void MikuPan_RenderMeshType0x82(unsigned int *pVUVN, unsigned int *pPUHead)
 
     // ── State setup ──
     MikuPan_FlushTexturedSpriteBatch();
-    Uint64 _sc_t0 = SDL_GetPerformanceCounter();
+    Uint64 _sc_t0 = MikuPan_PerfBegin();
     Uint64 _t = MikuPan_PerfBegin();
     MikuPan_SetCurrentShaderProgram(MESH_0x12_SHADER);
     MikuPan_PerfEnd(PERF_SECT_SC_SHADER, _t);
@@ -952,7 +952,7 @@ void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUH
         MikuPan_GetPipelineInfo((enum MikuPan_PipelineType)pipeline_type);
 
     MikuPan_FlushTexturedSpriteBatch();
-    Uint64 _sc_t0 = SDL_GetPerformanceCounter();
+    Uint64 _sc_t0 = MikuPan_PerfBegin();
     Uint64 _t = MikuPan_PerfBegin();
     MikuPan_SetCurrentShaderProgram(shader);
     MikuPan_PerfEnd(PERF_SECT_SC_SHADER, _t);

@@ -117,7 +117,15 @@ struct GxmPerfCounters
     uint64_t texture_creates = 0;
     uint64_t readbacks = 0;
     uint64_t meshcache_inserts_prev = 0;
+    /* Draws issued inside the mirror reflection pass (MirrorRender). */
+    uint64_t mirror_draws = 0;
+    /* Default uniform buffer images copied to the GPU (uu=) and copies that
+     * fell back to the libgxm reserve because the uniform ring was full (ur=). */
+    uint64_t uniform_uploads = 0;
+    uint64_t uniform_fallbacks = 0;
 };
+
+int MikuPan_IsMirrorReflectionPass(void);
 static GxmPerfCounters g_perf;
 
 extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frames)
@@ -131,7 +139,8 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
     g_perf.meshcache_inserts_prev = mc_now;
     snprintf(out, out_sz,
              "opf=%.0f op=%.0f cut=%.0f spr=%.0f oth=%.0f sc=%.1f | swap=%.1fms draw=%.1fms bs=%.1fms end=%.1fms up=%.1fms"
-             " | bu=%.0f tu=%.0f tc=%.0f rd=%.0f lb=%u mc=%llu | cpy=%.1fms cs=%.1f",
+             " | bu=%.0f tu=%.0f tc=%.0f rd=%.0f lb=%u mc=%llu | cpy=%.1fms cs=%.1f"
+             " | mir=%.0f uu=%.0f ur=%.0f",
              (double)g_perf.opaque_fast_draws * inv,
              (double)g_perf.opaque_draws * inv,
              (double)g_perf.cutout_draws * inv,
@@ -150,7 +159,13 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
              g_live_buffers,
              (unsigned long long)mc_delta,
              (double)g_perf.copy_scene_us * inv / 1000.0,
-             (double)g_perf.copies_skipped * inv);
+             (double)g_perf.copies_skipped * inv,
+             (double)g_perf.mirror_draws * inv,
+             (double)g_perf.uniform_uploads * inv,
+             (double)g_perf.uniform_fallbacks * inv);
+    g_perf.mirror_draws = 0;
+    g_perf.uniform_uploads = 0;
+    g_perf.uniform_fallbacks = 0;
     g_perf.copy_scene_us = 0;
     g_perf.copies_skipped = 0;
     g_perf.buffer_uploads = 0;
@@ -501,6 +516,8 @@ struct FragCacheEntry
     SceGxmFragmentProgram *fp;
 };
 static std::vector<FragCacheEntry> g_fp_cache;
+static uint64_t g_fp_mru_key = 0;
+static SceGxmFragmentProgram *g_fp_mru = nullptr;
 
 static bool LoadGxpFile(const char *name, LoadedProgram *out)
 {
@@ -676,10 +693,18 @@ static SceGxmFragmentProgram *GetOrCreateFragmentProgram(GxmFsId fs, GxmVsId vs,
                          ((uint64_t)color_mask << 28) |
                          ((uint64_t)(is_r8 ? 1 : 0) << 36);
 
+    /* Consecutive draws nearly always ask for the same variant. */
+    if (g_fp_mru && g_fp_mru_key == key)
+        return g_fp_mru;
+
     for (const auto &e : g_fp_cache)
     {
         if (e.key == key)
+        {
+            g_fp_mru_key = key;
+            g_fp_mru = e.fp;
             return e.fp;
+        }
     }
 
     SceGxmBlendInfo bi;
@@ -1142,6 +1167,188 @@ static unsigned int AllocVaoSlot()
 
 static bool IsPot(int v) { return v > 0 && (v & (v - 1)) == 0; }
 
+/* --- Per-draw GXM state cache --------------------------------------------- */
+/* Consecutive mesh draws mostly repeat the previous draw's programs, cull and
+ * depth state, vertex streams and textures. GXM keeps all of these in the
+ * context until they are set again, so PrepareDrawCommon only issues the
+ * sceGxmSet* calls whose value changed. Code that sets GXM state directly
+ * (clear quad, depth-query probes, the copy scene) and every scene begin/end
+ * calls InvalidateDrawCache, so the next draw re-issues everything. */
+static constexpr unsigned int kCachedTexUnits = 16;
+
+struct DrawStateCache
+{
+    const SceGxmVertexProgram *vp;
+    const SceGxmFragmentProgram *fp;
+    int cull;
+    int two_sided;
+    int poly;
+    int depth_func;
+    int depth_write;
+    int depth_bias;
+    const void *streams[4];
+    const void *vs_uniforms;
+    const void *fs_uniforms;
+    uint32_t tex_valid;
+    SceGxmTexture tex[kCachedTexUnits];
+};
+static DrawStateCache g_dc;
+
+static void InvalidateDrawCache()
+{
+    g_dc.vp = nullptr;
+    g_dc.fp = nullptr;
+    g_dc.cull = -1;
+    g_dc.two_sided = -1;
+    g_dc.poly = -1;
+    g_dc.depth_func = -1;
+    g_dc.depth_write = -1;
+    g_dc.depth_bias = -1;
+    for (int i = 0; i < 4; ++i)
+        g_dc.streams[i] = nullptr;
+    g_dc.vs_uniforms = nullptr;
+    g_dc.fs_uniforms = nullptr;
+    g_dc.tex_valid = 0;
+}
+
+/* --- Default uniform buffer images ----------------------------------------- */
+/* Each program keeps a CPU image of its default uniform buffer plus the last
+ * float data written per parameter. A draw writes only the parameters whose
+ * values changed; when nothing changed it reuses the previous GPU copy, and
+ * when something did it copies the whole image (a few hundred bytes) into a
+ * dedicated per-frame ring and binds it with sceGxmSet*DefaultUniformBuffer.
+ * This replaces a buffer reserve plus one sceGxmSetUniformDataF call per
+ * parameter on every draw. If the ring is missing or full, the draw falls
+ * back to sceGxmReserve*DefaultUniformBuffer and copies the image there. */
+static constexpr size_t kUniRingSliceBytes = 384U * 1024U;
+static SceUID g_uni_ring_uid = -1;
+static uint8_t *g_uni_ring_base = nullptr;
+static size_t g_uni_ring_offset = 0;
+static uint32_t g_uni_ring_frame = 0xFFFFFFFFu;
+
+struct UniformImage
+{
+    bool inited = false;
+    uint32_t size = 0;          /* bytes, from sceGxmProgramGetDefaultUniformBufferSize */
+    uint8_t *image = nullptr;   /* CPU image in the program's register layout */
+    float *shadow = nullptr;    /* last float input per parameter, 2 floats per buffer word */
+    bool dirty = true;
+    const void *gpu_copy = nullptr;
+    uint32_t gpu_frame = 0;
+};
+static UniformImage g_vs_uni[VS_COUNT];
+static UniformImage g_fs_uni[FS_COUNT];
+
+static void *AllocUniformRing(size_t bytes)
+{
+    if (!g_uni_ring_base || bytes == 0)
+        return nullptr;
+    /* Slots follow g_frame_index exactly like the vertex ring, so a slot is
+     * rewritten only after kRingSlots presented frames. */
+    if (g_uni_ring_frame != g_frame_index)
+    {
+        g_uni_ring_frame = g_frame_index;
+        g_uni_ring_offset = 0;
+    }
+    const size_t off = (g_uni_ring_offset + 15U) & ~(size_t)15U;
+    if (off + bytes > kUniRingSliceBytes)
+        return nullptr;
+    g_uni_ring_offset = off + bytes;
+    return g_uni_ring_base + (size_t)(g_frame_index % kRingSlots) * kUniRingSliceBytes + off;
+}
+
+static void InitUniformImage(UniformImage &u, const SceGxmProgram *prog)
+{
+    u.inited = true;
+    u.size = prog ? sceGxmProgramGetDefaultUniformBufferSize(prog) : 0;
+    if (u.size == 0)
+        return;
+    u.image = (uint8_t *)calloc(1, u.size);
+    u.shadow = (float *)malloc((size_t)u.size * 2U);
+    if (!u.image || !u.shadow)
+    {
+        free(u.image);
+        free(u.shadow);
+        u.image = nullptr;
+        u.shadow = nullptr;
+        u.size = 0;
+        return;
+    }
+    /* All-ones bytes never match real input, so the first write always lands. */
+    memset(u.shadow, 0xFF, (size_t)u.size * 2U);
+    u.dirty = true;
+    u.gpu_copy = nullptr;
+}
+
+static void FreeUniformImage(UniformImage &u)
+{
+    free(u.image);
+    free(u.shadow);
+    u = UniformImage{};
+}
+
+static inline void UniPut(UniformImage &u, const SceGxmProgramParameter *p,
+                          unsigned int count, const float *data)
+{
+    if (!p)
+        return;
+    /* Resource indices count 32-bit words; F16 parameters pack two values per
+     * word, so 2 shadow floats per word keep every parameter's slot apart. */
+    const unsigned int base = sceGxmProgramParameterGetResourceIndex(p) * 2U;
+    if (base + count <= u.size / 2U)
+    {
+        float *sh = u.shadow + base;
+        if (memcmp(sh, data, (size_t)count * sizeof(float)) == 0)
+            return;
+        memcpy(sh, data, (size_t)count * sizeof(float));
+    }
+    sceGxmSetUniformDataF(u.image, p, 0, count, data);
+    u.dirty = true;
+}
+
+static void UniCommit(UniformImage &u, bool fragment)
+{
+    const void **bound = fragment ? &g_dc.fs_uniforms : &g_dc.vs_uniforms;
+    if (!u.dirty && u.gpu_copy && u.gpu_frame == g_frame_index)
+    {
+        if (*bound != u.gpu_copy)
+        {
+            if (fragment)
+                sceGxmSetFragmentDefaultUniformBuffer(g_ctx, u.gpu_copy);
+            else
+                sceGxmSetVertexDefaultUniformBuffer(g_ctx, u.gpu_copy);
+            *bound = u.gpu_copy;
+        }
+        return;
+    }
+
+    void *dst = AllocUniformRing(u.size);
+    if (dst)
+    {
+        memcpy(dst, u.image, u.size);
+        if (fragment)
+            sceGxmSetFragmentDefaultUniformBuffer(g_ctx, dst);
+        else
+            sceGxmSetVertexDefaultUniformBuffer(g_ctx, dst);
+        u.gpu_copy = dst;
+        u.gpu_frame = g_frame_index;
+        u.dirty = false;
+        *bound = dst;
+        ++g_perf.uniform_uploads;
+        return;
+    }
+
+    void *rb = nullptr;
+    const int rc = fragment ? sceGxmReserveFragmentDefaultUniformBuffer(g_ctx, &rb)
+                            : sceGxmReserveVertexDefaultUniformBuffer(g_ctx, &rb);
+    if (rc == 0 && rb)
+        memcpy(rb, u.image, u.size);
+    ++g_perf.uniform_fallbacks;
+    /* The reserved block belongs to libgxm's ring: never rebind it later. */
+    u.gpu_copy = nullptr;
+    *bound = nullptr;
+}
+
 static void ApplyViewportAndClip()
 {
     if (!g_in_scene || !g_ctx)
@@ -1229,6 +1436,7 @@ static void DrawClearQuad(bool clear_color, bool clear_depth)
     }
     sceGxmSetVertexStream(g_ctx, 0, g_clear_quad_verts);
     sceGxmDraw(g_ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, g_clear_quad_idx, 6);
+    InvalidateDrawCache();
     ApplyViewportAndClip();
 }
 
@@ -1344,6 +1552,7 @@ static bool BeginActiveScene()
     }
     g_in_scene = true;
     ++g_perf.scenes_begun;
+    InvalidateDrawCache();
 
     if (g_pending_clear_color || g_pending_clear_depth)
     {
@@ -1394,6 +1603,14 @@ static void BindSamplerSlot(int slot, unsigned int tex_id, bool force_nearest)
         sceGxmTextureSetMinFilter(&t.gxm_tex, flt);
         sceGxmTextureSetMagFilter(&t.gxm_tex, flt);
         t.last_nearest = want_nearest;
+    }
+    if ((unsigned int)slot < kCachedTexUnits)
+    {
+        const uint32_t bit = 1u << slot;
+        if ((g_dc.tex_valid & bit) && memcmp(&g_dc.tex[slot], &t.gxm_tex, sizeof(SceGxmTexture)) == 0)
+            return;
+        g_dc.tex[slot] = t.gxm_tex;
+        g_dc.tex_valid |= bit;
     }
     sceGxmSetFragmentTexture(g_ctx, (unsigned int)slot, &t.gxm_tex);
 }
@@ -1661,89 +1878,99 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, PackedSpots *out_sp
     }
 }
 
-static inline void SetCachedUniform(void *ubuf, const SceGxmProgramParameter *p,
-                                    unsigned int count, const float *data)
-{
-    if (p)
-        sceGxmSetUniformDataF(ubuf, p, 0, count, data);
-}
-
 static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
 {
     const bool shadow_recv = (g_uniforms.uFlags1[1] == 1);
-    void *vbuf = nullptr;
-    if (vs != VS_SPRITE && vs != VS_UNTEX &&
-        sceGxmReserveVertexDefaultUniformBuffer(g_ctx, &vbuf) == 0 && vbuf)
+    UniformImage *vu = nullptr;
+    if (vs != VS_SPRITE && vs != VS_UNTEX)
     {
+        vu = &g_vs_uni[vs];
+        if (!vu->inited)
+            InitUniformImage(*vu, g_vs_progs[vs].program);
+        if (vu->size == 0)
+            vu = nullptr;
+    }
+    if (vu)
+    {
+        UniformImage &vimg = *vu;
         const VsParams &vp = g_vs_params[vs];
         if (vs == VS_MESH_0x2 || vs == VS_MESH_0xA || vs == VS_MESH_0x12)
         {
             if (vs == VS_MESH_0xA)
             {
-                SetCachedUniform(vbuf, vp.uMvp, 16, g_uniforms.viewProj);
-                SetCachedUniform(vbuf, vp.uView, 16, g_uniforms.view);
+                UniPut(vimg, vp.uMvp, 16, g_uniforms.viewProj);
+                UniPut(vimg, vp.uView, 16, g_uniforms.view);
                 if (shadow_recv)
-                    SetCachedUniform(vbuf, vp.uShadowMatrix, 16, g_uniforms.uShadowMatrix);
+                    UniPut(vimg, vp.uShadowMatrix, 16, g_uniforms.uShadowMatrix);
             }
             else
             {
-                SetCachedUniform(vbuf, vp.uMvp, 16, g_uniforms.mvp);
-                SetCachedUniform(vbuf, vp.uModelView, 16, g_uniforms.modelView);
-                SetCachedUniform(vbuf, vp.uNormalMat, 12, g_uniforms.normalMatrix);
+                UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
+                UniPut(vimg, vp.uModelView, 16, g_uniforms.modelView);
+                UniPut(vimg, vp.uNormalMat, 12, g_uniforms.normalMatrix);
                 if (shadow_recv)
                 {
                     float sh_mvp[16];
                     Mat4MulColMajor(g_uniforms.uShadowMatrix, g_uniforms.model, sh_mvp);
-                    SetCachedUniform(vbuf, vp.uShadowMatrix, 16, sh_mvp);
+                    UniPut(vimg, vp.uShadowMatrix, 16, sh_mvp);
                 }
             }
 
-            SetCachedUniform(vbuf, vp.uFog, 4, g_uniforms.uFog);
-            SetCachedUniform(vbuf, vp.uAmbient, 4, g_lights.uAmbient);
+            UniPut(vimg, vp.uFog, 4, g_uniforms.uFog);
+            UniPut(vimg, vp.uAmbient, 4, g_lights.uAmbient);
             const int n_par = g_lights.uParCount[0] > 3 ? 3 : (g_lights.uParCount[0] < 0 ? 0 : g_lights.uParCount[0]);
             const int n_pt = g_lights.uPointCount[0] > 3 ? 3 : (g_lights.uPointCount[0] < 0 ? 0 : g_lights.uPointCount[0]);
             float counts[4] = {(float)n_par, (float)n_pt, shadow_recv ? 1.0f : 0.0f, 0.0f};
-            SetCachedUniform(vbuf, vp.uLightCounts, 4, counts);
+            UniPut(vimg, vp.uLightCounts, 4, counts);
             if (n_par > 0)
             {
                 const unsigned int nc = (unsigned int)(n_par * 4);
-                SetCachedUniform(vbuf, vp.uParDir, nc, &g_lights.uParDir[0][0]);
-                SetCachedUniform(vbuf, vp.uParDiffuse, nc, &g_lights.uParDiffuse[0][0]);
-                SetCachedUniform(vbuf, vp.uParSpecular, nc, &g_lights.uParSpecular[0][0]);
-                SetCachedUniform(vbuf, vp.uParHalfway, nc, &g_lights.uParHalfway[0][0]);
+                UniPut(vimg, vp.uParDir, nc, &g_lights.uParDir[0][0]);
+                UniPut(vimg, vp.uParDiffuse, nc, &g_lights.uParDiffuse[0][0]);
+                UniPut(vimg, vp.uParSpecular, nc, &g_lights.uParSpecular[0][0]);
+                UniPut(vimg, vp.uParHalfway, nc, &g_lights.uParHalfway[0][0]);
             }
             if (n_pt > 0)
             {
                 const unsigned int nc = (unsigned int)(n_pt * 4);
-                SetCachedUniform(vbuf, vp.uPointPos, nc, &g_lights.uPointPos[0][0]);
-                SetCachedUniform(vbuf, vp.uPointDiffuse, nc, &g_lights.uPointDiffuse[0][0]);
-                SetCachedUniform(vbuf, vp.uPointSpecular, nc, &g_lights.uPointSpecular[0][0]);
-                SetCachedUniform(vbuf, vp.uPointPower, nc, &g_lights.uPointPower[0][0]);
+                UniPut(vimg, vp.uPointPos, nc, &g_lights.uPointPos[0][0]);
+                UniPut(vimg, vp.uPointDiffuse, nc, &g_lights.uPointDiffuse[0][0]);
+                UniPut(vimg, vp.uPointSpecular, nc, &g_lights.uPointSpecular[0][0]);
+                UniPut(vimg, vp.uPointPower, nc, &g_lights.uPointPower[0][0]);
             }
         }
         else if (vs == VS_BBOX)
         {
-            SetCachedUniform(vbuf, vp.uModel, 16, g_uniforms.model);
-            SetCachedUniform(vbuf, vp.uView, 16, g_uniforms.view);
-            SetCachedUniform(vbuf, vp.uProjection, 16, g_uniforms.projection);
-            SetCachedUniform(vbuf, vp.uColor, 4, g_uniforms.uColor);
+            UniPut(vimg, vp.uModel, 16, g_uniforms.model);
+            UniPut(vimg, vp.uView, 16, g_uniforms.view);
+            UniPut(vimg, vp.uProjection, 16, g_uniforms.projection);
+            UniPut(vimg, vp.uColor, 4, g_uniforms.uColor);
         }
         else if (vs == VS_SHADOW_SIL)
         {
-            SetCachedUniform(vbuf, vp.uMvp, 16, g_uniforms.mvp);
+            UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
         }
         else if (vs == VS_SHADOW_RECV)
         {
-            SetCachedUniform(vbuf, vp.uModel, 16, g_uniforms.model);
-            SetCachedUniform(vbuf, vp.uMvp, 16, g_uniforms.mvp);
-            SetCachedUniform(vbuf, vp.uShadowMatrix, 16, g_uniforms.uShadowMatrix);
+            UniPut(vimg, vp.uModel, 16, g_uniforms.model);
+            UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
+            UniPut(vimg, vp.uShadowMatrix, 16, g_uniforms.uShadowMatrix);
         }
+        UniCommit(vimg, false);
     }
 
-    void *fbuf = nullptr;
-    if (fs != FS_SHADOW_SIL && fs != FS_SPRITE_ALPHA && fs != FS_SPRITE_FAST && fs != FS_POSTPROCESS_FAST &&
-        sceGxmReserveFragmentDefaultUniformBuffer(g_ctx, &fbuf) == 0 && fbuf)
+    UniformImage *fu = nullptr;
+    if (fs != FS_SHADOW_SIL && fs != FS_SPRITE_ALPHA && fs != FS_SPRITE_FAST && fs != FS_POSTPROCESS_FAST)
     {
+        fu = &g_fs_uni[fs];
+        if (!fu->inited)
+            InitUniformImage(*fu, g_fs_progs[fs].program);
+        if (fu->size == 0)
+            fu = nullptr;
+    }
+    if (fu)
+    {
+        UniformImage &fimg = *fu;
         const FsParams &fp = g_fs_params[fs];
         float fa[4] = {g_state.fixed_alpha, 0.0f, 0.0f, 0.0f};
 
@@ -1753,44 +1980,44 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
              * .y=uFlags3[0], .z=uMaterialAlpha[0], .w=0. */
             float bwa[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags3[0],
                             g_lights.uMaterialAlpha[0], 0.0f};
-            SetCachedUniform(fbuf, fp.uFog, 4, g_uniforms.uFog);
-            SetCachedUniform(fbuf, fp.uFogColor, 4, g_uniforms.uFogColor);
-            SetCachedUniform(fbuf, fp.uBwAlpha, 4, bwa);
+            UniPut(fimg, fp.uFog, 4, g_uniforms.uFog);
+            UniPut(fimg, fp.uFogColor, 4, g_uniforms.uFogColor);
+            UniPut(fimg, fp.uBwAlpha, 4, bwa);
         }
         else if (fs == FS_MESH_OPAQUE_SPOT1 || fs == FS_MESH_CUTOUT_SPOT1)
         {
             float bwa[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags3[0],
                             g_lights.uMaterialAlpha[0], 0.0f};
-            SetCachedUniform(fbuf, fp.uFog, 4, g_uniforms.uFog);
-            SetCachedUniform(fbuf, fp.uFogColor, 4, g_uniforms.uFogColor);
-            SetCachedUniform(fbuf, fp.uBwAlpha, 4, bwa);
-            SetCachedUniform(fbuf, fp.uSpot0Pos, 4, spots.pos[0]);
-            SetCachedUniform(fbuf, fp.uSpot0Dir, 4, spots.dir[0]);
-            SetCachedUniform(fbuf, fp.uSpot0Diff, 4, spots.diff[0]);
-            SetCachedUniform(fbuf, fp.uSpot0Spec, 4, spots.spec[0]);
-            SetCachedUniform(fbuf, fp.uSpot0Pow, 4, spots.pow[0]);
-            SetCachedUniform(fbuf, fp.uSpot0Int, 4, spots.intens[0]);
+            UniPut(fimg, fp.uFog, 4, g_uniforms.uFog);
+            UniPut(fimg, fp.uFogColor, 4, g_uniforms.uFogColor);
+            UniPut(fimg, fp.uBwAlpha, 4, bwa);
+            UniPut(fimg, fp.uSpot0Pos, 4, spots.pos[0]);
+            UniPut(fimg, fp.uSpot0Dir, 4, spots.dir[0]);
+            UniPut(fimg, fp.uSpot0Diff, 4, spots.diff[0]);
+            UniPut(fimg, fp.uSpot0Spec, 4, spots.spec[0]);
+            UniPut(fimg, fp.uSpot0Pow, 4, spots.pow[0]);
+            UniPut(fimg, fp.uSpot0Int, 4, spots.intens[0]);
         }
         else if (fs == FS_MESH_OPAQUE_SPOT || fs == FS_MESH_CUTOUT_SPOT)
         {
             float f2[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags2[1], (float)g_uniforms.uFlags2[2], (float)g_uniforms.uFlags2[3]};
             float f3[4] = {(float)g_uniforms.uFlags3[0], (float)g_uniforms.uFlags3[1], (float)g_uniforms.uFlags3[2], (float)g_uniforms.uFlags3[3]};
-            SetCachedUniform(fbuf, fp.uFog, 4, g_uniforms.uFog);
-            SetCachedUniform(fbuf, fp.uFogColor, 4, g_uniforms.uFogColor);
-            SetCachedUniform(fbuf, fp.uFlags2, 4, f2);
-            SetCachedUniform(fbuf, fp.uFlags3, 4, f3);
-            SetCachedUniform(fbuf, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
+            UniPut(fimg, fp.uFog, 4, g_uniforms.uFog);
+            UniPut(fimg, fp.uFogColor, 4, g_uniforms.uFogColor);
+            UniPut(fimg, fp.uFlags2, 4, f2);
+            UniPut(fimg, fp.uFlags3, 4, f3);
+            UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
             float scnt[4] = {(float)spots.count, 0.0f, 0.0f, 0.0f};
-            SetCachedUniform(fbuf, fp.uSpotCount, 4, scnt);
+            UniPut(fimg, fp.uSpotCount, 4, scnt);
             if (spots.count > 0)
             {
                 const unsigned int nc = (unsigned int)(spots.count * 4);
-                SetCachedUniform(fbuf, fp.uSpotPos, nc, &spots.pos[0][0]);
-                SetCachedUniform(fbuf, fp.uSpotDir, nc, &spots.dir[0][0]);
-                SetCachedUniform(fbuf, fp.uSpotDiff, nc, &spots.diff[0][0]);
-                SetCachedUniform(fbuf, fp.uSpotSpec, nc, &spots.spec[0][0]);
-                SetCachedUniform(fbuf, fp.uSpotPow, nc, &spots.pow[0][0]);
-                SetCachedUniform(fbuf, fp.uSpotInt, nc, &spots.intens[0][0]);
+                UniPut(fimg, fp.uSpotPos, nc, &spots.pos[0][0]);
+                UniPut(fimg, fp.uSpotDir, nc, &spots.dir[0][0]);
+                UniPut(fimg, fp.uSpotDiff, nc, &spots.diff[0][0]);
+                UniPut(fimg, fp.uSpotSpec, nc, &spots.spec[0][0]);
+                UniPut(fimg, fp.uSpotPow, nc, &spots.pow[0][0]);
+                UniPut(fimg, fp.uSpotInt, nc, &spots.intens[0][0]);
             }
         }
         else if (fs == FS_MESH_OPAQUE || fs == FS_MESH_CUTOUT)
@@ -1799,83 +2026,83 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
             float f1[4] = {(float)g_uniforms.uFlags1[0], (float)g_uniforms.uFlags1[1], (float)g_uniforms.uFlags1[2], (float)g_uniforms.uFlags1[3]};
             float f2[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags2[1], (float)g_uniforms.uFlags2[2], (float)g_uniforms.uFlags2[3]};
             float f3[4] = {(float)g_uniforms.uFlags3[0], (float)g_uniforms.uFlags3[1], (float)g_uniforms.uFlags3[2], (float)g_uniforms.uFlags3[3]};
-            SetCachedUniform(fbuf, fp.uFog, 4, g_uniforms.uFog);
-            SetCachedUniform(fbuf, fp.uFogColor, 4, g_uniforms.uFogColor);
-            SetCachedUniform(fbuf, fp.uParams0, 4, g_uniforms.uParams0);
-            SetCachedUniform(fbuf, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
-            SetCachedUniform(fbuf, fp.uFlags0, 4, f0);
-            SetCachedUniform(fbuf, fp.uFlags1, 4, f1);
-            SetCachedUniform(fbuf, fp.uFlags2, 4, f2);
-            SetCachedUniform(fbuf, fp.uFlags3, 4, f3);
-            SetCachedUniform(fbuf, fp.uFixedAlpha, 4, fa);
+            UniPut(fimg, fp.uFog, 4, g_uniforms.uFog);
+            UniPut(fimg, fp.uFogColor, 4, g_uniforms.uFogColor);
+            UniPut(fimg, fp.uParams0, 4, g_uniforms.uParams0);
+            UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
+            UniPut(fimg, fp.uFlags0, 4, f0);
+            UniPut(fimg, fp.uFlags1, 4, f1);
+            UniPut(fimg, fp.uFlags2, 4, f2);
+            UniPut(fimg, fp.uFlags3, 4, f3);
+            UniPut(fimg, fp.uFixedAlpha, 4, fa);
 
             float scnt[4] = {(float)spots.count, 0.0f, 0.0f, 0.0f};
-            SetCachedUniform(fbuf, fp.uSpotCount, 4, scnt);
+            UniPut(fimg, fp.uSpotCount, 4, scnt);
             if (spots.count > 0)
             {
                 const unsigned int nc = (unsigned int)(spots.count * 4);
-                SetCachedUniform(fbuf, fp.uSpotPos, nc, &spots.pos[0][0]);
-                SetCachedUniform(fbuf, fp.uSpotDir, nc, &spots.dir[0][0]);
-                SetCachedUniform(fbuf, fp.uSpotDiff, nc, &spots.diff[0][0]);
-                SetCachedUniform(fbuf, fp.uSpotSpec, nc, &spots.spec[0][0]);
-                SetCachedUniform(fbuf, fp.uSpotPow, nc, &spots.pow[0][0]);
-                SetCachedUniform(fbuf, fp.uSpotInt, nc, &spots.intens[0][0]);
+                UniPut(fimg, fp.uSpotPos, nc, &spots.pos[0][0]);
+                UniPut(fimg, fp.uSpotDir, nc, &spots.dir[0][0]);
+                UniPut(fimg, fp.uSpotDiff, nc, &spots.diff[0][0]);
+                UniPut(fimg, fp.uSpotSpec, nc, &spots.spec[0][0]);
+                UniPut(fimg, fp.uSpotPow, nc, &spots.pow[0][0]);
+                UniPut(fimg, fp.uSpotInt, nc, &spots.intens[0][0]);
             }
         }
         else if (fs == FS_MESH_SHADOW_CASTER)
         {
-            SetCachedUniform(fbuf, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
+            UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
         }
         else if (fs == FS_MESH_MIRROR)
         {
             const float phys_rs[4] = {(float)g_target_w, (float)g_target_h, 0.0f, 0.0f};
-            SetCachedUniform(fbuf, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
-            SetCachedUniform(fbuf, fp.uRenderSize, 4, phys_rs);
+            UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
+            UniPut(fimg, fp.uRenderSize, 4, phys_rs);
         }
         else if (fs == FS_HEAT_HAZE)
         {
             const float phys_rs[4] = {(float)g_target_w, (float)g_target_h, 0.0f, 0.0f};
             float f2[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags2[1], (float)g_uniforms.uFlags2[2], (float)g_uniforms.uFlags2[3]};
-            SetCachedUniform(fbuf, fp.uRenderSize, 4, phys_rs);
-            SetCachedUniform(fbuf, fp.uFramebufferUvOffset, 4, g_uniforms.uFramebufferUvOffset);
-            SetCachedUniform(fbuf, fp.uFramebufferUvScale, 4, g_uniforms.uFramebufferUvScale);
-            SetCachedUniform(fbuf, fp.uFramebufferContentUvMax, 4, g_uniforms.uFramebufferContentUvMax);
-            SetCachedUniform(fbuf, fp.uFlags2, 4, f2);
+            UniPut(fimg, fp.uRenderSize, 4, phys_rs);
+            UniPut(fimg, fp.uFramebufferUvOffset, 4, g_uniforms.uFramebufferUvOffset);
+            UniPut(fimg, fp.uFramebufferUvScale, 4, g_uniforms.uFramebufferUvScale);
+            UniPut(fimg, fp.uFramebufferContentUvMax, 4, g_uniforms.uFramebufferContentUvMax);
+            UniPut(fimg, fp.uFlags2, 4, f2);
         }
         else if (fs == FS_FINDER_BLUR)
         {
             const float phys_rs[4] = {(float)g_target_w, (float)g_target_h, 0.0f, 0.0f};
-            SetCachedUniform(fbuf, fp.uRenderSize, 4, phys_rs);
+            UniPut(fimg, fp.uRenderSize, 4, phys_rs);
         }
         else if (fs == FS_SPRITE)
         {
             float pf[4] = {(float)g_uniforms.uPadFlags[0], (float)g_uniforms.uPadFlags[1], (float)g_uniforms.uPadFlags[2], (float)g_uniforms.uPadFlags[3]};
-            SetCachedUniform(fbuf, fp.uTextureSize, 4, g_uniforms.uTextureSize);
-            SetCachedUniform(fbuf, fp.uParams1, 4, g_uniforms.uParams1);
-            SetCachedUniform(fbuf, fp.uPadFlags, 4, pf);
-            SetCachedUniform(fbuf, fp.uFixedAlpha, 4, fa);
+            UniPut(fimg, fp.uTextureSize, 4, g_uniforms.uTextureSize);
+            UniPut(fimg, fp.uParams1, 4, g_uniforms.uParams1);
+            UniPut(fimg, fp.uPadFlags, 4, pf);
+            UniPut(fimg, fp.uFixedAlpha, 4, fa);
         }
         else if (fs == FS_UNTEX)
         {
-            SetCachedUniform(fbuf, fp.uFixedAlpha, 4, fa);
+            UniPut(fimg, fp.uFixedAlpha, 4, fa);
         }
         else if (fs == FS_SHADOW_RECV)
         {
-            SetCachedUniform(fbuf, fp.uParams0, 4, g_uniforms.uParams0);
+            UniPut(fimg, fp.uParams0, 4, g_uniforms.uParams0);
         }
         else if (fs == FS_POSTPROCESS)
         {
             float f2[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags2[1], (float)g_uniforms.uFlags2[2], (float)g_uniforms.uFlags2[3]};
             float pf[4] = {(float)g_uniforms.uPadFlags[0], (float)g_uniforms.uPadFlags[1], (float)g_uniforms.uPadFlags[2], (float)g_uniforms.uPadFlags[3]};
-            SetCachedUniform(fbuf, fp.uTextureSize, 4, g_uniforms.uTextureSize);
-            SetCachedUniform(fbuf, fp.uPhotoNegativeContentRect, 4, g_uniforms.uPhotoNegativeContentRect);
-            SetCachedUniform(fbuf, fp.uPhotoNegativeRect, 4, g_uniforms.uPhotoNegativeRect);
-            SetCachedUniform(fbuf, fp.uParams0, 4, g_uniforms.uParams0);
-            SetCachedUniform(fbuf, fp.uParams1, 4, g_uniforms.uParams1);
-            SetCachedUniform(fbuf, fp.uPs2Feedback, 4, g_uniforms.uPs2Feedback);
-            SetCachedUniform(fbuf, fp.uScreenNegative, 4, g_uniforms.uScreenNegative);
-            SetCachedUniform(fbuf, fp.uFlags2, 4, f2);
-            SetCachedUniform(fbuf, fp.uPadFlags, 4, pf);
+            UniPut(fimg, fp.uTextureSize, 4, g_uniforms.uTextureSize);
+            UniPut(fimg, fp.uPhotoNegativeContentRect, 4, g_uniforms.uPhotoNegativeContentRect);
+            UniPut(fimg, fp.uPhotoNegativeRect, 4, g_uniforms.uPhotoNegativeRect);
+            UniPut(fimg, fp.uParams0, 4, g_uniforms.uParams0);
+            UniPut(fimg, fp.uParams1, 4, g_uniforms.uParams1);
+            UniPut(fimg, fp.uPs2Feedback, 4, g_uniforms.uPs2Feedback);
+            UniPut(fimg, fp.uScreenNegative, 4, g_uniforms.uScreenNegative);
+            UniPut(fimg, fp.uFlags2, 4, f2);
+            UniPut(fimg, fp.uPadFlags, 4, pf);
             static int s_logged_pp = 0;
             if (s_logged_pp < 2 && (g_frame_index == 600 || g_frame_index == 2200))
             {
@@ -1888,6 +2115,7 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
                                 g_uniforms.uPs2Feedback[2], g_uniforms.uPs2Feedback[3]);
             }
         }
+        UniCommit(fimg, true);
     }
 }
 
@@ -1917,6 +2145,7 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
     else if (fs == FS_SPRITE_FAST || fs == FS_SPRITE || fs == FS_SPRITE_ALPHA || fs == FS_UNTEX || fs == FS_HEAT_HAZE || fs == FS_FINDER_BLUR) ++g_perf.sprite_draws;
     else ++g_perf.other_draws;
     if (spots.count > 0) ++g_perf.spot_draws;
+    if (MikuPan_IsMirrorReflectionPass()) ++g_perf.mirror_draws;
 
     SceGxmVertexProgram *vp = GetOrCreateVertexProgram(vs, vao->pipeline_type);
     int eff_blend = g_state.blend_enabled;
@@ -1956,7 +2185,11 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
                 return false;
             stream_ptr = g_zero_stream;
         }
-        sceGxmSetVertexStream(g_ctx, s, stream_ptr);
+        if (g_dc.streams[s] != stream_ptr)
+        {
+            sceGxmSetVertexStream(g_ctx, s, stream_ptr);
+            g_dc.streams[s] = stream_ptr;
+        }
     }
 
     /* Cull mode (empirically verified on Vita hardware): SCE_GXM_CULL_CW culls back faces. */
@@ -1965,28 +2198,68 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
         cm = SCE_GXM_CULL_CW;
     else if (g_state.cull_mode == 2)
         cm = SCE_GXM_CULL_CCW;
-    sceGxmSetCullMode(g_ctx, cm);
-    sceGxmSetTwoSidedEnable(g_ctx, SCE_GXM_TWO_SIDED_DISABLED);
-    sceGxmSetFrontPolygonMode(g_ctx, g_state.fill_line
-                                         ? SCE_GXM_POLYGON_MODE_TRIANGLE_LINE
-                                         : SCE_GXM_POLYGON_MODE_TRIANGLE_FILL);
-    sceGxmSetFrontDepthFunc(g_ctx, (g_state.depth_test && g_target_has_depth)
-                                       ? DepthFuncFromGL(g_state.depth_func)
-                                       : SCE_GXM_DEPTH_FUNC_ALWAYS);
+    if (g_dc.cull != (int)cm)
+    {
+        sceGxmSetCullMode(g_ctx, cm);
+        g_dc.cull = (int)cm;
+    }
+    if (g_dc.two_sided != (int)SCE_GXM_TWO_SIDED_DISABLED)
+    {
+        sceGxmSetTwoSidedEnable(g_ctx, SCE_GXM_TWO_SIDED_DISABLED);
+        g_dc.two_sided = (int)SCE_GXM_TWO_SIDED_DISABLED;
+    }
+    const SceGxmPolygonMode poly = g_state.fill_line
+                                       ? SCE_GXM_POLYGON_MODE_TRIANGLE_LINE
+                                       : SCE_GXM_POLYGON_MODE_TRIANGLE_FILL;
+    if (g_dc.poly != (int)poly)
+    {
+        sceGxmSetFrontPolygonMode(g_ctx, poly);
+        g_dc.poly = (int)poly;
+    }
+    const SceGxmDepthFunc dfunc = (g_state.depth_test && g_target_has_depth)
+                                      ? DepthFuncFromGL(g_state.depth_func)
+                                      : SCE_GXM_DEPTH_FUNC_ALWAYS;
+    if (g_dc.depth_func != (int)dfunc)
+    {
+        sceGxmSetFrontDepthFunc(g_ctx, dfunc);
+        g_dc.depth_func = (int)dfunc;
+    }
     /* GL and the SDL_GPU backend never write depth while the depth test is
      * disabled; GXM would (func ALWAYS + write), so gate the write the same
      * way or a 2D draw with a stale depth_write flag stamps its z into the
      * scene depth buffer. */
-    sceGxmSetFrontDepthWriteEnable(g_ctx, (g_state.depth_test && g_state.depth_write && g_target_has_depth)
-                                              ? SCE_GXM_DEPTH_WRITE_ENABLED
-                                              : SCE_GXM_DEPTH_WRITE_DISABLED);
-    if (g_state.depth_bias)
-        sceGxmSetFrontDepthBias(g_ctx, -1, -1);
-    else
-        sceGxmSetFrontDepthBias(g_ctx, 0, 0);
+    const SceGxmDepthWriteMode dwrite = (g_state.depth_test && g_state.depth_write && g_target_has_depth)
+                                            ? SCE_GXM_DEPTH_WRITE_ENABLED
+                                            : SCE_GXM_DEPTH_WRITE_DISABLED;
+    if (g_dc.depth_write != (int)dwrite)
+    {
+        sceGxmSetFrontDepthWriteEnable(g_ctx, dwrite);
+        g_dc.depth_write = (int)dwrite;
+    }
+    const int dbias = g_state.depth_bias ? 1 : 0;
+    if (g_dc.depth_bias != dbias)
+    {
+        if (dbias)
+            sceGxmSetFrontDepthBias(g_ctx, -1, -1);
+        else
+            sceGxmSetFrontDepthBias(g_ctx, 0, 0);
+        g_dc.depth_bias = dbias;
+    }
 
-    sceGxmSetVertexProgram(g_ctx, vp);
-    sceGxmSetFragmentProgram(g_ctx, fp);
+    /* A program switch also drops the cached uniform buffer binding, so the
+     * new program always gets its own default uniform buffer bound. */
+    if (g_dc.vp != vp)
+    {
+        sceGxmSetVertexProgram(g_ctx, vp);
+        g_dc.vp = vp;
+        g_dc.vs_uniforms = nullptr;
+    }
+    if (g_dc.fp != fp)
+    {
+        sceGxmSetFragmentProgram(g_ctx, fp);
+        g_dc.fp = fp;
+        g_dc.fs_uniforms = nullptr;
+    }
 
     /* Bind fragment textures using pre-cached resource units (zero string lookups!) */
     const FsParams &fparams = g_fs_params[fs];
@@ -2515,6 +2788,8 @@ static void Submit()
     sceGxmSetViewport(g_ctx, 0.5f * sw, 0.5f * sw, 0.5f * sh, -0.5f * sh, 0.0f, 1.0f);
     sceGxmSetRegionClip(g_ctx, SCE_GXM_REGION_CLIP_OUTSIDE,
                         0, 0, (unsigned int)(g_scene_w - 1), (unsigned int)(g_scene_h - 1));
+    /* The probe pipeline below sets GXM state directly. */
+    InvalidateDrawCache();
     sceGxmSetCullMode(g_ctx, SCE_GXM_CULL_NONE);
     sceGxmSetTwoSidedEnable(g_ctx, SCE_GXM_TWO_SIDED_DISABLED);
     sceGxmSetFrontPolygonMode(g_ctx, SCE_GXM_POLYGON_MODE_TRIANGLE_FILL);
@@ -2814,6 +3089,25 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
                       28U * 1024U * 1024U,
                       (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE));
 
+    /* Per-frame ring for default uniform buffer copies (see UniCommit). Without
+     * it every draw falls back to the libgxm uniform reserve. */
+    {
+        void *uni_ptr = nullptr;
+        g_uni_ring_uid = AllocMappedBlock("ffv_uniring", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                                          kRingSlots * kUniRingSliceBytes,
+                                          SCE_GXM_MEMORY_ATTRIB_READ, &uni_ptr);
+        if (g_uni_ring_uid >= 0)
+            g_uni_ring_base = (uint8_t *)uni_ptr;
+        else
+        {
+            g_uni_ring_uid = -1;
+            g_uni_ring_base = nullptr;
+            MikuPan_DiagLog("GXM: uniform ring allocation failed, using reserve path");
+        }
+        g_uni_ring_offset = 0;
+        g_uni_ring_frame = 0xFFFFFFFFu;
+    }
+
     /* Sequential U16 index table + zero stream fallback + clear quad */
     g_seq_indices = (uint16_t *)g_lpddr_heap.Alloc(65536U * sizeof(uint16_t), 64U);
     for (uint32_t i = 0; i < 65536U; ++i)
@@ -2866,6 +3160,7 @@ void MikuPan_GPUShutdown(void)
         if (e.fp)
             sceGxmShaderPatcherReleaseFragmentProgram(g_patcher, e.fp);
     g_fp_cache.clear();
+    g_fp_mru = nullptr;
 
     for (int v = 0; v < VS_COUNT; ++v)
         for (int p = 0; p <= kClearPipelineSlot; ++p)
@@ -2874,6 +3169,12 @@ void MikuPan_GPUShutdown(void)
                 sceGxmShaderPatcherReleaseVertexProgram(g_patcher, g_vp_cache[v][p]);
                 g_vp_cache[v][p] = nullptr;
             }
+
+    for (int i = 0; i < VS_COUNT; ++i)
+        FreeUniformImage(g_vs_uni[i]);
+    for (int i = 0; i < FS_COUNT; ++i)
+        FreeUniformImage(g_fs_uni[i]);
+    InvalidateDrawCache();
 
     for (int i = 0; i < VS_COUNT; ++i)
     {
@@ -2897,6 +3198,8 @@ void MikuPan_GPUShutdown(void)
 
     if (g_ring_base) { sceGxmUnmapMemory(g_ring_base); g_ring_base = nullptr; }
     if (g_ring_uid >= 0) { sceKernelFreeMemBlock(g_ring_uid); g_ring_uid = -1; }
+    if (g_uni_ring_base) { sceGxmUnmapMemory(g_uni_ring_base); g_uni_ring_base = nullptr; }
+    if (g_uni_ring_uid >= 0) { sceKernelFreeMemBlock(g_uni_ring_uid); g_uni_ring_uid = -1; }
 
     for (int i = 0; i < kDispBuffers; ++i)
     {
@@ -3038,6 +3341,7 @@ void MikuPan_GPUFlushRenderPass(void)
         /* A depth-query batch drawn in this scene completes with it. */
         sceGxmEndScene(g_ctx, nullptr, dq::g_armed ? &dq::g_arm_notif : nullptr);
         dq::g_armed = false;
+        InvalidateDrawCache();
         const uint64_t et1 = SDL_GetPerformanceCounter();
         const uint64_t freq = SDL_GetPerformanceFrequency();
         if (freq > 0 && et1 >= et0)
@@ -3819,6 +4123,7 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
         return 0;
     }
     ++g_perf.scenes_begun;
+    InvalidateDrawCache();
     MarkTextureWritten(dst_id);
 
     /* Map [0..dst_w, 0..dst_h] into NDC on the destination surface. */
@@ -3858,6 +4163,7 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
         }
     }
     sceGxmEndScene(g_ctx, nullptr, nullptr);
+    InvalidateDrawCache();
     {
         const uint64_t ct1 = SDL_GetPerformanceCounter();
         const uint64_t freq = SDL_GetPerformanceFrequency();

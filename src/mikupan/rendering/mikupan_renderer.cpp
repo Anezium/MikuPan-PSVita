@@ -2158,6 +2158,16 @@ void MikuPan_EndFrame()
         MikuPan_PerfEnd(PERF_SECT_RENDERUI, _t0);
     }
 
+#ifdef __vita__
+    if (mikupan_configuration.show_fps)
+    {
+        MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_WINDOW, 0);
+        MikuPan_GPUDisableScissor();
+        MikuPan_SetViewportCached(0, 0, mikupan_render.width, mikupan_render.height);
+        MikuPan_DrawFpsOverlay();
+    }
+#endif
+
     MikuPan_GPUEndFrame();
 
     MikuPan_PerfEndFrame();

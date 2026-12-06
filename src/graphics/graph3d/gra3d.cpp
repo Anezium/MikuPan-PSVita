@@ -2978,25 +2978,33 @@ void DrawGirl(int in_mirror)
         }
 
         ManTexflush();
-        if (MikuPan_IsTofuModeEnabled())
         {
-            perf_drawgirl_tofu = 1;
-            DrawPlayerTofu(cp);
-        }
-        else
-        {
-            SgSortUnitKind(hs, -1);
-            DrawGirlSubObj(ani_mdl[0].mpk_p, 0x7f);
+            MikuPan_VitaSectionScope vita_sect_girl_body(MIKUPAN_VITA_SECT_GIRL_BODY);
+
+            if (MikuPan_IsTofuModeEnabled())
+            {
+                perf_drawgirl_tofu = 1;
+                DrawPlayerTofu(cp);
+            }
+            else
+            {
+                SgSortUnitKind(hs, -1);
+                DrawGirlSubObj(ani_mdl[0].mpk_p, 0x7f);
+            }
         }
         perf_drawgirl_rendered = 1;
 
-        if (in_mirror != 0
-            || (plyr_wrk.mode != 1 && !MikuPan_FirstPersonActive()))
         {
-            DispPlyrAcs(pgirlbase, pgirlacs[0], &plyracs_ctrl[0], 6);
-        }
+            MikuPan_VitaSectionScope vita_sect_girl_acs(MIKUPAN_VITA_SECT_GIRL_ACS);
 
-        DispPlyrAcs(pgirlbase, pgirlacs[1], &plyracs_ctrl[1], 5);
+            if (in_mirror != 0
+                || (plyr_wrk.mode != 1 && !MikuPan_FirstPersonActive()))
+            {
+                DispPlyrAcs(pgirlbase, pgirlacs[0], &plyracs_ctrl[0], 6);
+            }
+
+            DispPlyrAcs(pgirlbase, pgirlacs[1], &plyracs_ctrl[1], 5);
+        }
     }
 
     MikuPan_PerfRecordDrawGirl(in_mirror, perf_drawgirl_rendered, hide_player_model, perf_drawgirl_tofu);
@@ -3007,6 +3015,9 @@ void DrawGirl(int in_mirror)
         MikuPan_DrawSourcePop(draw_source_token);
         return;
     }
+
+    /* Closes when DrawGirl() returns. */
+    MikuPan_VitaSectionScope vita_sect_girl_shd(MIKUPAN_VITA_SECT_GIRL_SHD);
 
     if (room_wrk.disp_no[0] == 0x18 || (room_wrk.disp_no[0] == 0x3 && plyr_wrk.move_box.pos[1] <= -1200.0f))
     {
@@ -3128,6 +3139,8 @@ int DrawEnemy(int no)
         (ingame_wrk.stts & INGAME_STTS_GAMEPLAY_LOCK) == 0
     )
     {
+        MikuPan_VitaSectionScope vita_sect_ene_mot(MIKUPAN_VITA_SECT_ENE_MOT);
+
         ani_ctrl->mot.reso = ene_wrk[j].ani_reso;
 
         if (ani_ctrl->tanm_p != 0)
@@ -3210,13 +3223,17 @@ int DrawEnemy(int no)
         ebox[i][3] = 1.0f;
     }
 
-    CalcCoordinate(cp, hs->blocks - 1);
+    {
+        MikuPan_VitaSectionScope vita_sect_ene_mot(MIKUPAN_VITA_SECT_ENE_MOT);
 
-    GetMdlNeckPos(ene_wrk[j].mpos.p0, ani_ctrl, mdl_no);
-    GetMdlWaistPos(ene_wrk[j].mpos.p1, ani_ctrl, mdl_no);
-    GetMdlShldPos(ene_wrk[j].mpos.p2,ani_ctrl, 0);
-    GetMdlShldPos(ene_wrk[j].mpos.p3,ani_ctrl, 1);
-    GetMdlLegPos(ene_wrk[j].mpos.p4,ani_ctrl,mdl_no);
+        CalcCoordinate(cp, hs->blocks - 1);
+
+        GetMdlNeckPos(ene_wrk[j].mpos.p0, ani_ctrl, mdl_no);
+        GetMdlWaistPos(ene_wrk[j].mpos.p1, ani_ctrl, mdl_no);
+        GetMdlShldPos(ene_wrk[j].mpos.p2,ani_ctrl, 0);
+        GetMdlShldPos(ene_wrk[j].mpos.p3,ani_ctrl, 1);
+        GetMdlLegPos(ene_wrk[j].mpos.p4,ani_ctrl,mdl_no);
+    }
 
     if (mdl_no == 0x25)
     {
@@ -3231,6 +3248,8 @@ int DrawEnemy(int no)
 
     if (CheckModelBoundingBox(cp[manmdl_dat[mdl_no].waist_id].lwmtx, ebox))
     {
+        MikuPan_VitaSectionScope vita_sect_ene_drw(MIKUPAN_VITA_SECT_ENE_DRW);
+
         SetMyLightObj(&enemy_light, &ene_wrk[j].mylight, GetCurrentCameraZDir(), ene_wrk[j].mpos.p0);
 
         if(disp3d_enemy != 0)

@@ -284,6 +284,10 @@ void MikuPan_RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex
 void MikuPan_RenderUntexturedTriangles3D(float *buffer, int vertex_count,
                                        int depth_mode,
                                        MikuPan_GPUBlendMode blend_mode);
+#ifdef __vita__
+/// Draws the "Show FPS" readout into the window. Call once per frame.
+void MikuPan_DrawFpsOverlay(void);
+#endif
 void MikuPan_RenderSolidUntexturedTriangles3D(float *buffer, int vertex_count, int depth_mode);
 void MikuPan_RenderTexturedTriangles3DWithState(sceGsTex0 *tex,
                                            float *buffer,
@@ -424,6 +428,7 @@ void MikuPan_Setup3D();
 void MikuPan_Shutdown();
 void MikuPan_EndFrame();
 void MikuPan_SetModelTransformMatrix(sceVu0FVECTOR* m);
+void MikuPan_DeferModelTransformMatrix(sceVu0FVECTOR* m);
 void MikuPan_RenderMeshType0x32(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUHead);
 void MikuPan_RenderMeshType0x82(unsigned int* pVUVN, unsigned int *pPUHead);
 void MikuPan_RenderShadowSilhouettePrepared(unsigned int* pVUVN, unsigned int *pPUHead,

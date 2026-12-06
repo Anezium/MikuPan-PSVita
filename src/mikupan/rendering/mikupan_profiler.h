@@ -202,7 +202,13 @@ void MikuPan_TimedDrawArrays(GLenum mode, GLint first, GLsizei count);
 #define MIKUPAN_VITA_SECT_ENE        14 ///< EneCtrlMain()
 #define MIKUPAN_VITA_SECT_PLYR       15 ///< PlyrCtrlMain()
 #define MIKUPAN_VITA_SECT_PHOTO      16 ///< PhotoCtrl() and PhotoMakeSave/PhotoMakeSave2
-#define MIKUPAN_VITA_SECT_COUNT      17
+/// Inclusive informational splits of chara3d, never subtracted either.
+#define MIKUPAN_VITA_SECT_GIRL_BODY  17 ///< DrawGirl(): body sort/skin/draw and sub-objects
+#define MIKUPAN_VITA_SECT_GIRL_ACS   18 ///< DrawGirl(): DispPlyrAcs() accessories
+#define MIKUPAN_VITA_SECT_GIRL_SHD   19 ///< DrawGirl(): player shadow setup and DrawShadow()
+#define MIKUPAN_VITA_SECT_ENE_MOT    20 ///< DrawEnemy(): motion, morph and coordinate update
+#define MIKUPAN_VITA_SECT_ENE_DRW    21 ///< DrawEnemy(): visible enemy sort/skin/draw and cloth
+#define MIKUPAN_VITA_SECT_COUNT      22
 
 #ifdef __vita__
 void MikuPan_VitaSectionBegin(int section);
@@ -239,7 +245,8 @@ void MikuPan_VitaSectionEndExclusive(int section);
 /// accumulators, e.g. "vita_sections frames=300 game=74.1 menu2d=3.2
 /// mesh3d=0.0 texslots=1.1 endframe=2.0 other=67.8 room3d=0.0 chara3d=0.0
 /// shadow3d=0.0 fx_ig01=0.4 fx_ig2=1.0 logic=2.1 fx_ig3=3.0 finder_hud=1.5
-/// rest=0.8 ene=0.9 plyr=0.3 pht=0.2 spr2d=1.1". `frames` > 0 is used as the
+/// rest=0.8 ene=0.9 plyr=0.3 pht=0.2 spr2d=1.1 ... g_body=4.1 g_acs=0.9
+/// g_shd=0.1 e_mot=0.8 e_drw=3.2". `frames` > 0 is used as the
 /// averaging window; otherwise the internally counted frame total is used.
 /// texslots can overlap menu2d (the menu re-walks its sprite packs) and
 /// mesh3d; "other" is game minus menu2d, mesh3d and the texslots time outside
@@ -248,8 +255,10 @@ void MikuPan_VitaSectionEndExclusive(int section);
 /// spr2d are inclusive informational timers. game_run is the main thread's
 /// kernel run time inside game= (game minus game_run is time the thread was
 /// not running, e.g. preempted by audio or IOP threads), game_pre its
-/// preemptions per frame, and cpu= its affinity mask / current CPU. New fields
-/// are appended so older parsers keep theirs.
+/// preemptions per frame, and cpu= its affinity mask / current CPU. g_body,
+/// g_acs and g_shd split DrawGirl(), e_mot and e_drw split DrawEnemy(); all
+/// five sit inside chara3d. New fields are appended so older parsers keep
+/// theirs.
 #ifdef __cplusplus
 extern "C"
 #endif

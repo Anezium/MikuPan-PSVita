@@ -214,8 +214,51 @@ static int EffectSubIsDisplayedFramebufferAddress(int addr)
 
 static int g_effect_sub_live_framebuffer_copy_addr = -1;
 
+/*
+ * Set when a full-screen copy from the live framebuffer alias into a main
+ * framebuffer page skipped its raw GS transfer. The photo review screen copies
+ * the saved photo page (0x2d00) into the current framebuffer page every frame.
+ * The visible result is the textured quad LocalCopyLtoL() draws, which samples
+ * the live scene directly, so the copy itself only refreshed raw GS bytes that
+ * nothing reads while the alias stands. Refreshing them cost a GPU readback
+ * (a sceGxmFinish) plus a 1.1 MB store and load on every review frame.
+ * The alias page is materialized once, when the alias moves away from it or
+ * when something asks for its raw bytes.
+ */
+static int g_effect_sub_live_copy_deferred = 0;
+
+static int EffectSubUploadMainFramebufferToGs(int source_addr, int dst_addr);
+
+void EffectSubClearDeferredLiveCopy(void)
+{
+    g_effect_sub_live_copy_deferred = 0;
+}
+
+void EffectSubFlushDeferredLiveCopy(void)
+{
+    const int alias = g_effect_sub_live_framebuffer_copy_addr;
+
+    if (!g_effect_sub_live_copy_deferred)
+    {
+        return;
+    }
+
+    /* Clear first: the upload below remembers the alias again. */
+    g_effect_sub_live_copy_deferred = 0;
+
+    if (alias >= 0)
+    {
+        EffectSubUploadMainFramebufferToGs(alias, alias);
+    }
+}
+
 static void EffectSubRememberLiveFramebufferCopy(int addr)
 {
+    if (addr != g_effect_sub_live_framebuffer_copy_addr)
+    {
+        EffectSubFlushDeferredLiveCopy();
+    }
+
     g_effect_sub_live_framebuffer_copy_addr = addr;
 }
 
@@ -228,7 +271,9 @@ static void EffectSubForgetLiveFramebufferCopy(int addr)
 {
     if (g_effect_sub_live_framebuffer_copy_addr == addr)
     {
+        /* The page is about to be overwritten: its deferred bytes are moot. */
         g_effect_sub_live_framebuffer_copy_addr = -1;
+        g_effect_sub_live_copy_deferred = 0;
     }
 }
 
@@ -313,6 +358,39 @@ static int EffectSubUploadMainFramebufferToGs(int source_addr, int dst_addr)
         SCR_WIDTH,
         SCR_HEIGHT);
     sceGsExecLoadImage(&gs_limage, framebuffer_copy);
+
+    if (g_effect_sub_live_copy_deferred)
+    {
+        const int alias = g_effect_sub_live_framebuffer_copy_addr;
+
+        if (alias < 0 || alias == dst_addr)
+        {
+            /* The load above just wrote the alias page itself. */
+            g_effect_sub_live_copy_deferred = 0;
+        }
+        else if (EffectSubIsDisplayedFramebufferAddress(alias) ==
+                 EffectSubIsDisplayedFramebufferAddress(source_addr))
+        {
+            /*
+             * The alias would be materialized through the same read that just
+             * filled framebuffer_copy, so load those bytes into it as well
+             * instead of paying for a second readback.
+             */
+            sceGsSetDefLoadImage(
+                &gs_limage,
+                alias,
+                SCR_WIDTH / 64,
+                SCE_GS_PSMCT32,
+                0,
+                0,
+                SCR_WIDTH,
+                SCR_HEIGHT);
+            sceGsExecLoadImage(&gs_limage, framebuffer_copy);
+            g_effect_sub_live_copy_deferred = 0;
+        }
+        /* Otherwise the remember call below flushes it with its own read. */
+    }
+
     sceGsSyncPath(0, 0);
     EffectSubRememberLiveFramebufferCopy(dst_addr);
 
@@ -325,6 +403,9 @@ static int EffectSubMaterializeLiveFramebufferCopy(int addr)
     {
         return 1;
     }
+
+    /* A real materialize supersedes any deferred one for this alias. */
+    g_effect_sub_live_copy_deferred = 0;
 
     return EffectSubUploadMainFramebufferToGs(addr, addr);
 }
@@ -3783,6 +3864,19 @@ static void EffectSubCopyGsPsmct32(int src_addr, int dst_addr)
     static u_long128 copy_buf[(SCR_WIDTH * SCR_HEIGHT * 4) / sizeof(u_long128)];
     sceGsStoreImage store_image;
     sceGsLoadImage load_image;
+
+    if (src_addr != dst_addr &&
+        EffectSubIsLiveFramebufferCopyAddress(src_addr) &&
+        EffectSubIsMainFramebufferAddress(dst_addr))
+    {
+        /*
+         * The source page still stands for the live scene, and LocalCopyLtoL()
+         * draws it into the main framebuffer from the scene itself. Skip the
+         * raw transfer; see g_effect_sub_live_copy_deferred.
+         */
+        g_effect_sub_live_copy_deferred = 1;
+        return;
+    }
 
     EffectSubMaterializeLiveFramebufferCopy(src_addr);
 

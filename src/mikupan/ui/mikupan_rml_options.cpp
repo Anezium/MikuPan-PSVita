@@ -1240,6 +1240,10 @@ Page DisplayPage(void)
         "VSync", Fixed("Synchronise presentation to the display refresh."),
         [] { return MikuPan_IsVsync() != 0; },
         [](bool on) { MikuPan_SetVsync(on ? 1 : 0); }));
+    rows.push_back(Toggle(
+        "Show FPS", Fixed("Show the frame rate in the top-left corner."),
+        [] { return mikupan_configuration.show_fps != 0; },
+        [](bool on) { mikupan_configuration.show_fps = on ? 1 : 0; }));
 
     rows.push_back(Heading("Picture"));
     rows.push_back(Choice(

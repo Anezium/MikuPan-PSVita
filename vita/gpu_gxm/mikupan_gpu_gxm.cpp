@@ -3362,9 +3362,12 @@ void MikuPan_GPUResolveSceneForSampling(void)
 
 void MikuPan_GPUResolveSceneForPresent(void)
 {
-    /* The 3D scene is complete here. The renderer usually flushed the pass
-     * already, so reopen the scene target (depth is force-loaded) only when
-     * depth queries are waiting. */
+    /* The 3D scene is complete here. MikuPan_EndFrame no longer flushes
+     * before this call, so the scene pass is normally still open and the
+     * probes join it: BeginActiveScene returns at once and dq::Submit sets and
+     * restores its own state. If the pass was already ended, the scene target
+     * is reopened (depth is force-loaded) only when depth queries are
+     * waiting. */
     dq::SnapshotSceneViewport();
     if (dq::HasWork() && g_target == MIKUPAN_GPU_TARGET_SCENE && g_target_has_depth &&
         BeginActiveScene())
@@ -3412,6 +3415,56 @@ extern "C" int MikuPan_VitaGpuIsSceneTargetActive(void)
 {
     return (g_target == MIKUPAN_GPU_TARGET_SCENE && g_scene_color_id != 0) ? 1 : 0;
 }
+
+/* Screen-copy reuse support for mikupan_sprite.cpp. */
+extern "C" unsigned int MikuPan_VitaGpuTextureWriteSerial(unsigned int texture_id)
+{
+    if (texture_id == 0 || texture_id >= kMaxTextures || !g_textures[texture_id].used)
+        return 0;
+    return g_textures[texture_id].write_serial;
+}
+
+/* True when dst holds a copy of src's current content, made by the last
+ * MikuPan_GPUCopyTexture (fresh or skipped as unchanged). */
+extern "C" int MikuPan_VitaGpuCopyIsCurrent(unsigned int src, unsigned int dst)
+{
+    if (src == 0 || src >= kMaxTextures || !g_textures[src].used ||
+        dst == 0 || dst >= kMaxTextures || !g_textures[dst].used)
+        return 0;
+    if (g_pending_clear_color && src == g_target_color_id)
+        return 0;
+    return (g_last_copy.src == src && g_last_copy.dst == dst &&
+            g_last_copy.src_serial == g_textures[src].write_serial &&
+            g_last_copy.dst_serial == g_textures[dst].write_serial) ? 1 : 0;
+}
+
+extern "C" void MikuPan_VitaGpuNoteScreenCopyReused(void)
+{
+    ++g_perf.copies_skipped;
+}
+
+/* Maps an NDC box (x0, y0, x1, y1) drawn on the scene target to [0, 1]
+ * target coordinates, y down, through the current viewport (the same mapping
+ * as ApplyViewportAndClip). */
+extern "C" void MikuPan_VitaGpuSceneNdcBoxToUv(const float ndc[4], float out[4])
+{
+    float lw = (float)g_target_w;
+    float lh = (float)g_target_h;
+    if (g_logical_scene_w > 0 && g_logical_scene_h > 0)
+    {
+        lw = (float)g_logical_scene_w;
+        lh = (float)g_logical_scene_h;
+    }
+    const float vx = (float)g_viewport[0];
+    const float vy = (float)g_viewport[1];
+    const float vw = (g_viewport[2] > 0) ? (float)g_viewport[2] : lw;
+    const float vh = (g_viewport[3] > 0) ? (float)g_viewport[3] : lh;
+    out[0] = (vx + (ndc[0] + 1.0f) * 0.5f * vw) / lw;
+    out[1] = (vy + (1.0f - ndc[3]) * 0.5f * vh) / lh;
+    out[2] = (vx + (ndc[2] + 1.0f) * 0.5f * vw) / lw;
+    out[3] = (vy + (1.0f - ndc[1]) * 0.5f * vh) / lh;
+}
+
 unsigned int MikuPan_GPUGetSceneWidth(void) { return (unsigned int)g_scene_w; }
 unsigned int MikuPan_GPUGetSceneHeight(void) { return (unsigned int)g_scene_h; }
 int MikuPan_GPUGetSceneMSAA(void) { return 1; }
@@ -4124,7 +4177,7 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
     }
     ++g_perf.scenes_begun;
     InvalidateDrawCache();
-    MarkTextureWritten(dst_id);
+    bool drew = false;
 
     /* Map [0..dst_w, 0..dst_h] into NDC on the destination surface. */
     const float x1 = -1.0f + 2.0f * ((float)dst_w / (float)dst.width);
@@ -4160,17 +4213,22 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
             BindSamplerSlot(0, src_id, nearest);
             sceGxmSetVertexStream(g_ctx, 0, verts);
             sceGxmDraw(g_ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, g_clear_quad_idx, 6);
+            drew = true;
         }
     }
     sceGxmEndScene(g_ctx, nullptr, nullptr);
     InvalidateDrawCache();
+    /* Without the draw the copy did not happen: reporting success would let
+     * MikuPan_GPUCopyTexture record it in g_last_copy and skip the retry. */
+    if (drew)
+        MarkTextureWritten(dst_id);
     {
         const uint64_t ct1 = SDL_GetPerformanceCounter();
         const uint64_t freq = SDL_GetPerformanceFrequency();
         if (freq > 0 && ct1 >= ct0)
             g_perf.copy_scene_us += ((ct1 - ct0) * 1000000ULL) / freq;
     }
-    return 1;
+    return drew ? 1 : 0;
 }
 
 int MikuPan_GPUBlitTextureRegion(unsigned int src_texture_id, int src_x, int src_y,

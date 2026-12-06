@@ -34,21 +34,22 @@ Further reading:
 in-engine on real hardware from the title screen through the in-game chapters,
 with real-hardware benchmarks measured on a PS Vita at **444 / 222 MHz**:
 
-| Scenario | Result |
+| Scenario (`672×384` internal scene, `960×544` output) | Result |
 | --- | --- |
-| Title screen (live 3D room, 401 draws) | **54.7 FPS** |
-| Pause menu (`Triangle`) | **59.6 FPS** (locked 60 FPS, 4.5 ms) |
-| RmlUi menus (Load / Options) | **54.6 – 59.8 FPS** (9.0 ms) |
-| In-game chapters (Prologue through Night 4) | **47.5 – 50.2 FPS** (12.6 – 15.6 ms CPU) |
-| Himuro Courtyard (`R016`) | **41.1 FPS** |
+| Title screen (live 3D room, 401 draws) | **53.8 – 55.0 FPS** |
+| Pause menu (`Triangle`) | **59.7 FPS** (locked 60 FPS, 4.3 ms) |
+| FMV cutscenes (`.pss` MPEG-2, 3 slice threads) | **59.7 FPS** (13.6 ms) |
+| RmlUi menus (Load / Options) | **48.5 – 59.8 FPS** |
+| Prologue (`R000`) | **46.8 FPS** steady (max **57.2 FPS**, 9.8 ms CPU) |
+| Night 1 Entrance Hall (`R000`) | **48.1 FPS** steady (max **55.7 FPS**) |
+| Himuro Courtyard (`R016`) | **42.8 FPS** steady (max **55.9 FPS**) |
+| Camera Obscura hardware depth visibility (`sceGxm` visibility buffer) | **Verified on hardware** (`vis=1, occ=0`, **33.8 FPS** steady w/ finder) |
 | Static `.bss` footprint | **44.18 MiB** (within the 45 MiB gate, `ATTRIBUTE2=12` extended memory) |
 
 ### Remaining work
 
-- Hardware `sceGxm` visibility-test validation of the Camera Obscura
-  ghost depth-occlusion path.
-- End-to-end save/load and FMV QA on `ux0:`.
-- A full playthrough QA pass over all chapters and endings.
+- End-to-end save/load round-trip QA at save lanterns on `ux0:`.
+- Full playthrough QA pass over all chapters, puzzles, mirrors, and endings.
 - PAL/EU (`SLES-50821`) SELF build (US ships first).
 
 ## Installation
@@ -75,7 +76,7 @@ Where the game looks for its files:
 | `IMG_TEX.BIN` | `ux0:data/Mikompilation/MikuPan/`, then `ux0:data/MikuPan/`, then `ux0:data/MikuPan/game/`. |
 | `mikupan.ini` (settings) | `ux0:data/Mikompilation/MikuPan/` |
 | Saves | `ux0:data/Mikompilation/MikuPan/BASLUS-20388zero0/` |
-| Logs | `ux0:data/MikuPan/logs/boot.log` and `watchdog.txt` |
+| Logs | `ux0:data/MikuPan/logs/boot.log`, plus `watchdog.txt` when `run_diag.flag` exists |
 
 Saves are written with atomic `.tmp` / `.bak` crash-safe writes, and PS2
 save transfer (memory card, PSU/MAX/XPS/SPS/CBS) is supported through the

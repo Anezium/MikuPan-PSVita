@@ -191,6 +191,27 @@ unsigned int MikuPan_GPUGetSceneTextureId(void) { return g_scene_tex_id; }
 /* The null backend draws nothing, so the copy-free screen effect path in
  * mikupan_sprite.cpp only needs the symbol to exist. */
 extern "C" int MikuPan_VitaGpuIsSceneTargetActive(void) { return 0; }
+/* Screen-copy reuse never triggers here: it requires the scene target to be
+ * active, which the stub above never reports. */
+extern "C" unsigned int MikuPan_VitaGpuTextureWriteSerial(unsigned int texture_id)
+{
+    (void)texture_id;
+    return 0;
+}
+extern "C" int MikuPan_VitaGpuCopyIsCurrent(unsigned int src, unsigned int dst)
+{
+    (void)src;
+    (void)dst;
+    return 0;
+}
+extern "C" void MikuPan_VitaGpuNoteScreenCopyReused(void) {}
+extern "C" void MikuPan_VitaGpuSceneNdcBoxToUv(const float ndc[4], float out[4])
+{
+    out[0] = (ndc[0] + 1.0f) * 0.5f;
+    out[1] = (1.0f - ndc[3]) * 0.5f;
+    out[2] = (ndc[2] + 1.0f) * 0.5f;
+    out[3] = (1.0f - ndc[1]) * 0.5f;
+}
 extern "C" void MikuPan_VitaGpuUploadTextureRGBA8Opaque(unsigned int id, int width, int height,
                                                         const void *pixels, int pitch)
 {

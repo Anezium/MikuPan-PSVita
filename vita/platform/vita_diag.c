@@ -105,18 +105,42 @@ void MikuPan_DiagInit(void)
                            SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
     if (bfd >= 0)
         sceIoClose(bfd);
-    SceUID wfd = sceIoOpen(kVitaWatchdogLog,
-                           SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
-    if (wfd >= 0)
-        sceIoClose(wfd);
 
     g_log_file = NULL;
-    g_watchdog_running = 1;
     g_watchdog_armed = 1;
-    g_watchdog_tid = sceKernelCreateThread("ffv_watchdog", WatchdogThread,
-                                           0x10000100, 0x10000, 0, 0, NULL);
-    if (g_watchdog_tid >= 0)
-        sceKernelStartThread(g_watchdog_tid, 0, NULL);
+
+    /* The watchdog appends a line to the memory card every 2 seconds, so it
+     * only runs on diagnostic boots (run_diag.flag present). */
+    SceIoStat diag_st;
+    if (sceIoGetstat(kVitaDiagFlag, &diag_st) >= 0)
+    {
+        SceUID wfd = sceIoOpen(kVitaWatchdogLog,
+                               SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+        if (wfd >= 0)
+            sceIoClose(wfd);
+
+        g_watchdog_running = 1;
+        g_watchdog_tid = sceKernelCreateThread("ffv_watchdog", WatchdogThread,
+                                               0x10000100, 0x10000, 0, 0, NULL);
+        if (g_watchdog_tid >= 0)
+        {
+            if (sceKernelStartThread(g_watchdog_tid, 0, NULL) < 0)
+            {
+                sceKernelDeleteThread(g_watchdog_tid);
+                g_watchdog_tid = -1;
+                g_watchdog_running = 0;
+            }
+        }
+        else
+        {
+            g_watchdog_running = 0;
+        }
+    }
+    else
+    {
+        /* Remove any stale watchdog log from an earlier diagnostic boot. */
+        sceIoRemove(kVitaWatchdogLog);
+    }
 #endif
     MikuPan_DiagMarker("boot");
 }

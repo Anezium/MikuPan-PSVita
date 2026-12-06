@@ -551,6 +551,31 @@ static bool MikuPan_FindArchive(MikuPan_GameData *data)
         return true;
     }
 
+#ifdef __vita__
+    /// The executable lives on read-only app0:, so a fresh install without a
+    /// mikupan.ini looks in the folders the install guide names. The folder
+    /// found also serves MOVIE/ and the other loose data files.
+    static const char *const kVitaDataFolders[] = {
+        "ux0:data/MikuPan",
+        "ux0:data/MikuPan/game",
+        "ux0:data/Mikompilation/MikuPan",
+    };
+    for (const char *vita_folder : kVitaDataFolders)
+    {
+        const std::string vita_hd =
+            MikuPan_GetPathInFolder(vita_folder, "IMG_HD.BIN");
+        const std::string vita_bd =
+            MikuPan_GetPathInFolder(vita_folder, "IMG_BD.BIN");
+        if (MikuPan_PathHasContent(vita_hd) && MikuPan_PathHasContent(vita_bd))
+        {
+            data->hd_path = vita_hd;
+            data->bd_path = vita_bd;
+            data->folder = vita_folder;
+            return true;
+        }
+    }
+#endif
+
     return false;
 }
 

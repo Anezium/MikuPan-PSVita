@@ -108,6 +108,36 @@ std::string PackPath()
     return path;
 }
 
+/// The pack to read. On PS Vita a pack that is not in the user folder
+/// (ux0:data/Mikompilation/MikuPan/) is also looked for beside the game
+/// data, where the install guide puts it. Baking always writes PackPath().
+std::string ReadPackPath()
+{
+    std::string path = PackPath();
+#ifdef __vita__
+    std::error_code ec;
+    if (!path.empty() && fs::is_regular_file(path, ec))
+    {
+        return path;
+    }
+
+    static const char* const kVitaPackFolders[] = {
+        "ux0:data/MikuPan",
+        "ux0:data/MikuPan/game",
+    };
+    for (const char* folder : kVitaPackFolders)
+    {
+        const std::string candidate =
+            (fs::path(folder) / PackFileName()).generic_string();
+        if (fs::is_regular_file(candidate, ec))
+        {
+            return candidate;
+        }
+    }
+#endif
+    return path;
+}
+
 bool ReadAt(std::ifstream& file, uint64_t offset, void* dst, size_t size)
 {
     file.clear();
@@ -127,7 +157,7 @@ bool ReadDataFile(const char* name, std::vector<uint8_t>* out)
 /// is about to load. `why` says what is missing or stale.
 std::unique_ptr<Pack> OpenPack(std::string* why)
 {
-    const std::string path = PackPath();
+    const std::string path = ReadPackPath();
     std::error_code ec;
     const uint64_t file_size = path.empty() ? 0 : fs::file_size(path, ec);
 

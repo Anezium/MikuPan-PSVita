@@ -158,6 +158,24 @@ static void MikuPan_ConfigurationValidateRenderer(
     renderer->render_scale_percent =
         MikuPan_ClampInt(renderer->render_scale_percent, 25, 200);
 
+#ifdef __vita__
+    /* The GXM scene is a fixed 672x384, but the pause and enemy screen
+     * captures still follow the render resolution: anything above the
+     * 960x544 screen only costs video memory and can exhaust it. */
+    if (renderer->render_mode == MIKUPAN_RENDER_RESOLUTION_WINDOW_SCALE
+        && renderer->render_scale_percent > 100)
+    {
+        renderer->render_mode = MIKUPAN_RENDER_RESOLUTION_MATCH_WINDOW;
+        renderer->render_scale_percent = 100;
+    }
+    if (renderer->render_mode == MIKUPAN_RENDER_RESOLUTION_FIXED
+        && (renderer->render.width > 960 || renderer->render.height > 544))
+    {
+        renderer->render.width = PS2_RESOLUTION_X_INT;
+        renderer->render.height = PS2_RESOLUTION_Y_INT;
+    }
+#endif
+
 
     if (renderer->window_mode == MIKUPAN_WINDOW_WINDOWED
         && renderer->is_fullscreen)

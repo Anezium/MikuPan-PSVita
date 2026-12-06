@@ -61,6 +61,10 @@ static unsigned int g_photo_framebuffer_id = 0;
 static int g_photo_framebuffer_valid = 0;
 static int g_photo_framebuffer_width = 0;
 static int g_photo_framebuffer_height = 0;
+/// Pixel size of the photo framebuffer texture. Its width/height above are
+/// the coordinate space callers see; on PS Vita the texture is smaller.
+static int g_photo_framebuffer_alloc_width = 0;
+static int g_photo_framebuffer_alloc_height = 0;
 static unsigned int g_photo_capture_readback_texture_id = 0;
 static int g_photo_capture_readback_texture_width = 0;
 static int g_photo_capture_readback_texture_height = 0;
@@ -79,6 +83,27 @@ static unsigned int g_enemy_out_capture_texture_id[3] = {0, 0, 0};
 static int g_enemy_out_capture_valid[3] = {0, 0, 0};
 static int g_enemy_out_capture_width[3] = {0, 0, 0};
 static int g_enemy_out_capture_height[3] = {0, 0, 0};
+
+/// Pixel size to allocate for a full-screen copy of the scene whose callers
+/// work in a w x h coordinate space. On PS Vita the GXM scene target has a
+/// fixed physical size (672x384) below the logical render size, so copies of
+/// it need no more pixels than that; a logical-size or window-size copy only
+/// wastes video memory. Every copy is written and sampled with 0..1 UVs, and
+/// MikuPan_ReadTextureRGBA8TopLeft maps pixel rectangles to the texture size.
+static void MikuPan_GetSceneCopyAllocSize(int w, int h, int *out_w, int *out_h)
+{
+#ifdef __vita__
+    const int scene_w = (int)MikuPan_GPUGetSceneWidth();
+    const int scene_h = (int)MikuPan_GPUGetSceneHeight();
+    if (scene_w > 0 && scene_h > 0)
+    {
+        w = scene_w;
+        h = scene_h;
+    }
+#endif
+    *out_w = w;
+    *out_h = h;
+}
 
 static SDL_Cursor *g_mikupan_cursor = NULL;
 static int g_game_cursor_visible = 1;
@@ -529,6 +554,8 @@ void MikuPan_DestroyInternalBuffer()
     g_photo_framebuffer_valid = 0;
     g_photo_framebuffer_width = 0;
     g_photo_framebuffer_height = 0;
+    g_photo_framebuffer_alloc_width = 0;
+    g_photo_framebuffer_alloc_height = 0;
     MikuPan_ClearPhotoNegativeSourceTextureReference();
 
     if (g_photo_capture_readback_texture_id != 0)
@@ -640,7 +667,29 @@ static int MikuPan_ReadTextureRGBA8TopLeft(unsigned int texture_id,
         return 0;
     }
 
-    if (width == src_w && height == src_h)
+    /// Pixel size of the texture itself; src_w x src_h is the coordinate
+    /// space the caller works in. They differ on PS Vita, where the scene and
+    /// its copies are smaller than the logical render size.
+    int texture_w = src_w;
+    int texture_h = src_h;
+#ifdef __vita__
+    if (texture_id == render_back_msaa.texture.id
+        || texture_id == g_scene_history_id[0]
+        || texture_id == g_scene_history_id[1])
+    {
+        MikuPan_GetSceneCopyAllocSize(src_w, src_h, &texture_w, &texture_h);
+    }
+    else if (texture_id == g_photo_framebuffer_id
+             && g_photo_framebuffer_alloc_width > 0
+             && g_photo_framebuffer_alloc_height > 0)
+    {
+        texture_w = g_photo_framebuffer_alloc_width;
+        texture_h = g_photo_framebuffer_alloc_height;
+    }
+#endif
+
+    if (width == src_w && height == src_h
+        && texture_w == src_w && texture_h == src_h)
     {
         if (!MikuPan_GPUReadTextureRGBA8(texture_id, width, height, out_rgba))
         {
@@ -663,6 +712,20 @@ static int MikuPan_ReadTextureRGBA8TopLeft(unsigned int texture_id,
 
         MikuPan_GetAspectCropRect(src_w, src_h, width, height,
                                   &crop_x, &crop_y, &crop_w, &crop_h);
+
+        if (texture_w != src_w || texture_h != src_h)
+        {
+            const float sx = (float)texture_w / (float)src_w;
+            const float sy = (float)texture_h / (float)src_h;
+            const int x0 = (int)((float)crop_x * sx + 0.5f);
+            const int y0 = (int)((float)crop_y * sy + 0.5f);
+            const int x1 = (int)((float)(crop_x + crop_w) * sx + 0.5f);
+            const int y1 = (int)((float)(crop_y + crop_h) * sy + 0.5f);
+            crop_x = x0;
+            crop_y = y0;
+            crop_w = x1 > x0 ? x1 - x0 : 1;
+            crop_h = y1 > y0 ? y1 - y0 : 1;
+        }
 
         if (!MikuPan_EnsureTextureReadbackTarget(width, height) ||
             !MikuPan_GPUBlitTextureRegion(texture_id, crop_x, crop_y,
@@ -805,7 +868,11 @@ static int MikuPan_EnsurePhotoFramebuffer(void)
 
     g_photo_framebuffer_width = width;
     g_photo_framebuffer_height = height;
-    g_photo_framebuffer_id = MikuPan_GPUCreateRenderTextureRGBA8(width, height);
+    MikuPan_GetSceneCopyAllocSize(width, height,
+                                  &g_photo_framebuffer_alloc_width,
+                                  &g_photo_framebuffer_alloc_height);
+    g_photo_framebuffer_id = MikuPan_GPUCreateRenderTextureRGBA8(
+        g_photo_framebuffer_alloc_width, g_photo_framebuffer_alloc_height);
     g_photo_framebuffer_valid = 0;
 
     return g_photo_framebuffer_id != 0;
@@ -901,11 +968,11 @@ static int MikuPan_RenderSceneToPhotoFramebuffer(void)
     };
 
     MikuPan_SetViewportCached(0, 0,
-                              g_photo_framebuffer_width,
-                              g_photo_framebuffer_height);
+                              g_photo_framebuffer_alloc_width,
+                              g_photo_framebuffer_alloc_height);
     MikuPan_GPUSetScreenCopyTarget(g_photo_framebuffer_id,
-                                   g_photo_framebuffer_width,
-                                   g_photo_framebuffer_height,
+                                   g_photo_framebuffer_alloc_width,
+                                   g_photo_framebuffer_alloc_height,
                                    1);
     MikuPan_BindTexture2DCached(render_back_msaa.texture.id);
     MikuPan_SetRenderState2D();
@@ -1583,13 +1650,17 @@ void MikuPan_CreateInternalBuffer(int w, int h, int msaa)
     render_back_msaa.texture.height = h;
     render_back_msaa.msaa = msaa;
 
+    int copy_w = w;
+    int copy_h = h;
+    MikuPan_GetSceneCopyAllocSize(w, h, &copy_w, &copy_h);
+
     for (int i = 0; i < 2; i++)
     {
         if (g_scene_history_id[i] != 0)
         {
             MikuPan_GPUReleaseTexture(g_scene_history_id[i]);
         }
-        g_scene_history_id[i] = MikuPan_GPUCreateRenderTextureRGBA8(w, h);
+        g_scene_history_id[i] = MikuPan_GPUCreateRenderTextureRGBA8(copy_w, copy_h);
         g_scene_history_valid[i] = 0;
     }
 
@@ -1600,6 +1671,8 @@ void MikuPan_CreateInternalBuffer(int w, int h, int msaa)
     }
     g_photo_framebuffer_width = 0;
     g_photo_framebuffer_height = 0;
+    g_photo_framebuffer_alloc_width = 0;
+    g_photo_framebuffer_alloc_height = 0;
     g_photo_framebuffer_valid = 0;
     MikuPan_ClearPhotoNegativeSourceTextureReference();
     MikuPan_EnsurePhotoFramebuffer();
@@ -1608,7 +1681,7 @@ void MikuPan_CreateInternalBuffer(int w, int h, int msaa)
     {
         MikuPan_GPUReleaseTexture(g_screen_negative_scene_copy_id);
     }
-    g_screen_negative_scene_copy_id = MikuPan_GPUCreateRenderTextureRGBA8(w, h);
+    g_screen_negative_scene_copy_id = MikuPan_GPUCreateRenderTextureRGBA8(copy_w, copy_h);
 
     MikuPan_ReleaseEnemyOutCaptures();
 
@@ -2140,6 +2213,12 @@ static void MikuPan_GetMirrorTextureSize(int *width, int *height)
 
     *width = MikuPan_ClampInt(window_w, 1, render_back_msaa.texture.width);
     *height = MikuPan_ClampInt(window_h, 1, render_back_msaa.texture.height);
+#ifdef __vita__
+    /* The reflection is sampled with screen UVs normalised to the physical
+     * scene size, and its viewport and scissor follow this size, so a mirror
+     * target as large as the 672x384 scene loses nothing. */
+    MikuPan_GetSceneCopyAllocSize(*width, *height, width, height);
+#endif
 }
 
 static int MikuPan_EnsureMirrorTexture(void)

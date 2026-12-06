@@ -357,16 +357,26 @@ void MikuPan_MeshCache_UploadIbo(MikuPan_MeshCacheEntry *entry,
 
 static unsigned long long meshcache_hash(const void *data, long long size)
 {
-    /// FNV-1a over the raw bytes. Cheap (memory-bandwidth bound) relative to the
-    /// GPU upload + render-pass teardown it lets us skip.
+    /// Word-at-a-time 64-bit hash using 32-bit native multiplies so 32-bit ARM
+    /// avoids byte-by-byte 64-bit multiply overhead on streamed vertex buffers.
     const unsigned char *p = (const unsigned char *)data;
-    unsigned long long h = 1469598103934665603ULL;
-    for (long long i = 0; i < size; i++)
+    unsigned int h1 = 2166136261u ^ (unsigned int)size;
+    unsigned int h2 = 0x9e3779b9u ^ (unsigned int)((unsigned long long)size >> 32);
+    const long long n4 = size & ~3LL;
+    for (long long i = 0; i < n4; i += 4)
     {
-        h ^= (unsigned long long)p[i];
-        h *= 1099511628211ULL;
+        unsigned int w;
+        memcpy(&w, p + i, 4);
+        h1 = (h1 ^ w) * 16777619u;
+        h2 = (h2 ^ ((w << 13) | (w >> 19))) * 2246822519u;
     }
-    return h;
+    for (long long i = n4; i < size; ++i)
+    {
+        unsigned int b = (unsigned int)p[i];
+        h1 = (h1 ^ b) * 16777619u;
+        h2 = (h2 ^ b) * 2246822519u;
+    }
+    return ((unsigned long long)h2 << 32) | (unsigned long long)h1;
 }
 
 void MikuPan_MeshCache_StreamVbo(MikuPan_MeshCacheEntry *entry,

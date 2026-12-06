@@ -1337,10 +1337,9 @@ void MikuPan_CaptureSceneFeedbackFrame(void)
 
     if (g_scene_history_valid[0])
     {
-        MikuPan_GPUCopyTexture(g_scene_history_id[0],
-                               g_scene_history_id[1],
-                               render_back_msaa.texture.width,
-                               render_back_msaa.texture.height);
+        unsigned int tmp = g_scene_history_id[1];
+        g_scene_history_id[1] = g_scene_history_id[0];
+        g_scene_history_id[0] = tmp;
         g_scene_history_valid[1] = 1;
     }
     else

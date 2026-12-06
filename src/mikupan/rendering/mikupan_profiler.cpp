@@ -660,21 +660,33 @@ void MikuPan_PerfRecordDrawGirlSubObjItem(int index)
 
 Uint64 MikuPan_PerfBegin(void)
 {
+#ifdef __vita__
+    return 0;
+#else
     return SDL_GetPerformanceCounter();
+#endif
 }
 
 void MikuPan_PerfEnd(MikuPan_PerfSection sect, Uint64 t0)
 {
+#ifdef __vita__
+    (void)sect; (void)t0;
+#else
     Uint64 t1 = SDL_GetPerformanceCounter();
     g_perf_section_ms_curr[sect] +=
         (double)(t1 - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+#endif
 }
 
 void MikuPan_PerfScopeEnd(MikuPan_PerfScope *s)
 {
+#ifdef __vita__
+    (void)s;
+#else
     Uint64 t1 = SDL_GetPerformanceCounter();
     g_perf_section_ms_curr[s->section] +=
         (double)(t1 - s->t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+#endif
 }
 
 /* ── Per-draw-call capture ──────────────────────────────────────────── */
@@ -744,6 +756,10 @@ static int FindShaderIndexForProgram(unsigned int program)
 
 void MikuPan_TimedDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices)
 {
+#ifdef __vita__
+    MikuPan_GPUDrawElements(mode, count, type, indices);
+    return;
+#endif
     int draw_index = g_drawcap_curr_index++;
     int skip = (g_drawcap_isolate >= 0 && draw_index != g_drawcap_isolate);
 
@@ -779,6 +795,10 @@ void MikuPan_TimedDrawElements(GLenum mode, GLsizei count, GLenum type, const vo
 
 void MikuPan_TimedDrawArrays(GLenum mode, GLint first, GLsizei count)
 {
+#ifdef __vita__
+    MikuPan_GPUDrawArrays(mode, first, count);
+    return;
+#endif
     int draw_index = g_drawcap_curr_index++;
     int skip = (g_drawcap_isolate >= 0 && draw_index != g_drawcap_isolate);
 

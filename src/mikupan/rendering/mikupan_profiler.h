@@ -126,7 +126,9 @@ MIKUPAN_EXTERN_C {
 #define MIKUPAN_PERF_SCOPE_PASTE_(a, b) a##b
 #define MIKUPAN_PERF_SCOPE_PASTE(a, b)  MIKUPAN_PERF_SCOPE_PASTE_(a, b)
 
-#ifdef __cplusplus
+#if defined(__vita__)
+#define MIKUPAN_PERF_SCOPE(sect) ((void)(sect))
+#elif defined(__cplusplus)
 #define MIKUPAN_PERF_SCOPE(sect)                                               \
     MikuPan_PerfScopeGuard MIKUPAN_PERF_SCOPE_PASTE(_perf_scope_, __LINE__)(sect)
 #elif defined(__GNUC__) || defined(__clang__)

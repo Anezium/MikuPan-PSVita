@@ -15,6 +15,13 @@ MIKUPAN_NAMESPACE_BEGIN
 MIKUPAN_EXTERN_C {
 #endif
 
+/// Bumped whenever an input of MikuPan_UploadCachedSgMaterialLighting may
+/// change: light setup (SetLightData, the Sg*Lights setters, the light
+/// coordinate block), any light or material upload, the view matrix, the B/W
+/// state, material colors and the material cache swap. SetMaterialDataVU skips
+/// re-uploading the same material while it is unchanged.
+extern unsigned int MikuPan_SgLightEpoch;
+
 void MikuPan_OnBlackWhiteClutTransition(u_int **previous_tri2_prim);
 void MikuPan_ApplyBlackWhiteToBaseVertexColor(sceVu0FVECTOR col);
 void MikuPan_UploadSgMaterialLighting(SgMaterialC *pmatC,

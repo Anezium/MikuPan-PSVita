@@ -208,7 +208,13 @@ void MikuPan_TimedDrawArrays(GLenum mode, GLint first, GLsizei count);
 #define MIKUPAN_VITA_SECT_GIRL_SHD   19 ///< DrawGirl(): player shadow setup and DrawShadow()
 #define MIKUPAN_VITA_SECT_ENE_MOT    20 ///< DrawEnemy(): motion, morph and coordinate update
 #define MIKUPAN_VITA_SECT_ENE_DRW    21 ///< DrawEnemy(): visible enemy sort/skin/draw and cloth
-#define MIKUPAN_VITA_SECT_COUNT      22
+/// Frame totals of per-mesh work, wherever it runs (g_body, e_drw, rooms):
+/// informational, never subtracted. Timed with MikuPan_VitaSectionTimer.
+#define MIKUPAN_VITA_SECT_SV_CALC    22 ///< CalcVertexBuffer(): weighted CPU skinning
+#define MIKUPAN_VITA_SECT_SV_COPY    23 ///< SetVUVNDataPost(): vertex gather / CPU skin loops
+#define MIKUPAN_VITA_SECT_SV_VBO     24 ///< MikuPan_MeshCache_StreamVbo(): dedupe hash + upload
+#define MIKUPAN_VITA_SECT_EF_ZSORT   25 ///< EffectZSort() inside fx_ig2
+#define MIKUPAN_VITA_SECT_COUNT      26
 
 #ifdef __vita__
 void MikuPan_VitaSectionBegin(int section);
@@ -257,8 +263,10 @@ void MikuPan_VitaSectionEndExclusive(int section);
 /// not running, e.g. preempted by audio or IOP threads), game_pre its
 /// preemptions per frame, and cpu= its affinity mask / current CPU. g_body,
 /// g_acs and g_shd split DrawGirl(), e_mot and e_drw split DrawEnemy(); all
-/// five sit inside chara3d. New fields are appended so older parsers keep
-/// theirs.
+/// five sit inside chara3d. sv_calc, sv_copy and sv_vbo are frame totals of
+/// CalcVertexBuffer, SetVUVNDataPost and MikuPan_MeshCache_StreamVbo over
+/// every mesh, and ef_zs is EffectZSort inside fx_ig2. New fields are
+/// appended so older parsers keep theirs.
 #ifdef __cplusplus
 extern "C"
 #endif
@@ -289,6 +297,39 @@ public:
 
     MikuPan_VitaSectionScope(const MikuPan_VitaSectionScope&) = delete;
     MikuPan_VitaSectionScope& operator=(const MikuPan_VitaSectionScope&) = delete;
+
+private:
+#ifdef __vita__
+    int section_;
+    unsigned int start_us_;
+#endif
+};
+
+/// Plain accumulating scope: two clock reads, no open-scope bookkeeping, so it
+/// can sit in per-mesh functions. The section only sums wall time; it is not
+/// used to compute "other" or "rest".
+class MikuPan_VitaSectionTimer
+{
+public:
+    explicit MikuPan_VitaSectionTimer(int section)
+#ifdef __vita__
+        : section_(section), start_us_(MikuPan_VitaSectionNowUs())
+#endif
+    {
+#ifndef __vita__
+        (void)section;
+#endif
+    }
+
+    ~MikuPan_VitaSectionTimer()
+    {
+#ifdef __vita__
+        MikuPan_VitaSectionAccumulate(section_, start_us_);
+#endif
+    }
+
+    MikuPan_VitaSectionTimer(const MikuPan_VitaSectionTimer&) = delete;
+    MikuPan_VitaSectionTimer& operator=(const MikuPan_VitaSectionTimer&) = delete;
 
 private:
 #ifdef __vita__

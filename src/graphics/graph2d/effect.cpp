@@ -27,6 +27,7 @@
 #include "ingame/photo/pht_make.h"
 #include "main/glob.h"
 #include "mikupan/debug/mikupan_logging_c.h"
+#include "mikupan/rendering/mikupan_profiler.h"
 #include "mikupan/rendering/mikupan_renderer.h"
 #include "mikupan/ui/mikupan_ui_debug.h"
 // #include "ingame/entry/ap_sgost.h" // DO NOT INCLUDE
@@ -2289,7 +2290,10 @@ void EffectControl(int no)
                 SetRenzFlare(&ecm[EF_RENZFLARE]);
             }
 
-            EffectZSort();
+            {
+                MikuPan_VitaSectionTimer vita_sect_ef_zs(MIKUPAN_VITA_SECT_EF_ZSORT);
+                EffectZSort();
+            }
 
             if (ecm[EF_SPIRIT].dat.uc8[0] == EF_SPIRIT)
             {

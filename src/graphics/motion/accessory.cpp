@@ -28,6 +28,9 @@
 #include "graphics/motion/mdldat.h"
 #include "graphics/motion/acs_dat.h"
 
+#include "cglm/vec3.h"
+#include "cglm/vec4.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1021,6 +1024,17 @@ void acsClothCtrl(ANI_CTRL* ani_ctrl, u_int* mpk_p, u_int mdl_no, u_char scene_f
     }
 }
 
+/* The cloth relaxation loops below call the cglm helpers that
+ * sceVu0AddVector, sceVu0SubVector, sceVu0ScaleVector and sceVu0InnerProduct
+ * wrap (libvu0.cpp), inline instead of through four out-of-line calls per
+ * spring: same operations in the same order (NEON add/sub/mul on Vita, the
+ * scalar dot product), so the cloth moves bit for bit as before. */
+static inline float acsClothLen(sceVu0FVECTOR v)
+{
+    /* SgSqrtf(sceVu0InnerProduct(v, v)) */
+    return sqrtf(fabsf(glm_vec3_dot(v, v)));
+}
+
 void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLISION_DAT *collision, float scale, float collision_scale, u_int mdl_no)
 {
     u_int i;
@@ -1099,16 +1113,16 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
     {
         for (i = 0; i < cloth->p_num; i++)
         {
-            sceVu0AddVector(current[i].v, current[i].v, gravity);
-            sceVu0AddVector(current[i].p, current[i].p, current[i].v);
+            glm_vec4_add(current[i].v, gravity, current[i].v);
+            glm_vec4_add(current[i].p, current[i].v, current[i].p);
         }
 
         for (i = 0; i <  cloth->spring_num; i++)
         {
             id0 = spring[i].p1;
             id1 = spring[i].p2;
-            sceVu0SubVector(d, current[id0].p, current[id1].p);
-            r0 = SgSqrtf(sceVu0InnerProduct(d, d));
+            glm_vec4_sub(current[id0].p, current[id1].p, d);
+            r0 = acsClothLen(d);
             dr = spring[i].ldef;
 
             float multiplier = 0.0f;
@@ -1118,9 +1132,9 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
                 multiplier = ((dr - r0) * 0.5f) / r0;
             }
 
-            sceVu0ScaleVector(force, d, multiplier);
-            sceVu0AddVector(current[id0].p, current[id0].p, force);
-            sceVu0SubVector(current[id1].p, current[id1].p, force);
+            glm_vec4_scale(d, multiplier, force);
+            glm_vec4_add(current[id0].p, force, current[id0].p);
+            glm_vec4_sub(current[id1].p, force, current[id1].p);
 
         }
 
@@ -1246,8 +1260,8 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
 
         for (i = 0; i < cloth->p_num; i++)
         {
-            sceVu0SubVector(current[i].v, current[i].p, current[i].old);
-            sceVu0ScaleVector(current[i].v, current[i].v, dat->Kd);
+            glm_vec4_sub(current[i].p, current[i].old, current[i].v);
+            glm_vec4_scale(current[i].v, dat->Kd, current[i].v);
         }
 
         for (i = 0; i < cloth->p_num; i++)

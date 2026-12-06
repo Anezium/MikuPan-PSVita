@@ -57,6 +57,7 @@ static int MikuPan_SgLightIsEnabled(const SgLIGHT *light)
 
 void MikuPan_OnSgSetPointLights(SgLIGHT *lights, int num)
 {
+    ++MikuPan_SgLightEpoch;
     memset(g_raw_point_pos, 0, sizeof(g_raw_point_pos));
     g_raw_point_count = MikuPan_ClampSourceLightCount(num);
 
@@ -85,6 +86,7 @@ void MikuPan_OnSgSetPointLights(SgLIGHT *lights, int num)
 
 void MikuPan_OnSgSetSpotLights(SgLIGHT *lights, int num)
 {
+    ++MikuPan_SgLightEpoch;
     memset(g_raw_spot_pos, 0, sizeof(g_raw_spot_pos));
     memset(g_raw_spot_dir, 0, sizeof(g_raw_spot_dir));
     g_raw_spot_count = MikuPan_ClampSourceLightCount(num);
@@ -290,6 +292,7 @@ static void MikuPan_CopySpotIntens(float dst[MIKUPAN_MAX_LIGHTS][4],
 
 static void MikuPan_UploadLightData(void)
 {
+    ++MikuPan_SgLightEpoch;
     MikuPan_PipelineInfo *p = MikuPan_GetPipelineInfo(LIGHTING_DATA);
     MikuPan_GPUUpdateUniformCPUBuffer(
         p->buffers[0].id, sizeof(MikuPan_LightData), &mikupan_light_data);
@@ -553,6 +556,7 @@ void MikuPan_SetMaterial(const sceVu0FVECTOR *ambient,
                          const sceVu0FVECTOR *specular,
                          const sceVu0FVECTOR *emission)
 {
+    ++MikuPan_SgLightEpoch;
     memcpy(mikupan_material_data.uMatAmbient,  *ambient,  sizeof(float[4]));
     memcpy(mikupan_material_data.uMatDiffuse,  *diffuse,  sizeof(float[4]));
     memcpy(mikupan_material_data.uMatSpecular, *specular, sizeof(float[4]));

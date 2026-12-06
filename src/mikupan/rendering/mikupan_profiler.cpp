@@ -1168,6 +1168,10 @@ void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames)
     const double g_shd_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_GIRL_SHD] * inv / 1000.0;
     const double e_mot_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_ENE_MOT] * inv / 1000.0;
     const double e_drw_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_ENE_DRW] * inv / 1000.0;
+    const double sv_calc_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_SV_CALC] * inv / 1000.0;
+    const double sv_copy_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_SV_COPY] * inv / 1000.0;
+    const double sv_vbo_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_SV_VBO] * inv / 1000.0;
+    const double ef_zs_ms = (double)g_vita_sect_us[MIKUPAN_VITA_SECT_EF_ZSORT] * inv / 1000.0;
     /* TEXSLOTS time already inside menu2d or mesh3d. */
     const double tex_in_menu_ms = (double)g_vita_sect_tex_in_menu_us * inv / 1000.0;
     double other_ms = game_ms - (menu_ms + mesh_ms + (tex_ms - tex_in_menu_ms));
@@ -1192,7 +1196,8 @@ void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames)
                  " fx_ig01=%.2f fx_ig2=%.2f logic=%.2f fx_ig3=%.2f finder_hud=%.2f rest=%.2f"
                  " ene=%.2f plyr=%.2f pht=%.2f spr2d=%.2f"
                  " game_run=%.2f game_pre=%.1f cpu=0x%x/%d"
-                 " g_body=%.2f g_acs=%.2f g_shd=%.2f e_mot=%.2f e_drw=%.2f",
+                 " g_body=%.2f g_acs=%.2f g_shd=%.2f e_mot=%.2f e_drw=%.2f"
+                 " sv_calc=%.2f sv_copy=%.2f sv_vbo=%.2f ef_zs=%.2f",
                  (unsigned int)window, game_ms, menu_ms, mesh_ms, tex_ms, end_ms, other_ms,
                  room_ms, chara_ms, shadow_ms,
                  fx01_ms, fx2_ms, logic_ms, fx3_ms, hud_ms, rest_ms,
@@ -1200,7 +1205,8 @@ void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames)
                  (double)g_vita_game_run_us * inv / 1000.0,
                  (double)g_vita_game_preempts * inv,
                  g_vita_game_cpu_mask, g_vita_game_cpu_id,
-                 g_body_ms, g_acs_ms, g_shd_ms, e_mot_ms, e_drw_ms);
+                 g_body_ms, g_acs_ms, g_shd_ms, e_mot_ms, e_drw_ms,
+                 sv_calc_ms, sv_copy_ms, sv_vbo_ms, ef_zs_ms);
     }
 
     for (int i = 0; i < MIKUPAN_VITA_SECT_COUNT; i++)

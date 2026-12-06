@@ -20,6 +20,7 @@
 #include "graphics/motion/mdlact.h"
 #include "graphics/motion/mime.h"
 #include "ingame/ig_glob.h"
+#include "mikupan/gameplay/mikupan_graph3d_compat.h"
 #include "ingame/map/furn_dat.h"
 #include "ingame/map/furn_eff.h"
 #include "ingame/map/furn_spe/adj_valg.h"
@@ -2116,6 +2117,7 @@ void FSpeTexAnmExe(u_char modelnum, FURN_ACT_WRK *fawp, u_char regmode, u_char l
         if (strncmp("sha_", matp->name, 4) == 0)
         {
             matp->Diffuse[3] = trans_rate;
+            ++MikuPan_SgLightEpoch;
         }
 
         matp++;

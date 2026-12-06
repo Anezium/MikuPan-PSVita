@@ -8,6 +8,7 @@
 #include "mikupan_profiler.h"
 #include "mikupan_shader.h"
 #include "mikupan/mikupan_utils.h"
+#include "mikupan/gameplay/mikupan_graph3d_compat.h"
 #include <math.h>
 #include <string.h>
 
@@ -21,6 +22,17 @@ mat4 ViewClip = {0};
 mat4 WorldClip = {0};
 static mat4 g_cached_model_matrix;
 static int  g_has_cached_model = 0;
+
+/// Camera/model matrix uniforms. On Vita they go straight to the backend by
+/// id; MikuPan_SetUniformMatrix*ToAllShaders resolves the name with string
+/// compares, several times per model change.
+#ifdef __vita__
+#define MIKUPAN_SET_MAT4(id, name, mat) MikuPan_GPUSetMatrixById((id), (const float *)(mat))
+#define MIKUPAN_SET_MAT3(id, name, mat) MikuPan_GPUSetMatrixById((id), (const float *)(mat))
+#else
+#define MIKUPAN_SET_MAT4(id, name, mat) MikuPan_SetUniformMatrix4fvToAllShaders((float *)(mat), (char *)(name))
+#define MIKUPAN_SET_MAT3(id, name, mat) MikuPan_SetUniformMatrix3fvToAllShaders((float *)(mat), (char *)(name))
+#endif
 
 float* MikuPan_GetWorldClipView()
 {
@@ -99,11 +111,11 @@ static void MikuPan_RecomputeAndUploadDerived(void)
     float *vp = (float *)g_derived_vp;
     float *viewNormalMatrix3 = (float *)g_derived_view_normal;
 
-    MikuPan_SetUniformMatrix4fvToAllShaders((float*)mvp,               "mvp");
-    MikuPan_SetUniformMatrix4fvToAllShaders((float*)mv,                "modelView");
-    MikuPan_SetUniformMatrix4fvToAllShaders((float*)vp,                "viewProj");
-    MikuPan_SetUniformMatrix3fvToAllShaders((float*)normalMatrix3,     "normalMatrix");
-    MikuPan_SetUniformMatrix3fvToAllShaders((float*)viewNormalMatrix3, "viewNormalMatrix");
+    MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_MVP,          "mvp",              mvp);
+    MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_MODEL_VIEW,   "modelView",        mv);
+    MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_VIEW_PROJ,    "viewProj",         vp);
+    MIKUPAN_SET_MAT3(MIKUPAN_GPU_MATRIX_NORMAL3,      "normalMatrix",     normalMatrix3);
+    MIKUPAN_SET_MAT3(MIKUPAN_GPU_MATRIX_VIEW_NORMAL3, "viewNormalMatrix", viewNormalMatrix3);
 }
 
 void MikuPan_SetModelTransformMatrix(sceVu0FVECTOR *m)
@@ -118,7 +130,7 @@ void MikuPan_SetModelTransformMatrix(sceVu0FVECTOR *m)
 
     MikuPan_PerfStateChange();
 
-    MikuPan_SetUniformMatrix4fvToAllShaders((float*)m, "model");
+    MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_MODEL, "model", m);
     MikuPan_RecomputeAndUploadDerived();
 }
 
@@ -126,11 +138,12 @@ void MikuPan_SetViewProjectionMatrices(float *view_matrix,
                                        float *projection_matrix)
 {
     memcpy(WorldView, view_matrix, sizeof(WorldView));
+    ++MikuPan_SgLightEpoch;
     memcpy(projection, projection_matrix, sizeof(projection));
     glm_mat4_mul(projection, WorldView, WorldClipView);
 
-    MikuPan_SetUniformMatrix4fvToAllShaders((float*)WorldView, "view");
-    MikuPan_SetUniformMatrix4fvToAllShaders((float*)projection, "projection");
+    MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_VIEW, "view", WorldView);
+    MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_PROJECTION, "projection", projection);
     MikuPan_RecomputeAndUploadDerived();
 }
 
@@ -158,6 +171,7 @@ void MikuPan_SetupCamera(MikuPan_Camera *mikupan_camera)
     glm_rotate(roll, -mikupan_camera->roll, axis);
     glm_mat4_mulv3(roll, mikupan_camera->yd, 1.0f, up);
     glm_lookat(mikupan_camera->p, center, up, WorldView);
+    ++MikuPan_SgLightEpoch;
 
     // Projection -> camera->vcv
     glm_mat4_zero(projection);
@@ -190,8 +204,8 @@ void MikuPan_SetupCamera(MikuPan_Camera *mikupan_camera)
     projection[1][1] *= mikupan_camera->ay;
 
     glm_mat4_mul(projection, WorldView, WorldClipView);
-    MikuPan_SetUniformMatrix4fvToAllShaders((float*)WorldView, "view");
-    MikuPan_SetUniformMatrix4fvToAllShaders((float*)projection, "projection");
+    MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_VIEW, "view", WorldView);
+    MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_PROJECTION, "projection", projection);
 
     // View / projection just changed — refresh the precomputed mvp/modelView/etc.
     MikuPan_RecomputeAndUploadDerived();
@@ -239,6 +253,7 @@ void MikuPan_SetupMirrorMtx(float* mtx)
     glm_mat4_make(mtx, m);
     glm_mat4_mul(WorldView, m, out);
     memcpy(WorldView, out, sizeof(WorldView));
+    ++MikuPan_SgLightEpoch;
 
     // Clip the reflected view at the mirror, excluding geometry behind its surface.
     vec4 plane = {mir_norm[0], mir_norm[1], mir_norm[2],
@@ -268,11 +283,11 @@ void MikuPan_SetupMirrorMtx(float* mtx)
     {
         for (int i = 0; i < 4; ++i)
             projection[i][2] = eye_plane[i] * (2.0f / dot) - projection[i][3];
-        MikuPan_SetUniformMatrix4fvToAllShaders((float*)projection, "projection");
+        MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_PROJECTION, "projection", projection);
     }
     glm_mat4_mul(projection, WorldView, WorldClipView);
 
-    MikuPan_SetUniformMatrix4fvToAllShaders((float*)WorldView, "view");
+    MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_VIEW, "view", WorldView);
     MikuPan_RecomputeAndUploadDerived();
 }
 

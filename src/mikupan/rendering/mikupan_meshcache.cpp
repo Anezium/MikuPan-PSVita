@@ -70,14 +70,36 @@ static unsigned int g_cache_entries = 0;
 
 /// Record a buffer (slot 0..3 = vbo, 4 = ibo) growing to `size`, updating the
 /// global byte total. MikuPan_GPUUploadBuffer only ever grows a buffer, so the
-/// tracked size mirrors the real GPU allocation.
-static void account_buffer(MikuPan_MeshCacheEntry *e, int slot, long long size)
+/// tracked size mirrors the real GPU allocation. Returns 1 when the total grew.
+static void evict_to_budget(unsigned int buffers_needed);
+
+static int account_buffer(MikuPan_MeshCacheEntry *e, int slot, long long size)
 {
     if (size > e->buf_bytes[slot])
     {
         g_cache_bytes += (unsigned long long)(size - e->buf_bytes[slot]);
         e->buf_bytes[slot] = size;
+        return 1;
     }
+    return 0;
+}
+
+/// Bookkeeping after an upload into an existing entry. An upload only changes
+/// the byte total (buffer ids are created and released by Insert/destroy,
+/// which run their own eviction), so the LRU walk is needed only when the
+/// total grew. The GXM backend reads buffer pointers at draw time and an
+/// upload changes no bound state there, so the GL bind shadows stay valid on
+/// Vita; the SDL_GPU backend ends its render pass on upload and still resets
+/// them.
+static void after_upload(MikuPan_MeshCacheEntry *e, int slot, long long size)
+{
+    if (account_buffer(e, slot, size))
+    {
+        evict_to_budget(0);
+    }
+#ifndef __vita__
+    MikuPan_ResetGLBindCache();
+#endif
 }
 
 static inline unsigned int hash_ptr(const void *p)
@@ -355,10 +377,7 @@ void MikuPan_MeshCache_UploadVbo(MikuPan_MeshCacheEntry *entry,
     if (entry == NULL || idx < 0 || idx >= entry->num_vbos || size <= 0) return;
 
     MikuPan_GPUUploadBuffer(entry->vbo[idx], (unsigned int)size, data);
-    account_buffer(entry, idx, size);
-    evict_to_budget(0);
-    MikuPan_ResetGLBindCache();
-
+    after_upload(entry, idx, size);
 }
 
 void MikuPan_MeshCache_UploadIbo(MikuPan_MeshCacheEntry *entry,
@@ -367,10 +386,7 @@ void MikuPan_MeshCache_UploadIbo(MikuPan_MeshCacheEntry *entry,
     if (entry == NULL || size <= 0) return;
 
     MikuPan_GPUUploadBuffer(entry->ibo, (unsigned int)size, data);
-    account_buffer(entry, 4, size);
-    evict_to_budget(0);
-    MikuPan_ResetGLBindCache();
-
+    after_upload(entry, 4, size);
 }
 
 static unsigned long long meshcache_hash(const void *data, long long size)
@@ -402,6 +418,9 @@ void MikuPan_MeshCache_StreamVbo(MikuPan_MeshCacheEntry *entry,
 {
     if (entry == NULL || idx < 0 || idx >= entry->num_vbos || size <= 0) return;
 
+    /// vita_sections sv_vbo: hash/dedupe plus upload, summed over the frame.
+    MikuPan_VitaSectionTimer vita_sect_sv_vbo(MIKUPAN_VITA_SECT_SV_VBO);
+
     /// A stream whose bytes changed on each of its last few hashed uploads
     /// (an animated CPU-skinned mesh) is uploaded without hashing: the hash
     /// would only confirm the change. Every MIKUPAN_MESHCACHE_HOT_RECHECK-th
@@ -415,9 +434,7 @@ void MikuPan_MeshCache_StreamVbo(MikuPan_MeshCacheEntry *entry,
         /// The VBO no longer matches the stored hash.
         entry->stream_valid[idx] = 0;
         MikuPan_GPUUploadBuffer(entry->vbo[idx], (unsigned int)size, data);
-        account_buffer(entry, idx, size);
-        evict_to_budget(0);
-        MikuPan_ResetGLBindCache();
+        after_upload(entry, idx, size);
         return;
     }
 
@@ -455,13 +472,10 @@ void MikuPan_MeshCache_StreamVbo(MikuPan_MeshCacheEntry *entry,
     }
 
     MikuPan_GPUUploadBuffer(entry->vbo[idx], (unsigned int)size, data);
-    account_buffer(entry, idx, size);
     entry->stream_hash[idx]  = h;
     entry->stream_size[idx]  = size;
     entry->stream_valid[idx] = 1;
-    evict_to_budget(0);
-    MikuPan_ResetGLBindCache();
-
+    after_upload(entry, idx, size);
 }
 
 void MikuPan_MeshCache_InvalidateSgd(void *sgd_top)

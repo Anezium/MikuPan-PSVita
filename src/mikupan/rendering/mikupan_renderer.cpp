@@ -1927,7 +1927,12 @@ void MikuPan_EndFrame()
     MikuPan_VitaSectionScope vita_sect_endframe(MIKUPAN_VITA_SECT_ENDFRAME);
 
     MikuPan_DrawQueuedGusObjects();
+    /* The GXM resolve draws queued depth queries into the still-open scene
+     * and ends it itself. Flushing first cost an extra scene that reloaded
+     * colour and depth only to draw the probes. */
+#ifndef __vita__
     MikuPan_GPUFlushRenderPass();
+#endif
     MikuPan_GPUResolveSceneForPresent();
     MikuPan_SetViewportCached(
         0,

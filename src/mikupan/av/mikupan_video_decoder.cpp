@@ -160,11 +160,20 @@ bool VideoDecoder::open(const char* path, const char** outErr)
 
     pkt = av_packet_alloc();
     frame = av_frame_alloc();
+    spare = av_frame_alloc();
     rgba = av_frame_alloc();
 
     int bufSize = av_image_get_buffer_size(AV_PIX_FMT_RGBA, w, h, 1);
 
-    rgbaBuf = (uint8_t*) av_malloc(bufSize);
+    rgbaBuf = (bufSize > 0) ? (uint8_t*) av_malloc(bufSize) : nullptr;
+    if (!pkt || !frame || !spare || !rgba || !rgbaBuf)
+    {
+        if (outErr)
+        {
+            *outErr = "Failed to allocate video decoder frames";
+        }
+        return false;
+    }
 
     av_image_fill_arrays(rgba->data, rgba->linesize, rgbaBuf, AV_PIX_FMT_RGBA,
                          w, h, 1);
@@ -179,15 +188,19 @@ bool VideoDecoder::decodeOneFrame(double& outPtsSec, const char** outErr)
         *outErr = nullptr;
     }
 
-    // avcodec_receive_frame() drops whatever `frame` still references.
-    rgbaPending = false;
-
     for (;;)
     {
-        int r = avcodec_receive_frame(dec, frame);
+        // Receive into the spare frame: avcodec_receive_frame() unrefs its
+        // output first, and a pending `frame` must survive a failed receive.
+        int r = avcodec_receive_frame(dec, spare);
 
         if (r == 0)
         {
+            AVFrame *shown = spare;
+            spare = frame;
+            frame = shown;
+            av_frame_unref(spare);
+
             outPtsSec =
                 ts_to_sec(frame->best_effort_timestamp, timeBase, lastPtsSec);
 
@@ -208,6 +221,15 @@ bool VideoDecoder::decodeOneFrame(double& outPtsSec, const char** outErr)
 
         if (ret < 0)
         {
+            if (!sentFlush)
+            {
+                // Drain the frames the decoder still holds back (MPEG-2
+                // delays the last reference frame).
+                avcodec_send_packet(dec, nullptr);
+                sentFlush = true;
+                continue;
+            }
+
             VDBG("End of stream");
             return false;
         }
@@ -248,6 +270,11 @@ void VideoDecoder::close()
     if (frame)
     {
         av_frame_free(&frame);
+    }
+
+    if (spare)
+    {
+        av_frame_free(&spare);
     }
 
     if (rgba)
@@ -293,5 +320,6 @@ void VideoDecoder::close()
     dec = nullptr;
     sws = nullptr;
     rgbaPending = false;
+    sentFlush = false;
 }
 MIKUPAN_NAMESPACE_END

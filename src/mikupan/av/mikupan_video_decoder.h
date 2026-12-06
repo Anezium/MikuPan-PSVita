@@ -27,6 +27,9 @@ struct VideoDecoder
 
     AVPacket *pkt = nullptr;
     AVFrame *frame = nullptr;
+    /// Receives the next decoded frame, then swaps with `frame` on success, so
+    /// a failed receive at end of stream keeps the pending frame intact.
+    AVFrame *spare = nullptr;
     AVFrame *rgba = nullptr;
 
     uint8_t *rgbaBuf = nullptr;

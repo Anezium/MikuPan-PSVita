@@ -38,13 +38,12 @@ with real-hardware benchmarks measured on a PS Vita at **444 / 222 MHz**:
 | Pause menu (`Triangle`) | **59.6 FPS** (locked 60 FPS, 4.5 ms) |
 | RmlUi menus (Load / Options) | **54.6 – 59.8 FPS** (9.0 ms) |
 | In-game chapters (Prologue through Night 4) | **47.5 – 50.2 FPS** (12.6 – 15.6 ms CPU) |
-| Himuro Courtyard (`R016`) | **41.1 FPS** |
+| Himuro Courtyard (`R016`, `672×384` internal) | **36.3 FPS** (41.1 FPS at `512×288`) |
+| Camera Obscura hardware depth occlusion (`sceGxmSetVisibilityBuffer`) | **PASS** (`vis=1, occ=0`, 0 stalls) |
 | Static `.bss` footprint | **44.18 MiB** (within the 45 MiB gate, `ATTRIBUTE2=12` extended memory) |
 
 ### Remaining work
 
-- Hardware `sceGxm` visibility-test validation of the Camera Obscura
-  ghost depth-occlusion path.
 - End-to-end save/load and FMV QA on `ux0:`.
 - A full playthrough QA pass over all chapters and endings.
 - PAL/EU (`SLES-50821`) SELF build (US ships first).

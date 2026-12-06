@@ -1962,15 +1962,35 @@ static constexpr uint32_t kPendingTimeoutFrames = 60;
 static constexpr unsigned int kNotifSlot = 64;
 static constexpr unsigned int kQuadBytes = 4U * 8U;            /* 4 verts, float2 clip xy */
 static constexpr int kDebugProbes = 2;                         /* probes echoed in first_batch */
-/* Control draws issued once, on the first batch, at the pixel of the first
- * probe: one DEPTH_FUNC_ALWAYS draw (proves the visibility buffer, shader,
- * viewport and quad produce counts at all) and a LESS_EQUAL depth ladder
- * that brackets the depth value actually stored at that pixel. They use the
- * last kDiagSlots indices of the bank; keys use the first kKeySlots. */
-static constexpr int kLadderSteps = 6;
+/* Control draws issued once, on the first batch that carries a probe of the
+ * autotest dq_selftest (key kind kSelftestKind, above the engine's gameplay
+ * kinds 0..4), at the pixel of that probe: one DEPTH_FUNC_ALWAYS draw (proves
+ * the visibility buffer, shader, viewport and quad produce counts at all) and
+ * a depth ladder that brackets the depth value actually stored at that pixel.
+ * Tying them to the self-test keeps a gameplay batch drawn during a screen
+ * fade from taking the one-shot diagnostic. They use the last kDiagSlots
+ * indices of the bank; keys use the first kKeySlots. */
+static constexpr int kSelftestKind = 5;
+struct LadderStep
+{
+    SceGxmDepthFunc func;
+    float depth;
+};
+/* lt0.0 passes only if the stored depth is above 0, and le0.001 separates the
+ * ~0.0005 written by a full-screen 2D fade panel from a buffer holding 0. */
+static constexpr LadderStep kLadder[] = {
+    {SCE_GXM_DEPTH_FUNC_LESS, 0.0f},
+    {SCE_GXM_DEPTH_FUNC_LESS_EQUAL, 0.0f},
+    {SCE_GXM_DEPTH_FUNC_LESS_EQUAL, 0.001f},
+    {SCE_GXM_DEPTH_FUNC_LESS_EQUAL, 0.5f},
+    {SCE_GXM_DEPTH_FUNC_LESS_EQUAL, 0.9f},
+    {SCE_GXM_DEPTH_FUNC_LESS_EQUAL, 0.99f},
+    {SCE_GXM_DEPTH_FUNC_LESS_EQUAL, 0.999f},
+    {SCE_GXM_DEPTH_FUNC_LESS_EQUAL, 1.0f},
+};
+static constexpr int kLadderSteps = (int)(sizeof(kLadder) / sizeof(kLadder[0]));
 static constexpr int kDiagSlots = 1 + kLadderSteps;
 static constexpr int kKeySlots = kBankSlots - kDiagSlots;
-static constexpr float kLadderDepth[kLadderSteps] = {0.0f, 0.5f, 0.9f, 0.99f, 0.999f, 1.0f};
 
 enum BankState : uint8_t { BANK_FREE = 0, BANK_BOUND, BANK_PENDING };
 
@@ -2004,7 +2024,7 @@ struct Bank
     Key keys[kKeySlots];
     float probe_clip[kDebugProbes][4];   /* nx, ny, nz, w of the first probes */
     int diag_base;      /* first control slot (kKeySlots), valid when diag_count > 0 */
-    int diag_count;     /* control draws in this bank (first batch only) */
+    int diag_count;     /* control draws in this bank (first self-test batch only) */
     float diag_px[2];   /* target pixel the control draws covered */
 };
 
@@ -2121,39 +2141,52 @@ static void ReadBank(int bank)
     if (!g_dq->logged_first_batch && b.count > 0)
     {
         g_dq->logged_first_batch = true;
-        /* Control sums: [0] = DEPTH_FUNC_ALWAYS, [1..] = LESS_EQUAL ladder.
-         * Unused entries stay at 0xFFFFFFFF so "not drawn" reads differently
-         * from "drawn, zero samples". */
-        uint32_t diag[kDiagSlots];
-        for (int d = 0; d < kDiagSlots; ++d)
-        {
-            diag[d] = 0xFFFFFFFFu;
-            if (d >= b.diag_count)
-                continue;
-            uint32_t sum = 0;
-            for (int c = 0; c < kCores; ++c)
-                sum += *Counter(bank, c, b.diag_base + d);
-            diag[d] = sum;
-        }
         const float (*p)[4] = b.probe_clip;
         MikuPan_DiagLog("[dq] first_batch n=%d vis=%d core_sums=%u,%u,%u,%u "
-                        "p0=(%.4f,%.4f,%.6f,%.2f) s0=%u p1=(%.4f,%.4f,%.6f,%.2f) s1=%u "
-                        "always=%d ufail=%u",
+                        "p0=(%.4f,%.4f,%.6f,%.2f) s0=%u p1=(%.4f,%.4f,%.6f,%.2f) s1=%u ufail=%u",
                         b.count, vis_count,
                         (unsigned)core_sums[0], (unsigned)core_sums[1],
                         (unsigned)core_sums[2], (unsigned)core_sums[3],
                         (double)p[0][0], (double)p[0][1], (double)p[0][2], (double)p[0][3],
                         (unsigned)probe_sums[0],
                         (double)p[1][0], (double)p[1][1], (double)p[1][2], (double)p[1][3],
-                        (unsigned)probe_sums[1],
-                        (int)diag[0], (unsigned)g_dq->uniform_failures);
-        /* Ladder entry "z:n" means a LESS_EQUAL draw at depth z covered n
-         * samples, i.e. the stored depth at that pixel is >= z wherever n > 0. */
-        MikuPan_DiagLog("[dq] first_batch_ladder px=(%.1f,%.1f) le0.0=%d le0.5=%d le0.9=%d "
+                        (unsigned)probe_sums[1], (unsigned)g_dq->uniform_failures);
+    }
+    if (b.diag_count > 0)
+    {
+        /* Control sums: [0] = DEPTH_FUNC_ALWAYS, [1..] = kLadder. */
+        uint32_t diag[kDiagSlots];
+        for (int d = 0; d < kDiagSlots; ++d)
+        {
+            uint32_t sum = 0;
+            for (int c = 0; c < kCores; ++c)
+                sum += *Counter(bank, c, b.diag_base + d);
+            diag[d] = sum;
+        }
+        /* Samples covered by the self-test probes themselves (point 0 is the
+         * near probe, point 1 the far one); -1 when absent from this batch. */
+        int st[2] = {-1, -1};
+        for (int i = 0; i < b.count; ++i)
+        {
+            const Key &k = b.keys[i];
+            if (k.kind != kSelftestKind || k.point_index < 0 || k.point_index > 1)
+                continue;
+            uint32_t sum = 0;
+            for (int c = 0; c < kCores; ++c)
+                sum += *Counter(bank, c, i);
+            st[k.point_index] = (int)sum;
+        }
+        /* A ladder entry counts the samples whose stored depth passed the
+         * test against that depth: le<z> > 0 means stored >= z, lt0.0 > 0
+         * means stored > 0. */
+        MikuPan_DiagLog("[dq] selftest_ladder px=(%.1f,%.1f) near=%d far=%d always=%d "
+                        "lt0.0=%d le0.0=%d le0.001=%d le0.5=%d le0.9=%d "
                         "le0.99=%d le0.999=%d le1.0=%d",
-                        (double)b.diag_px[0], (double)b.diag_px[1],
-                        (int)diag[1], (int)diag[2], (int)diag[3],
-                        (int)diag[4], (int)diag[5], (int)diag[6]);
+                        (double)b.diag_px[0], (double)b.diag_px[1], st[0], st[1],
+                        (int)diag[0], (int)diag[1], (int)diag[2], (int)diag[3],
+                        (int)diag[4], (int)diag[5], (int)diag[6], (int)diag[7],
+                        (int)diag[8]);
+        b.diag_count = 0;
     }
 }
 
@@ -2331,15 +2364,16 @@ static void Submit()
         return;
 
     const int todo = (g_dq->request_count < room) ? g_dq->request_count : room;
-    /* The first batch also carries the control draws (one extra quad). */
+    /* The first self-test batch also carries the control draws (one extra
+     * quad, reserved while they are still owed). */
     const bool want_diag = !g_dq->diag_submitted;
     const int quads = todo + (want_diag ? 1 : 0);
     uint8_t *verts = (uint8_t *)AllocRing((size_t)quads * kQuadBytes, 16U);
     if (!verts)
         return;
     float diag_q[2] = {0.0f, 0.0f};    /* NDC centre of the control quad */
-    float diag_px[2] = {0.5f * (float)g_scene_w, 0.5f * (float)g_scene_h};
-    bool diag_pos_set = false;
+    float diag_px[2] = {0.0f, 0.0f};
+    bool diag_pos_set = false;          /* a self-test probe was drawn */
 
     /* Physical viewport of the 3D scene, same mapping as ApplyViewportAndClip. */
     const float sw = (float)g_scene_w;
@@ -2430,7 +2464,7 @@ static void Submit()
         q[4] = qx + half_ndc_x; q[5] = qy + half_ndc_y;
         q[6] = qx - half_ndc_x; q[7] = qy + half_ndc_y;
 
-        if (!diag_pos_set)
+        if (want_diag && !diag_pos_set && req.key.kind == kSelftestKind)
         {
             diag_q[0] = qx;
             diag_q[1] = qy;
@@ -2460,16 +2494,12 @@ static void Submit()
         ++drawn;
     }
 
-    /* Control draws, once, on the first batch that drew a probe. They reuse
-     * the probe pipeline and pixel so the only variable is the depth test. */
-    if (want_diag && drawn > 0)
+    /* Control draws, once, on the first batch that drew a self-test probe.
+     * They reuse the probe pipeline and pixel so the only variable is the
+     * depth test. */
+    if (diag_pos_set)
     {
         float *q = (float *)(verts + (size_t)drawn * kQuadBytes);
-        if (!diag_pos_set)
-        {
-            diag_q[0] = 0.0f;
-            diag_q[1] = 0.0f;
-        }
         q[0] = diag_q[0] - half_ndc_x; q[1] = diag_q[1] - half_ndc_y;
         q[2] = diag_q[0] + half_ndc_x; q[3] = diag_q[1] - half_ndc_y;
         q[4] = diag_q[0] + half_ndc_x; q[5] = diag_q[1] + half_ndc_y;
@@ -2480,9 +2510,8 @@ static void Submit()
         for (int d = 0; d < kDiagSlots; ++d)
         {
             const unsigned int index = (unsigned int)(bank * kBankSlots + b.diag_base + d);
-            const SceGxmDepthFunc func = (d == 0) ? SCE_GXM_DEPTH_FUNC_ALWAYS
-                                                  : SCE_GXM_DEPTH_FUNC_LESS_EQUAL;
-            const float z = (d == 0) ? 0.5f : kLadderDepth[d - 1];
+            const SceGxmDepthFunc func = (d == 0) ? SCE_GXM_DEPTH_FUNC_ALWAYS : kLadder[d - 1].func;
+            const float z = (d == 0) ? 0.5f : kLadder[d - 1].depth;
             sceGxmSetFrontDepthFunc(g_ctx, func);
             sceGxmSetBackDepthFunc(g_ctx, func);
             sceGxmSetFrontVisibilityTestIndex(g_ctx, index);
@@ -2930,10 +2959,10 @@ void MikuPan_GPUCreateInternalBuffer(int width, int height, int msaa)
     if (height <= 0) height = 448;
     g_logical_scene_w = width;
     g_logical_scene_h = height;
-    /* Render internally at exact 16:9 512x288 (square pixels matching Vita's 960x544 & logical 791x448)
-     * with automatic viewport/scissor scaling to keep SGX543 well inside the 30 Hz budget. */
-    int rw = (width > 512) ? 512 : width;
-    int rh = (height > 288) ? 288 : height;
+    /* Render internally at 672x384 (exact 21x12 32x32 tiles, ~16:9 square pixels, 1.75x pixel count
+     * over 512x288 while keeping SGX543 comfortably at 35-48 FPS including Camera Obscura). */
+    int rw = 672;
+    int rh = 384;
 
     if (g_scene_color_id && g_scene_w == rw && g_scene_h == rh)
         return;

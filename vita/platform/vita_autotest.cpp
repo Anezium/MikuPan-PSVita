@@ -39,8 +39,19 @@ static const char kAutotestCfgPath[] = "autotest.cfg";
 #define AUTOTEST_DQ_PROBE_FAR 20000.0f
 /* Frames after landing before the first probe is queued, and how many
  * consecutive frames the two keys are resubmitted so the asynchronous
- * 1-frame hardware ring submits, completes and caches both probes. */
-#define AUTOTEST_DQ_SETTLE_FRAMES 60
+ * 1-frame hardware ring submits, completes and caches both probes.
+ *
+ * The settle window must outlast the post-load fade. Landing (ingame mode
+ * NOMAL) comes with SetParam(0x80, 1, 0, 0, 0, 0) + LoadUncoverBegin()
+ * (ingame/ig_init.cpp), which holds the screen black for up to
+ * LOAD_UNCOVER_MAX_FRAMES (90) frames and then runs SetBlackIn2(0x3c), a
+ * 60-frame fade (ingame/event/ev_load.cpp). While sc_col.now_alpha != 0,
+ * ScreenCtrl() (graph2d/effect_sub.cpp) draws a full-screen SetPanel2 with
+ * ZMSK=0 and GS z 0xfffffff-0x10: depth test on, depth write on, window depth
+ * ~0.0005. That panel overwrites the whole scene depth buffer, so a probe
+ * submitted during the fade reads ~0 and both probes report occluded.
+ * 90 + 60 frames is the worst case; 180 leaves a margin. */
+#define AUTOTEST_DQ_SETTLE_FRAMES 180
 #define AUTOTEST_DQ_PROBE_FRAMES 15
 /* Value MikuPan_GPUDepthQueryPointVisibleWorldScreenQueued() returns while
  * no completed hardware result exists (MIKUPAN_GPU_DEPTH_QUERY_PENDING in

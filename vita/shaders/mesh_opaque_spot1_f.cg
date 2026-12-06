@@ -1,0 +1,54 @@
+half4 main(
+    float2 vUV : TEXCOORD0,
+    half4 vLitColor : TEXCOORD1,
+    half3 vNormalVS : TEXCOORD4,
+    float3 vViewPos : TEXCOORD5,
+    uniform sampler2D uTexture,
+    uniform float4 uFog,
+    uniform half4 uFogColor,
+    uniform half4 uBwAlpha,
+    uniform float4 uSpot0Pos,
+    uniform float4 uSpot0Dir,
+    uniform half4 uSpot0Diff,
+    uniform half4 uSpot0Spec,
+    uniform float4 uSpot0Pow,
+    uniform float4 uSpot0Int)
+{
+    half4 tex = (half4)tex2D(uTexture, vUV);
+    /* Black-and-white Prologue modes, packed from the CPU-side flags:
+     *   uBwAlpha.y = uFlags3[0] (texel desaturation, applied to the sample)
+     *   uBwAlpha.x = uFlags2[0] (light desaturation, after the spotlight)
+     *   uBwAlpha.z = uMaterialAlpha[0]
+     * Same math/order as mesh_opaque_f; with uBwAlpha.x/y == 0 the lerps
+     * return the original values, so the colour path costs only two half
+     * FMAs extra. */
+    half tg = dot(tex.rgb, half3(0.3333h, 0.3333h, 0.3333h));
+    tex.rgb = lerp(tex.rgb, half3(tg, tg, tg), uBwAlpha.y);
+    half3 lightCol = vLitColor.rgb;
+    float3 L = uSpot0Pos.xyz - vViewPos;
+    float proj = dot(L, uSpot0Dir.xyz);
+    if (proj > 0.0f)
+    {
+        float dist2 = dot(L, L);
+        float proj2 = proj * proj;
+        if (proj2 > uSpot0Int.x * dist2 && dist2 > 1e-6f)
+        {
+            float inv_dist = rsqrt(dist2);
+            float cos2 = proj2 * (inv_dist * inv_dist);
+            half gate = saturate((half)((cos2 - uSpot0Int.x) * uSpot0Int.y));
+            half NdotL = max(dot(vNormalVS, (half3)(L * inv_dist)), 0.0h);
+            half intensity = min((half)(NdotL * uSpot0Pow.x * inv_dist), 1.0h);
+            half s2 = intensity * intensity;
+            half s4 = s2 * s2;
+            half spec = s4 * s4;
+            lightCol += (uSpot0Diff.rgb * intensity + uSpot0Spec.rgb * spec) * gate;
+        }
+    }
+    half lg = dot(lightCol, half3(0.3333h, 0.3333h, 0.3333h));
+    lightCol = lerp(lightCol, half3(lg, lg, lg), uBwAlpha.x);
+
+    half3 col = saturate(saturate(lightCol) * tex.rgb * 1.9921875h);
+    half fogFactor = clamp(vLitColor.w, (half)uFog.x, (half)uFog.y);
+    col = lerp(uFogColor.rgb, col, fogFactor);
+    return half4(col, tex.a * saturate(uBwAlpha.z));
+}

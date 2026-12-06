@@ -1,0 +1,16 @@
+void main(
+    float4 aPos : POSITION,
+    uniform float4x4 uModel,
+    uniform float4x4 uView,
+    uniform float4x4 uProjection,
+    uniform float4 uColor,
+    float4 out vPos : POSITION,
+    float4 out vColor : TEXCOORD0)
+{
+    float4 worldPos = mul(aPos, uModel);
+    float4 viewPos = mul(worldPos, uView);
+    float4 clip = mul(viewPos, uProjection);
+    clip.z = clip.z * 0.5f + clip.w * 0.5f;
+    vPos = clip;
+    vColor = uColor;
+}

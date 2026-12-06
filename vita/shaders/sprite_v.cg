@@ -1,0 +1,16 @@
+void main(
+    float4 aUV : TEXCOORD0,
+    float4 aColor : TEXCOORD1,
+    float4 aPos : POSITION,
+    float4 out vPos : POSITION,
+    float2 out vUV : TEXCOORD0,
+    float2 out vDstUV : TEXCOORD1,
+    float4 out vColor : TEXCOORD2)
+{
+    float4 clip = aPos;
+    clip.z = clip.z * 0.5f + clip.w * 0.5f;
+    vPos = clip;
+    vUV = aUV.xy;
+    vDstUV = aUV.zw;
+    vColor = aColor;
+}

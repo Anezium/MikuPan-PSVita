@@ -1,0 +1,10 @@
+float4 main(
+    float2 vUV : TEXCOORD0,
+    uniform sampler2D uTexture,
+    uniform float4 uMaterialAlpha)
+{
+    float a = tex2D(uTexture, vUV).a * saturate(uMaterialAlpha.x);
+    if (a <= (1.0f / 255.0f))
+        discard;
+    return float4(1.0f, 1.0f, 1.0f, 1.0f);
+}

@@ -1,0 +1,11 @@
+half4 main(
+    float2 vUV : TEXCOORD0,
+    float2 vDstUV : TEXCOORD1,
+    half4 vColor : TEXCOORD2,
+    uniform sampler2D uTexture)
+{
+    half4 col = (half4)tex2D(uTexture, vUV) * vColor;
+    if (col.a <= 0.0h)
+        discard;
+    return half4(col.a, col.a, col.a, col.a);
+}

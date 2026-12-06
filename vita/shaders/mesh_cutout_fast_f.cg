@@ -1,0 +1,28 @@
+half4 main(
+    float2 vUV : TEXCOORD0,
+    half4 vLitColor : TEXCOORD1,
+    uniform sampler2D uTexture,
+    uniform float4 uFog,
+    uniform half4 uFogColor,
+    uniform half4 uBwAlpha)
+{
+    half4 color = (half4)tex2D(uTexture, vUV);
+    if (color.a <= 0.004h)
+        discard;
+    /* Black-and-white Prologue modes, packed from the CPU-side flags:
+     *   uBwAlpha.y = uFlags3[0] (texel desaturation, applied to the sample)
+     *   uBwAlpha.x = uFlags2[0] (light desaturation)
+     *   uBwAlpha.z = uMaterialAlpha[0]
+     * Same math as mesh_cutout_f; with uBwAlpha.x/y == 0 the lerps return
+     * the original values, so the colour path costs only two half FMAs. */
+    half tg = dot(color.rgb, half3(0.3333h, 0.3333h, 0.3333h));
+    color.rgb = lerp(color.rgb, half3(tg, tg, tg), uBwAlpha.y);
+    half3 lightCol = vLitColor.rgb;
+    half lg = dot(lightCol, half3(0.3333h, 0.3333h, 0.3333h));
+    lightCol = lerp(lightCol, half3(lg, lg, lg), uBwAlpha.x);
+    color.rgb = saturate(saturate(lightCol) * color.rgb * 1.9921875h);
+    half fogFactor = clamp(vLitColor.w, (half)uFog.x, (half)uFog.y);
+    color.rgb = lerp(uFogColor.rgb, color.rgb, fogFactor);
+    color.a *= saturate(uBwAlpha.z);
+    return color;
+}

@@ -1,0 +1,127 @@
+float3 CalcPS2NonSpotLights(
+    float3 N,
+    float3 viewPos,
+    float3 vertexColor,
+    float4 uAmbient,
+    float4 uLightCounts,
+    float4 uParDir[3],
+    float4 uParDiffuse[3],
+    float4 uParSpecular[3],
+    float4 uParHalfway[3],
+    float4 uPointPos[3],
+    float4 uPointDiffuse[3],
+    float4 uPointSpecular[3],
+    float4 uPointPower[3])
+{
+    float3 vc = vertexColor + uAmbient.rgb;
+
+    if (uLightCounts.x > 0.5f)
+    {
+        float NdotL = max(dot(N, uParDir[0].xyz), 0.0f);
+        float NdotH = max(dot(N, uParHalfway[0].xyz), 0.0f);
+        float s = NdotH * NdotH;
+        vc += uParDiffuse[0].rgb * NdotL + uParSpecular[0].rgb * (s * s);
+        if (uLightCounts.x > 1.5f)
+        {
+            NdotL = max(dot(N, uParDir[1].xyz), 0.0f);
+            NdotH = max(dot(N, uParHalfway[1].xyz), 0.0f);
+            s = NdotH * NdotH;
+            vc += uParDiffuse[1].rgb * NdotL + uParSpecular[1].rgb * (s * s);
+            if (uLightCounts.x > 2.5f)
+            {
+                NdotL = max(dot(N, uParDir[2].xyz), 0.0f);
+                NdotH = max(dot(N, uParHalfway[2].xyz), 0.0f);
+                s = NdotH * NdotH;
+                vc += uParDiffuse[2].rgb * NdotL + uParSpecular[2].rgb * (s * s);
+            }
+        }
+    }
+
+    if (uLightCounts.y > 0.5f)
+    {
+        float3 L = uPointPos[0].xyz - viewPos;
+        float dist2 = dot(L, L);
+        if (dist2 > 0.0f)
+        {
+            float inv_dist = rsqrt(dist2);
+            float NdotL = max(dot(N, L * inv_dist), 0.0f);
+            float intensity = min(NdotL * uPointPower[0].x * inv_dist, 1.0f);
+            float s = intensity * intensity; s *= s; s *= s;
+            vc += uPointDiffuse[0].rgb * intensity + uPointSpecular[0].rgb * s;
+        }
+        if (uLightCounts.y > 1.5f)
+        {
+            L = uPointPos[1].xyz - viewPos;
+            dist2 = dot(L, L);
+            if (dist2 > 0.0f)
+            {
+                float inv_dist = rsqrt(dist2);
+                float NdotL = max(dot(N, L * inv_dist), 0.0f);
+                float intensity = min(NdotL * uPointPower[1].x * inv_dist, 1.0f);
+                float s = intensity * intensity; s *= s; s *= s;
+                vc += uPointDiffuse[1].rgb * intensity + uPointSpecular[1].rgb * s;
+            }
+            if (uLightCounts.y > 2.5f)
+            {
+                L = uPointPos[2].xyz - viewPos;
+                dist2 = dot(L, L);
+                if (dist2 > 0.0f)
+                {
+                    float inv_dist = rsqrt(dist2);
+                    float NdotL = max(dot(N, L * inv_dist), 0.0f);
+                    float intensity = min(NdotL * uPointPower[2].x * inv_dist, 1.0f);
+                    float s = intensity * intensity; s *= s; s *= s;
+                    vc += uPointDiffuse[2].rgb * intensity + uPointSpecular[2].rgb * s;
+                }
+            }
+        }
+    }
+
+    return vc;
+}
+
+void main(
+    float4 aPos : POSITION,
+    float4 aNormal : NORMAL,
+    float2 aUV : TEXCOORD0,
+    uniform float4x4 uMvp,
+    uniform float4x4 uModelView,
+    uniform float4 uNormalMat[3],
+    uniform float4 uFog,
+    uniform float4 uAmbient,
+    uniform float4 uLightCounts,
+    uniform float4 uParDir[3],
+    uniform float4 uParDiffuse[3],
+    uniform float4 uParSpecular[3],
+    uniform float4 uParHalfway[3],
+    uniform float4 uPointPos[3],
+    uniform float4 uPointDiffuse[3],
+    uniform float4 uPointSpecular[3],
+    uniform float4 uPointPower[3],
+    float4 out vPos : POSITION,
+    float2 out vUV : TEXCOORD0,
+    half4 out vLitColor : TEXCOORD1,
+    half3 out vNormalVS : TEXCOORD4,
+    float3 out vViewPos : TEXCOORD5)
+{
+    float4 clip = mul(aPos, uMvp);
+    clip.z = clip.z * 0.5f + clip.w * 0.5f;
+    vPos = clip;
+    vUV = aUV;
+
+    float3 nRaw = aNormal.x * uNormalMat[0].xyz + aNormal.y * uNormalMat[1].xyz + aNormal.z * uNormalMat[2].xyz;
+    float nLen2 = dot(nRaw, nRaw);
+    float3 N = (nLen2 > 1e-12f) ? (nRaw * rsqrt(nLen2)) : float3(0.0f, 0.0f, 1.0f);
+
+    float4 mvPos = mul(aPos, uModelView);
+    float3 lit = CalcPS2NonSpotLights(
+        N, mvPos.xyz, float3(0.0f, 0.0f, 0.0f),
+        uAmbient, uLightCounts,
+        uParDir, uParDiffuse, uParSpecular, uParHalfway,
+        uPointPos, uPointDiffuse, uPointSpecular, uPointPower);
+
+    float fogRaw = uFog.w / max(-mvPos.z, 1e-4f) + uFog.z;
+    vLitColor = (half4)float4(lit, clamp(fogRaw, -4.0f, 4.0f));
+    vNormalVS = (half3)N;
+    vViewPos = mvPos.xyz;
+}

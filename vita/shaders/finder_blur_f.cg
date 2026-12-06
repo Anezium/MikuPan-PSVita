@@ -1,0 +1,32 @@
+float4 main(
+    float4 vWpos : WPOS,
+    float2 vUV : TEXCOORD0,
+    float4 vColor : TEXCOORD2,
+    uniform sampler2D uTexture,
+    uniform float4 uRenderSize)
+{
+    float fade = saturate(vColor.a);
+    if (fade <= (1.0f / 255.0f))
+        discard;
+
+    float2 inv_rs = float2(1.0f, 1.0f) / max(uRenderSize.xy, float2(1.0f, 1.0f));
+    float2 uv = saturate(vWpos.xy * inv_rs);
+    float2 step_uv = inv_rs * 6.0f;
+
+    /* Fast 9-tap separable-style 2D blur for SGX543 (instead of 169-tap desktop kernel). */
+    float3 blur = tex2D(uTexture, uv).rgb * 0.25f;
+    blur += tex2D(uTexture, saturate(uv + float2( step_uv.x, 0.0f))).rgb * 0.125f;
+    blur += tex2D(uTexture, saturate(uv + float2(-step_uv.x, 0.0f))).rgb * 0.125f;
+    blur += tex2D(uTexture, saturate(uv + float2(0.0f,  step_uv.y))).rgb * 0.125f;
+    blur += tex2D(uTexture, saturate(uv + float2(0.0f, -step_uv.y))).rgb * 0.125f;
+    blur += tex2D(uTexture, saturate(uv + float2( step_uv.x,  step_uv.y))).rgb * 0.0625f;
+    blur += tex2D(uTexture, saturate(uv + float2(-step_uv.x,  step_uv.y))).rgb * 0.0625f;
+    blur += tex2D(uTexture, saturate(uv + float2( step_uv.x, -step_uv.y))).rgb * 0.0625f;
+    blur += tex2D(uTexture, saturate(uv + float2(-step_uv.x, -step_uv.y))).rgb * 0.0625f;
+
+    float2 vig_d = (uv - float2(0.5f, 0.5f)) * float2(1.0f, 0.82f);
+    float vig_t = saturate((0.88f - length(vig_d)) / (0.88f - 0.22f));
+    float lens_vignette = vig_t * vig_t * (3.0f - 2.0f * vig_t);
+    float3 out_rgb = blur * lerp(0.42f, 0.74f, lens_vignette) * float3(0.72f, 0.67f, 0.82f);
+    return float4(out_rgb, fade);
+}

@@ -1,0 +1,40 @@
+half4 main(
+    float2 vUV : TEXCOORD0,
+    float2 vDstUV : TEXCOORD1,
+    half4 vColor : TEXCOORD2,
+    uniform sampler2D uTexture,
+    uniform float4 uTextureSize,
+    uniform half4 uParams1,
+    uniform half4 uPadFlags,
+    uniform half4 uFixedAlpha)
+{
+    half4 texel = (half4)tex2D(uTexture, vUV);
+
+    if (uPadFlags.z > 0.5h)
+    {
+        float2 ts = float2(1.0f, 1.0f) / max(uTextureSize.xy, float2(1.0f, 1.0f));
+        half4 soft = texel * 0.40h;
+        soft += (half4)tex2D(uTexture, vUV + float2( ts.x, 0.0f)) * 0.15h;
+        soft += (half4)tex2D(uTexture, vUV + float2(-ts.x, 0.0f)) * 0.15h;
+        soft += (half4)tex2D(uTexture, vUV + float2(0.0f,  ts.y)) * 0.15h;
+        soft += (half4)tex2D(uTexture, vUV + float2(0.0f, -ts.y)) * 0.15h;
+        texel = soft;
+    }
+
+    half4 col = texel * vColor;
+
+    if (uParams1.y > 0.001h)
+    {
+        half strength = saturate(uParams1.y);
+        half3 neg = saturate(half3(96.0h / 255.0h, 96.0h / 255.0h, 96.0h / 255.0h) - col.rgb);
+        col.rgb = lerp(col.rgb, neg, strength);
+    }
+
+    if (col.a <= 0.0h)
+        discard;
+
+    if (uFixedAlpha.x >= 0.0h)
+        col.a = uFixedAlpha.x;
+
+    return col;
+}

@@ -1,0 +1,11 @@
+float4 main(
+    float4 vColor : TEXCOORD0,
+    uniform float4 uFixedAlpha)
+{
+    if (vColor.a <= 0.0f)
+        discard;
+    float4 col = vColor;
+    if (uFixedAlpha.x >= 0.0f)
+        col.a = uFixedAlpha.x;
+    return col;
+}

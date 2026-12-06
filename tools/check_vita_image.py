@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""
+Verifies PS Vita Spike 1 ELF / VELF / VPK gates (docs/01-architecture.md):
+  - BSS <= 45 MiB
+  - Loaded RX+RO <= 10 MiB (target) / 20 MiB (hard stop)
+  - RX-to-RW import headroom >= 128 KiB (and zero PT_LOAD overlap in VELF)
+  - Exactly one 0x02000000 ps2_virtual_ram arena
+  - Zero cross-region symbols (no EngineEU in US, no EngineUS in EU)
+  - Zero forbidden SDL display/renderer/dialog imports
+  - No game assets in VPK allowlist
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+
+def run(cmd):
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"Command failed ({p.returncode}): {' '.join(cmd)}\n{p.stderr}")
+    return p.stdout
+
+
+def parse_phdrs(readelf, path):
+    out = run([readelf, "-l", "-W", str(path)])
+    phdrs = []
+    pat = re.compile(
+        r"^\s*LOAD\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s+"
+        r"(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s+([RWE ]+?)\s+(0x[0-9a-fA-F]+)\s*$"
+    )
+    for line in out.splitlines():
+        m = pat.match(line)
+        if m:
+            phdrs.append({
+                "offset": int(m.group(1), 16),
+                "vaddr": int(m.group(2), 16),
+                "paddr": int(m.group(3), 16),
+                "filesz": int(m.group(4), 16),
+                "memsz": int(m.group(5), 16),
+                "flags": m.group(6).strip(),
+                "align": int(m.group(7), 16),
+            })
+    return phdrs
+
+
+def parse_sections(size_bin, path):
+    out = run([size_bin, "-A", str(path)])
+    secs = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[1].isdigit():
+            secs[parts[0]] = int(parts[1])
+    return secs
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--elf", required=True)
+    ap.add_argument("--engine-lib", default="")
+    ap.add_argument("--velf", default="")
+    ap.add_argument("--vpk", default="")
+    ap.add_argument("--region", choices=["US", "EU"], required=True)
+    ap.add_argument("--toolchain-prefix", default="arm-vita-eabi-")
+    ap.add_argument("--max-bss-mib", type=float, default=45.0)
+    ap.add_argument("--max-rx-mib", type=float, default=20.0)
+    ap.add_argument("--target-rx-mib", type=float, default=10.0)
+    ap.add_argument("--min-headroom-kib", type=float, default=128.0)
+    args = ap.parse_args()
+
+    readelf = args.toolchain_prefix + "readelf"
+    size_bin = args.toolchain_prefix + "size"
+    nm_bin = args.toolchain_prefix + "nm"
+
+    failures = []
+
+    elf_phdrs = parse_phdrs(readelf, args.elf)
+    rx_segs = [p for p in elf_phdrs if "E" in p["flags"] and "W" not in p["flags"]]
+    rw_segs = [p for p in elf_phdrs if "W" in p["flags"]]
+    if not rx_segs or not rw_segs:
+        failures.append(f"Expected RX and RW PT_LOAD segments, got {elf_phdrs}")
+    else:
+        rx_end = max(p["vaddr"] + p["memsz"] for p in rx_segs)
+        rw_start = min(p["vaddr"] for p in rw_segs)
+        rx_total = sum(p["memsz"] for p in rx_segs)
+        rw_memsz = sum(p["memsz"] for p in rw_segs)
+        gap = rw_start - rx_end
+        print(f"[image] ELF RX total : {rx_total:,} B ({rx_total / (1024*1024):.2f} MiB)")
+        print(f"[image] ELF RW memsz : {rw_memsz:,} B ({rw_memsz / (1024*1024):.2f} MiB)")
+        print(f"[image] ELF RX->RW   : rx_end=0x{rx_end:08x} rw_start=0x{rw_start:08x} gap={gap:,} B ({gap/1024:.1f} KiB)")
+
+        if rx_total > args.max_rx_mib * 1024 * 1024:
+            failures.append(f"RX {rx_total/(1024*1024):.2f} MiB exceeds hard cap {args.max_rx_mib} MiB")
+        elif rx_total > args.target_rx_mib * 1024 * 1024:
+            print(f"[image] WARN: RX {rx_total/(1024*1024):.2f} MiB exceeds target {args.target_rx_mib} MiB")
+
+        if gap < args.min_headroom_kib * 1024:
+            failures.append(f"RX->RW gap {gap/1024:.1f} KiB < {args.min_headroom_kib} KiB")
+
+    secs = parse_sections(size_bin, args.elf)
+    bss = secs.get(".bss", 0)
+    data = secs.get(".data", 0)
+    text = secs.get(".text", 0)
+    rodata = secs.get(".rodata", 0)
+    print(f"[image] Sections     : .text={text:,} .rodata={rodata:,} .data={data:,} .bss={bss:,} ({bss/(1024*1024):.2f} MiB)")
+    if bss > args.max_bss_mib * 1024 * 1024:
+        failures.append(f".bss {bss/(1024*1024):.2f} MiB exceeds cap {args.max_bss_mib} MiB")
+
+    if args.velf and Path(args.velf).exists():
+        velf_phdrs = sorted(parse_phdrs(readelf, args.velf), key=lambda p: p["vaddr"])
+        for a, b in zip(velf_phdrs, velf_phdrs[1:]):
+            a_end = a["vaddr"] + a["memsz"]
+            if a_end > b["vaddr"]:
+                failures.append(
+                    f"VELF PT_LOAD overlap: [0x{a['vaddr']:08x}, 0x{a_end:08x}) overlaps 0x{b['vaddr']:08x}"
+                )
+        v_rx = [p for p in velf_phdrs if "E" in p["flags"] and "W" not in p["flags"]]
+        v_rw = [p for p in velf_phdrs if "W" in p["flags"]]
+        if v_rx and v_rw:
+            v_gap = min(p["vaddr"] for p in v_rw) - max(p["vaddr"] + p["memsz"] for p in v_rx)
+            print(f"[image] VELF RX->RW  : post-import gap={v_gap:,} B ({v_gap/1024:.1f} KiB)")
+            if v_gap < args.min_headroom_kib * 1024:
+                failures.append(f"VELF post-import gap {v_gap/1024:.1f} KiB < {args.min_headroom_kib} KiB")
+
+    nm_out = run([nm_bin, "-C", "-S", str(args.elf)])
+    forbidden_region = "EngineEU::" if args.region == "US" else "EngineUS::"
+    bad_region = [l for l in nm_out.splitlines() if forbidden_region in l]
+    if bad_region:
+        failures.append(f"Found {len(bad_region)} cross-region symbols ({forbidden_region}) in {args.region} ELF")
+
+    arenas = [l for l in nm_out.splitlines() if "ps2_virtual_ram" in l and (" B " in l or " b " in l)]
+    print(f"[image] EE arenas    : {len(arenas)} ({arenas[0].strip() if arenas else 'none'})")
+    if len(arenas) != 1:
+        failures.append(f"Expected exactly 1 ps2_virtual_ram BSS arena, found {len(arenas)}")
+
+    forbidden_sdl = [
+        "SDL_CreateRenderer",
+        "SDL_GetWindowSurface",
+        "SDL_ShowSimpleMessageBox",
+        "SDL_StartTextInput",
+    ]
+    if args.engine_lib and Path(args.engine_lib).exists():
+        eng_undef = run([nm_bin, "-u", str(args.engine_lib)])
+        for sym in forbidden_sdl:
+            hits = [l for l in eng_undef.splitlines() if re.search(rf"\b{sym}\b", l)]
+            if hits:
+                failures.append(f"Forbidden SDL symbol referenced by engine lib: {sym}")
+
+    if args.vpk and Path(args.vpk).exists():
+        bad_exts = (".iso", ".bin", ".pss", ".suprx", ".skprx")
+        with zipfile.ZipFile(args.vpk) as zf:
+            names = zf.namelist()
+            print(f"[image] VPK entries  : {len(names)} ({Path(args.vpk).stat().st_size:,} B)")
+            for n in names:
+                low = n.lower()
+                if low == "eboot.bin" or low.startswith("sce_sys/"):
+                    continue
+                if low.endswith(bad_exts) or "img_hd" in low or "img_bd" in low or "img_tex" in low:
+                    failures.append(f"Disallowed file in VPK: {n}")
+
+    if failures:
+        print("\n[image] GATE FAILED:")
+        for f in failures:
+            print(f"  - {f}")
+        sys.exit(1)
+
+    print("[image] ALL ELF/VELF/VPK GATES PASSED.")
+
+
+if __name__ == "__main__":
+    main()

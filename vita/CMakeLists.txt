@@ -1,0 +1,453 @@
+cmake_minimum_required(VERSION 3.25)
+project(FatalFrameVita LANGUAGES C CXX)
+
+set(BUILD_SHARED_LIBS OFF)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# --- Configuration options ---------------------------------------------------
+if(VITA)
+    set(_default_platform "vita")
+else()
+    set(_default_platform "host")
+endif()
+
+set(MIKUPAN_PLATFORM "${_default_platform}" CACHE STRING "Target platform: vita or host")
+set(MIKUPAN_REGION "US" CACHE STRING "Single compiled region: US or EU")
+set(MIKUPAN_GPU_BACKEND "null" CACHE STRING "GPU backend: null (Spike 1) or gxm (Spike 2+)")
+set(MIKUPAN_SANITIZE "" CACHE STRING "Host sanitizers, e.g. address,undefined")
+set(FFV_DEPS_DIR "$ENV{HOME}/vita-j0/fatal-frame/deps" CACHE PATH "Out-of-tree pinned dependency cache")
+set(MIKUPAN_RW_PIN "0x81780000" CACHE STRING "Explicit .init_array start address for Vita ELF (RX end + >=256 KiB)")
+
+if(NOT MIKUPAN_REGION STREQUAL "US" AND NOT MIKUPAN_REGION STREQUAL "EU")
+    message(FATAL_ERROR "MIKUPAN_REGION must be US or EU, got '${MIKUPAN_REGION}'")
+endif()
+
+set(PORT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
+if(EXISTS "${PORT_ROOT}/cmake/mikupan_sources.cmake")
+    set(UPSTREAM_ROOT "${PORT_ROOT}")
+else()
+    set(UPSTREAM_ROOT "${PORT_ROOT}/engine/MikuPan")
+endif()
+
+if(NOT EXISTS "${UPSTREAM_ROOT}/cmake/mikupan_sources.cmake")
+    message(FATAL_ERROR "Missing ${UPSTREAM_ROOT}/cmake/mikupan_sources.cmake.")
+endif()
+
+# --- Configure-time u_long SDK safety guard (Vita) ---------------------------
+if(MIKUPAN_PLATFORM STREQUAL "vita")
+    if(NOT DEFINED ENV{VITASDK})
+        set(VITASDK_DIR "$ENV{HOME}/vitasdk")
+    else()
+        set(VITASDK_DIR "$ENV{VITASDK}")
+    endif()
+    execute_process(
+        COMMAND grep -rnw u_long "${VITASDK_DIR}/arm-vita-eabi/include"
+        OUTPUT_VARIABLE _ulong_hits
+        ERROR_QUIET
+        RESULT_VARIABLE _ulong_rc
+    )
+    if(_ulong_rc EQUAL 0)
+        string(REPLACE "\n" ";" _ulong_lines "${_ulong_hits}")
+        foreach(_line IN LISTS _ulong_lines)
+            if(_line AND NOT _line MATCHES "sys/types\\.h" AND NOT _line MATCHES "asio")
+                message(FATAL_ERROR "Unexpected u_long in VitaSDK header (breaks -D__u_long_defined contract): ${_line}")
+            endif()
+        endforeach()
+    endif()
+    message(STATUS "VitaSDK u_long header guard PASS")
+endif()
+
+# --- Pinned third-party dependencies (from FFV_DEPS_DIR) ---------------------
+foreach(_dep IN ITEMS rmlui cglm spdlog inipp cimgui)
+    if(NOT EXISTS "${FFV_DEPS_DIR}/${_dep}")
+        message(FATAL_ERROR "Missing dependency '${_dep}' in ${FFV_DEPS_DIR}. Run tools/fetch-vita-deps.sh first.")
+    endif()
+endforeach()
+
+find_package(ZLIB REQUIRED)
+find_package(Freetype REQUIRED)
+if(MIKUPAN_PLATFORM STREQUAL "vita")
+    set_property(TARGET Freetype::Freetype APPEND PROPERTY INTERFACE_LINK_LIBRARIES png bz2 z)
+endif()
+
+if(MIKUPAN_PLATFORM STREQUAL "vita")
+    list(PREPEND CMAKE_PREFIX_PATH "${VITASDK_DIR}/arm-vita-eabi")
+    find_package(SDL3 REQUIRED CONFIG)
+    set(FFV_SDL3_TARGET SDL3::SDL3-static)
+
+    set(FFV_FFMPEG_PREFIX "${FFV_DEPS_DIR}/ffmpeg-vita" CACHE PATH "Private cross-built FFmpeg n8.1 prefix")
+    if(NOT EXISTS "${FFV_FFMPEG_PREFIX}/lib/libavcodec.a")
+        message(FATAL_ERROR "Missing private Vita FFmpeg at ${FFV_FFMPEG_PREFIX}. Run tools/build-ffmpeg-vita.sh first.")
+    endif()
+    set(FFV_FFMPEG_INCLUDE_DIRS "${FFV_FFMPEG_PREFIX}/include")
+    set(FFV_FFMPEG_LIBS
+        "${FFV_FFMPEG_PREFIX}/lib/libavformat.a"
+        "${FFV_FFMPEG_PREFIX}/lib/libavcodec.a"
+        "${FFV_FFMPEG_PREFIX}/lib/libswscale.a"
+        "${FFV_FFMPEG_PREFIX}/lib/libavutil.a"
+    )
+else()
+    if(APPLE AND EXISTS "/opt/homebrew")
+        list(APPEND CMAKE_PREFIX_PATH "/opt/homebrew" "/opt/homebrew/opt/sdl3" "/opt/homebrew/opt/ffmpeg" "/opt/homebrew/opt/freetype")
+    endif()
+    find_package(SDL3 REQUIRED CONFIG)
+    set(FFV_SDL3_TARGET SDL3::SDL3)
+    find_path(FFV_FFMPEG_INCLUDE_DIR libavcodec/avcodec.h REQUIRED)
+    find_library(FFV_AVFORMAT_LIB avformat REQUIRED)
+    find_library(FFV_AVCODEC_LIB avcodec REQUIRED)
+    find_library(FFV_SWSCALE_LIB swscale REQUIRED)
+    find_library(FFV_AVUTIL_LIB avutil REQUIRED)
+    set(FFV_FFMPEG_INCLUDE_DIRS "${FFV_FFMPEG_INCLUDE_DIR}")
+    set(FFV_FFMPEG_LIBS "${FFV_AVFORMAT_LIB}" "${FFV_AVCODEC_LIB}" "${FFV_SWSCALE_LIB}" "${FFV_AVUTIL_LIB}")
+endif()
+
+# cglm
+set(CGLM_SHARED OFF CACHE BOOL "" FORCE)
+set(CGLM_STATIC ON CACHE BOOL "" FORCE)
+set(CGLM_USE_TEST OFF CACHE BOOL "" FORCE)
+add_subdirectory("${FFV_DEPS_DIR}/cglm" "${CMAKE_BINARY_DIR}/deps/cglm" EXCLUDE_FROM_ALL)
+
+# spdlog
+set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(SPDLOG_FWRITE_UNLOCKED OFF CACHE BOOL "" FORCE)
+add_subdirectory("${FFV_DEPS_DIR}/spdlog" "${CMAKE_BINARY_DIR}/deps/spdlog" EXCLUDE_FROM_ALL)
+if(MIKUPAN_PLATFORM STREQUAL "vita")
+    target_compile_definitions(spdlog PRIVATE _GNU_SOURCE)
+endif()
+
+# inipp (header-only)
+add_library(inipp_iface INTERFACE)
+target_include_directories(inipp_iface INTERFACE "${FFV_DEPS_DIR}/inipp/inipp")
+
+# RmlUi 6.2 (linked against Freetype::Freetype)
+set(RMLUI_FONT_ENGINE "freetype" CACHE STRING "" FORCE)
+set(RMLUI_SAMPLES OFF CACHE BOOL "" FORCE)
+set(RMLUI_TESTS OFF CACHE BOOL "" FORCE)
+set(RMLUI_LUA_BINDINGS OFF CACHE BOOL "" FORCE)
+set(RMLUI_LOTTIE_PLUGIN OFF CACHE BOOL "" FORCE)
+set(RMLUI_SVG_PLUGIN OFF CACHE BOOL "" FORCE)
+set(RMLUI_HARFBUZZ_SAMPLE OFF CACHE BOOL "" FORCE)
+set(RMLUI_PRECOMPILED_HEADERS OFF CACHE BOOL "" FORCE)
+add_subdirectory("${FFV_DEPS_DIR}/rmlui" "${CMAKE_BINARY_DIR}/deps/rmlui" EXCLUDE_FROM_ALL)
+
+# Header-only ImGui/cimgui include interface (ZERO cimgui library compiled!)
+add_library(cimgui_headers INTERFACE)
+target_include_directories(cimgui_headers INTERFACE
+    "${FFV_DEPS_DIR}/cimgui"
+    "${FFV_DEPS_DIR}/cimgui/imgui"
+)
+
+# Generate imgui_stub.c from cimgui.h
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${GENERATED_DIR}")
+set(IMGUI_STUB_C "${GENERATED_DIR}/imgui_stub.c")
+add_custom_command(
+    OUTPUT "${IMGUI_STUB_C}"
+    COMMAND "${Python3_EXECUTABLE}" "${PORT_ROOT}/tools/gen_imgui_stub.py"
+            --cimgui-h "${FFV_DEPS_DIR}/cimgui/cimgui.h"
+            --out "${IMGUI_STUB_C}"
+    DEPENDS "${PORT_ROOT}/tools/gen_imgui_stub.py" "${FFV_DEPS_DIR}/cimgui/cimgui.h"
+    COMMENT "Generating cimgui stub C source"
+)
+add_library(vita_imgui_stub STATIC "${IMGUI_STUB_C}")
+target_link_libraries(vita_imgui_stub PRIVATE cimgui_headers)
+target_compile_options(vita_imgui_stub PRIVATE -ffunction-sections -fdata-sections -O2)
+
+# --- Build version header ----------------------------------------------------
+set(MIKUPAN_VERSION_HEADER "${GENERATED_DIR}/mikupan_version.h")
+add_custom_target(mikupan_version
+    COMMAND ${CMAKE_COMMAND}
+        -DSRC=${UPSTREAM_ROOT}/cmake/mikupan_version.h.in
+        -DDST=${MIKUPAN_VERSION_HEADER}
+        -DGIT_DIR=${UPSTREAM_ROOT}
+        -P ${UPSTREAM_ROOT}/cmake/GenerateVersion.cmake
+    BYPRODUCTS "${MIKUPAN_VERSION_HEADER}"
+    COMMENT "Generating mikupan_version.h"
+)
+
+# --- Shared source list (filtered for Vita/Null) -----------------------------
+include("${UPSTREAM_ROOT}/cmake/mikupan_sources.cmake")
+
+set(EXCLUDED_UPSTREAM_FILES
+    "src/mikupan/rendering/mikupan_gpu.cpp"
+    "src/mikupan/rendering/mikupan_shader.cpp"
+    "src/mikupan/ui/mikupan_ui.cpp"
+    "src/mikupan/ui/mikupan_ui_c.cpp"
+    "src/mikupan/ui/mikupan_ui_save_preview.cpp"
+    "src/mikupan/ui/mikupan_ui_saves.cpp"
+    "src/mikupan/ui/mikupan_framegraph.cpp"
+    "src/mikupan/bake/mikupan_bake.cpp"
+)
+
+set(ENGINE_SOURCES)
+set(ENGINE_LEGACY_CXX_SOURCES)
+foreach(_src IN LISTS MIKUPAN_SOURCES)
+    if(NOT _src MATCHES "^(src|sdk)/.*\\.cpp$")
+        continue()
+    endif()
+    if(_src IN_LIST EXCLUDED_UPSTREAM_FILES)
+        continue()
+    endif()
+    set(_abs "${UPSTREAM_ROOT}/${_src}")
+    list(APPEND ENGINE_SOURCES "${_abs}")
+    if(NOT _src IN_LIST MIKUPAN_NATIVE_CXX_SOURCES)
+        list(APPEND ENGINE_LEGACY_CXX_SOURCES "${_abs}")
+    endif()
+endforeach()
+
+# Region data headers staging
+if(MIKUPAN_REGION STREQUAL "EU")
+    set(REGION_DATA_DIR "${UPSTREAM_ROOT}/src/data_eu")
+    set(REGION_FACTORY "GetEuEngine")
+    set(REGION_SINGLE_DEF "MIKUPAN_SINGLE_REGION_EU=1")
+else()
+    set(REGION_DATA_DIR "${UPSTREAM_ROOT}/src/data")
+    set(REGION_FACTORY "GetUsEngine")
+    set(REGION_SINGLE_DEF "MIKUPAN_SINGLE_REGION_US=1")
+endif()
+
+set(DATA_INCLUDE_DIR "${GENERATED_DIR}/${MIKUPAN_REGION}/data_include")
+file(MAKE_DIRECTORY "${DATA_INCLUDE_DIR}/data")
+file(GLOB_RECURSE _data_headers CONFIGURE_DEPENDS "${REGION_DATA_DIR}/*.h")
+set(_data_outputs)
+foreach(_hdr IN LISTS _data_headers)
+    file(RELATIVE_PATH _rel "${REGION_DATA_DIR}" "${_hdr}")
+    set(_out "${DATA_INCLUDE_DIR}/data/${_rel}")
+    get_filename_component(_dir "${_out}" DIRECTORY)
+    add_custom_command(
+        OUTPUT "${_out}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_dir}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_hdr}" "${_out}"
+        DEPENDS "${_hdr}"
+        VERBATIM
+    )
+    list(APPEND _data_outputs "${_out}")
+endforeach()
+add_custom_target(engine_data_headers DEPENDS ${_data_outputs})
+
+# --- Engine static library (single region) -----------------------------------
+set(ENGINE_LIB "MikuPan${MIKUPAN_REGION}")
+if(MIKUPAN_PLATFORM STREQUAL "vita" AND MIKUPAN_GPU_BACKEND STREQUAL "gxm")
+    set(FFV_GPU_BACKEND_SRC "${CMAKE_CURRENT_SOURCE_DIR}/gpu_gxm/mikupan_gpu_gxm.cpp")
+else()
+    set(FFV_GPU_BACKEND_SRC "${CMAKE_CURRENT_SOURCE_DIR}/gpu_null/mikupan_gpu_null.cpp")
+endif()
+add_library(${ENGINE_LIB} STATIC
+    ${ENGINE_SOURCES}
+    "${UPSTREAM_ROOT}/src/mikupan/host/engine.cpp"
+    "${FFV_GPU_BACKEND_SRC}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/ui_lifecycle_vita.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs/bake_stub.cpp"
+)
+add_dependencies(${ENGINE_LIB} mikupan_version engine_data_headers)
+
+set_source_files_properties(${ENGINE_LEGACY_CXX_SOURCES} PROPERTIES
+    COMPILE_OPTIONS "-fpermissive;-Wno-narrowing;-Wno-write-strings;-fms-extensions"
+)
+
+target_compile_definitions(${ENGINE_LIB} PRIVATE
+    MIKUPAN_NAMESPACE=Engine${MIKUPAN_REGION}
+    MIKUPAN_ENGINE_FACTORY=${REGION_FACTORY}
+    ${REGION_SINGLE_DEF}
+    MIKUPAN_NO_SDL_GPU=1
+    MIKUPAN_BOUNDED_MESH_SCRATCH=1
+    SDL_MAIN_NOIMPL=1
+)
+if(MIKUPAN_REGION STREQUAL "EU")
+    target_compile_definitions(${ENGINE_LIB} PRIVATE BUILD_EU_VERSION=1)
+endif()
+
+if(MIKUPAN_PLATFORM STREQUAL "vita")
+    target_compile_definitions(${ENGINE_LIB} PRIVATE __u_long_defined)
+    # Override VitaSDK Release -O3 with frozen safe optimization policy.
+    # -fsigned-char: PS2 MIPS EE and x86_64 hosts compile plain `char` as
+    # signed; ARM defaults to unsigned, which changes engine codegen for
+    # the many PS2-era `char` fields and comparisons.
+    target_compile_options(${ENGINE_LIB} PRIVATE
+        -fsigned-char
+        -O2 -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks
+        -fno-fast-math -fno-trapping-math
+        -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
+        -Wno-unused-parameter -Wno-sign-compare
+    )
+else()
+    target_compile_options(${ENGINE_LIB} PRIVATE
+        -O1 -g -fno-strict-aliasing -fwrapv -fno-fast-math -fno-trapping-math
+        -Wno-unused-parameter -Wno-sign-compare
+    )
+endif()
+
+target_include_directories(${ENGINE_LIB} PRIVATE
+    "${DATA_INCLUDE_DIR}"
+    "${UPSTREAM_ROOT}/sdk"
+    "${UPSTREAM_ROOT}/src"
+    "${UPSTREAM_ROOT}/src/iop"
+    "${UPSTREAM_ROOT}/extern"
+    "${GENERATED_DIR}"
+    "${FFV_FFMPEG_INCLUDE_DIRS}"
+)
+
+target_link_libraries(${ENGINE_LIB} PRIVATE
+    ZLIB::ZLIB
+    RmlUi::RmlUi
+    cimgui_headers
+    ${FFV_SDL3_TARGET}
+    spdlog::spdlog
+    cglm
+    ${FFV_FFMPEG_LIBS}
+    inipp_iface
+    vita_imgui_stub
+)
+
+# --- Executable (Vita or Host-Null) ------------------------------------------
+set(HOST_EXEC_NAME "MikuPanHostNull")
+if(MIKUPAN_PLATFORM STREQUAL "vita")
+    set(HOST_EXEC_NAME "MikuPanVita")
+endif()
+
+add_executable(${HOST_EXEC_NAME}
+    "${CMAKE_CURRENT_SOURCE_DIR}/platform/main_vita.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/platform/vita_autotest.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/platform/vita_diag.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/platform/power_cb.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/platform/io_stream.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/platform/io_wrap.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/platform/ffmpeg_probe.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gpu_gxm/boot_presenter.cpp"
+    "${PORT_ROOT}/tests/ilp32/contract_tests.cpp"
+    "${UPSTREAM_ROOT}/src/mikupan/host/asset_check.cpp"
+    "${UPSTREAM_ROOT}/src/mikupan/io/mikupan_disc_image.cpp"
+)
+add_dependencies(${HOST_EXEC_NAME} mikupan_version engine_data_headers)
+
+target_compile_definitions(${HOST_EXEC_NAME} PRIVATE
+    MIKUPAN_NAMESPACE=Engine${MIKUPAN_REGION}
+    ${REGION_SINGLE_DEF}
+    MIKUPAN_NO_SDL_GPU=1
+)
+if(MIKUPAN_REGION STREQUAL "EU")
+    target_compile_definitions(${HOST_EXEC_NAME} PRIVATE BUILD_EU_VERSION=1)
+endif()
+if(MIKUPAN_PLATFORM STREQUAL "vita")
+    target_compile_definitions(${HOST_EXEC_NAME} PRIVATE __u_long_defined)
+    # -fsigned-char: the platform layer compiles engine headers (glob.h,
+    # btl_mode.h, ...) that share the engine's plain-`char` ABI assumptions.
+    target_compile_options(${HOST_EXEC_NAME} PRIVATE
+        -fsigned-char
+        -O2 -fno-strict-aliasing -fwrapv -fno-fast-math -fno-trapping-math
+        -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
+    )
+endif()
+
+target_include_directories(${HOST_EXEC_NAME} PRIVATE
+    "${DATA_INCLUDE_DIR}"
+    "${UPSTREAM_ROOT}/sdk"
+    "${UPSTREAM_ROOT}/src"
+    "${GENERATED_DIR}"
+    "${FFV_FFMPEG_INCLUDE_DIRS}"
+)
+
+target_link_libraries(${HOST_EXEC_NAME} PRIVATE
+    ${ENGINE_LIB}
+    vita_imgui_stub
+    RmlUi::RmlUi
+    ${FFV_SDL3_TARGET}
+    spdlog::spdlog
+    cglm
+    ${FFV_FFMPEG_LIBS}
+    Freetype::Freetype
+    ZLIB::ZLIB
+)
+
+if(MIKUPAN_PLATFORM STREQUAL "vita")
+    target_link_libraries(${HOST_EXEC_NAME} PRIVATE
+        SceGxm_stub
+        SceDisplay_stub
+        ScePower_stub
+        SceCtrl_stub
+        SceMotion_stub
+        SceTouch_stub
+        SceAudio_stub
+        SceAppUtil_stub
+        SceCommonDialog_stub
+        SceSysmodule_stub
+        SceKernelThreadMgr_stub
+        SceIofilemgr_stub
+        pthread
+        m
+    )
+
+    set(_vita_link_opts
+        "LINKER:--gc-sections"
+        "LINKER:-Map=${CMAKE_BINARY_DIR}/${HOST_EXEC_NAME}.map"
+        "LINKER:--wrap=__cxa_demangle"
+        "LINKER:--wrap=SDL_IOFromFile"
+        "LINKER:--wrap=sceIoOpen"
+        "LINKER:--wrap=sceIoClose"
+        "LINKER:--wrap=sceIoRead"
+        "LINKER:--wrap=sceIoPread"
+        "LINKER:--wrap=sceIoLseek"
+        "LINKER:--wrap=sceIoLseek32"
+    )
+    if(MIKUPAN_RW_PIN)
+        list(APPEND _vita_link_opts "LINKER:--section-start=.init_array=${MIKUPAN_RW_PIN}")
+    endif()
+    target_link_options(${HOST_EXEC_NAME} PRIVATE ${_vita_link_opts})
+
+    if(MIKUPAN_GPU_BACKEND STREQUAL "gxm")
+        target_compile_definitions(${HOST_EXEC_NAME} PRIVATE MIKUPAN_USE_GXM_BACKEND=1)
+    endif()
+
+    include("${VITASDK_DIR}/share/vita.cmake" REQUIRED)
+    if(MIKUPAN_REGION STREQUAL "EU")
+        set(VITA_TITLEID "FFVSEU001")
+        set(VITA_APP_NAME "Project Zero Vita EU")
+    else()
+        set(VITA_TITLEID "FFVSUS001")
+        set(VITA_APP_NAME "Fatal Frame Vita US")
+    endif()
+    set(VITA_VERSION "01.00")
+    set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
+
+    set(_vpk_extra_files "")
+    if(MIKUPAN_GPU_BACKEND STREQUAL "gxm")
+        file(GLOB _gxp_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.gxp")
+        foreach(_gxp IN LISTS _gxp_files)
+            get_filename_component(_gxp_name "${_gxp}" NAME)
+            list(APPEND _vpk_extra_files FILE "${_gxp}" "shaders/${_gxp_name}")
+        endforeach()
+    endif()
+
+    vita_create_self(eboot.bin ${HOST_EXEC_NAME} UNSAFE STRIPPED)
+    vita_create_vpk(${HOST_EXEC_NAME}.vpk ${VITA_TITLEID} eboot.bin
+        VERSION ${VITA_VERSION}
+        NAME "${VITA_APP_NAME}"
+        ${_vpk_extra_files}
+    )
+
+    add_custom_target(check_vita_image
+        COMMAND "${Python3_EXECUTABLE}" "${PORT_ROOT}/tools/check_vita_image.py"
+            --elf "$<TARGET_FILE:${HOST_EXEC_NAME}>"
+            --engine-lib "$<TARGET_FILE:${ENGINE_LIB}>"
+            --velf "${CMAKE_BINARY_DIR}/${HOST_EXEC_NAME}.velf"
+            --vpk "${CMAKE_BINARY_DIR}/${HOST_EXEC_NAME}.vpk"
+            --region "${MIKUPAN_REGION}"
+            --toolchain-prefix "${VITASDK_DIR}/bin/arm-vita-eabi-"
+        DEPENDS ${HOST_EXEC_NAME} ${HOST_EXEC_NAME}.vpk
+        COMMENT "Checking Vita ELF/VELF/VPK Spike 1 gates"
+    )
+else()
+    if(MIKUPAN_SANITIZE)
+        target_compile_options(${ENGINE_LIB} PRIVATE "-fsanitize=${MIKUPAN_SANITIZE}" -fno-omit-frame-pointer)
+        target_compile_options(${HOST_EXEC_NAME} PRIVATE "-fsanitize=${MIKUPAN_SANITIZE}" -fno-omit-frame-pointer)
+        target_link_options(${HOST_EXEC_NAME} PRIVATE "-fsanitize=${MIKUPAN_SANITIZE}")
+    endif()
+    if(NOT MSVC)
+        target_link_libraries(${HOST_EXEC_NAME} PRIVATE m)
+    endif()
+endif()

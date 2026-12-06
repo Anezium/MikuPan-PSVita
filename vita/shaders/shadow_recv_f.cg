@@ -1,0 +1,23 @@
+float4 main(
+    float4 vShadowClip : TEXCOORD0,
+    uniform sampler2D uAuxTexture,
+    uniform float4 uParams0)
+{
+    if (vShadowClip.w <= 0.0f)
+        discard;
+
+    float3 sndc = vShadowClip.xyz / vShadowClip.w;
+    float2 suv = sndc.xy * 0.5f + 0.5f;
+
+    if (suv.x < 0.0f || suv.x > 1.0f ||
+        suv.y < 0.0f || suv.y > 1.0f ||
+        sndc.z < -1.0f || sndc.z > 1.0f)
+        discard;
+
+    float occluded = tex2D(uAuxTexture, float2(suv.x, 1.0f - suv.y)).r;
+    float alpha = occluded * uParams0.y;
+    if (alpha <= 0.001f)
+        discard;
+
+    return float4(0.0f, 0.0f, 0.0f, alpha);
+}

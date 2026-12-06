@@ -1,0 +1,505 @@
+#include "vita_diag.h"
+#include "vita_autotest.h"
+#include "power_cb.h"
+#include "ffmpeg_probe.h"
+#include "../gpu_gxm/boot_presenter.h"
+#include "../gpu_null/mikupan_gpu_null.h"
+#include "../../tests/ilp32/contract_tests.h"
+
+#include "mikupan/host/engine_api.h"
+
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <stdio.h>
+#include <string.h>
+#include <vector>
+
+#ifdef __vita__
+#include <psp2/io/devctl.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/power.h>
+
+/* Fixed 128 MiB newlib heap (tunable post-Spike 1) and 4 MiB main thread stack. */
+unsigned int _newlib_heap_size_user = 128 * 1024 * 1024;
+unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
+#endif
+
+static const MikuPanHost::Engine &GetCompiledEngine(void)
+{
+#if defined(MIKUPAN_SINGLE_REGION_EU)
+    return MikuPanHost::GetEuEngine();
+#else
+    return MikuPanHost::GetUsEngine();
+#endif
+}
+
+/* Host callbacks required by engine_api.h (no runtime region switching on Vita). */
+namespace MikuPanHost
+{
+static SDL_Window *g_kept_window = nullptr;
+
+void RequestRegion(Region region)
+{
+    MikuPan_DiagLog("RequestRegion(%d) ignored in single-region build", (int)region);
+}
+
+bool KeepWindow(SDL_Window *window)
+{
+    (void)window;
+    return false;
+}
+
+    SDL_Window *TakeWindow()
+    {
+        SDL_Window *w = g_kept_window;
+        g_kept_window = nullptr;
+        return w;
+    }
+} // namespace MikuPanHost
+
+static void LogTimingSummary(const char *label, const std::vector<uint32_t> &samples, size_t start_idx)
+{
+    if (samples.size() <= start_idx)
+        return;
+    std::vector<uint32_t> v(samples.begin() + (ptrdiff_t)start_idx, samples.end());
+    std::sort(v.begin(), v.end());
+    const size_t n = v.size();
+    uint64_t sum = 0;
+    for (uint32_t x : v)
+        sum += x;
+    const uint32_t p50 = v[(n * 50) / 100];
+    const uint32_t p95 = v[(n * 95) / 100];
+    const uint32_t p99 = v[(n * 99) / 100];
+    MikuPan_DiagLog("timing[%s] n=%lu min=%u avg=%lu p50=%u p95=%u p99=%u max=%u us",
+                    label, (unsigned long)n,
+                    (unsigned)v.front(), (unsigned long)(sum / n),
+                    (unsigned)p50, (unsigned)p95, (unsigned)p99, (unsigned)v.back());
+}
+
+static void ProbeStorageAndCardSpeed(void)
+{
+#ifdef __vita__
+    SceIoDevInfo devinfo;
+    memset(&devinfo, 0, sizeof(devinfo));
+    int drc = sceIoDevctl("ux0:", 0x3001, NULL, 0, &devinfo, sizeof(devinfo));
+    if (drc == 0)
+    {
+        double free_gib = (double)devinfo.free_size / (1024.0 * 1024.0 * 1024.0);
+        double max_gib = (double)devinfo.max_size / (1024.0 * 1024.0 * 1024.0);
+        MikuPan_DiagLog("ux0: free=%.2f GiB / total=%.2f GiB (cluster=%u)",
+                        free_gib, max_gib, (unsigned)devinfo.cluster_size);
+    }
+    char *pref = SDL_GetPrefPath("Mikompilation", "MikuPan");
+    MikuPan_DiagLog("SDL_GetPrefPath -> %s", pref ? pref : "(null)");
+    if (pref)
+        SDL_free(pref);
+
+    /* Measure sequential card read throughput & > 2 GiB seek if an archive/ISO exists. */
+    const char *candidates[] = {
+        "ux0:data/MikuPan/game/Fatal Frame (USA).iso",
+        "ux0:data/MikuPan/game/IMG_BD.BIN",
+        "ux0:data/Mikompilation/MikuPan/IMG_TEX.BIN"
+    };
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i)
+    {
+        SDL_IOStream *io = SDL_IOFromFile(candidates[i], "rb");
+        if (!io)
+            continue;
+        Sint64 sz = SDL_GetIOSize(io);
+        std::vector<unsigned char> buf(256 * 1024);
+        const uint64_t t0 = SDL_GetPerformanceCounter();
+        const uint64_t freq = SDL_GetPerformanceFrequency();
+        size_t total = 0;
+        const size_t target = 16 * 1024 * 1024;
+        while (total < target)
+        {
+            size_t got = SDL_ReadIO(io, buf.data(), buf.size());
+            if (got == 0)
+                break;
+            total += got;
+        }
+        const uint64_t dt_us = (freq > 0) ? ((SDL_GetPerformanceCounter() - t0) * 1000000ULL) / freq : 1;
+        double mbps = dt_us > 0 ? ((double)total / (1024.0 * 1024.0)) / ((double)dt_us / 1000000.0) : 0.0;
+        int high_seek_ok = -1;
+        if (sz > (Sint64)0x80010000LL)
+        {
+            unsigned char probe[64] = {};
+            if (SDL_SeekIO(io, (Sint64)0x80010000LL, SDL_IO_SEEK_SET) == (Sint64)0x80010000LL &&
+                SDL_ReadIO(io, probe, sizeof(probe)) == sizeof(probe))
+            {
+                high_seek_ok = 1;
+            }
+            else
+            {
+                high_seek_ok = 0;
+            }
+        }
+        MikuPan_DiagLog("card_probe path=%s size=%lld read=%lu B in %llu us (%.2f MiB/s) high_seek_2g=%d",
+                        candidates[i], (long long)sz, (unsigned long)total,
+                        (unsigned long long)dt_us, mbps, high_seek_ok);
+        SDL_CloseIO(io);
+        break;
+    }
+#endif
+}
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frames);
+#endif
+extern "C" void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames);
+
+static uint64_t g_win_verts_prev = 0;
+static uint64_t g_win_copies_prev = 0;
+
+int main(int argc, char **argv)
+{
+#ifdef __vita__
+    scePowerSetArmClockFrequency(444);
+    scePowerSetBusClockFrequency(222);
+    scePowerSetGpuClockFrequency(222);
+    scePowerSetGpuXbarClockFrequency(166);
+#endif
+
+    MikuPan_DiagInit();
+    MikuPan_DiagMarker("main_entry");
+
+    MikuPan_StartupConfig cfg;
+    MikuPan_DiagLoadStartupConfig(&cfg, argc, argv);
+    MikuPan_DiagMarker("startup");
+
+    /* Inert unless ux0:data/MikuPan/autotest.cfg exists. */
+    MikuPan_AutotestInit();
+
+    MikuPan_PowerInit();
+    MikuPan_DiagMarker("io_wrap");
+
+    MikuPan_DiagMarker("mem");
+    MikuPan_DiagLogMemoryAndClocks("boot");
+
+    if (cfg.run_ilp32_tests)
+    {
+        MikuPan_DiagMarker("ilp32_tests");
+        if (!MikuPan_RunIlp32ContractTests())
+        {
+            MikuPan_DiagLog("FATAL: ILP32 contract tests failed");
+            MikuPan_PowerShutdown();
+            MikuPan_DiagShutdown();
+            return 2;
+        }
+    }
+
+    if (cfg.run_ffmpeg_probe)
+    {
+        if (!MikuPan_RunFfmpegProbe())
+        {
+            MikuPan_DiagLog("FATAL: FFmpeg MPEG-2 probe failed");
+            MikuPan_PowerShutdown();
+            MikuPan_DiagShutdown();
+            return 3;
+        }
+    }
+
+    MikuPan_DiagMarker("sdl_init");
+    SDL_InitFlags sdl_flags = SDL_INIT_GAMEPAD | SDL_INIT_SENSOR;
+#ifdef __vita__
+    sdl_flags |= SDL_INIT_VIDEO;
+#endif
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    sdl_flags |= SDL_INIT_AUDIO;
+#else
+    if (cfg.enable_audio)
+        sdl_flags |= SDL_INIT_AUDIO;
+#endif
+
+    if (!SDL_Init(sdl_flags))
+    {
+        MikuPan_DiagLog("SDL_Init(0x%x) failed: %s", (unsigned)sdl_flags, SDL_GetError());
+    }
+    else
+    {
+        MikuPan_DiagLog("SDL_Init OK (was_init=0x%x)", (unsigned)SDL_WasInit(0));
+    }
+
+    SDL_Window *window = nullptr;
+#ifdef __vita__
+    window = SDL_CreateWindow("Fatal Frame Vita", 960, 544, 0);
+    MikuPan_DiagLog("SDL_CreateWindow -> %p", (void *)window);
+#endif
+
+    MikuPan_DiagMarker("fs_probe");
+    ProbeStorageAndCardSpeed();
+    const MikuPanHost::Engine &engine = GetCompiledEngine();
+    MikuPan_DiagLog("Compiled engine: region=%s file_count=%d message_file=%d base_dir=%s",
+                    engine.region == MikuPanHost::Region::EU ? "EU" : "US",
+                    engine.file_count(), engine.message_file, engine.base_directory());
+
+    MikuPanHost::Region found_region = engine.region;
+    const bool has_data = engine.find_game_data(&found_region);
+    MikuPan_DiagLog("find_game_data -> %d (region=%s)",
+                    has_data ? 1 : 0,
+                    found_region == MikuPanHost::Region::EU ? "EU" : "US");
+
+    int presenter_ok = 0;
+#ifndef MIKUPAN_USE_GXM_BACKEND
+    if (cfg.use_gxm_presenter)
+    {
+        MikuPan_DiagMarker("gpu_init");
+        presenter_ok = MikuPan_BootPresenterInit();
+        MikuPan_DiagLog("BootPresenterInit -> %d", presenter_ok);
+    }
+#else
+    if (!has_data && cfg.use_gxm_presenter)
+    {
+        MikuPan_DiagMarker("gpu_init");
+        presenter_ok = MikuPan_BootPresenterInit();
+        MikuPan_DiagLog("BootPresenterInit -> %d", presenter_ok);
+    }
+#endif
+
+    if (has_data && found_region == engine.region)
+    {
+        MikuPan_DiagMarker("engine_start");
+        /* Hand off the existing Vita window so SDL_AppInit reuses it. */
+        if (window)
+        {
+            MikuPanHost::g_kept_window = window;
+            window = nullptr;
+        }
+        void *state = nullptr;
+        SDL_AppResult rc = engine.init(&state, argc, argv);
+        MikuPan_DiagLog("engine.init -> %d", (int)rc);
+        MikuPan_DiagLogMemoryAndClocks("after_engine_init");
+        if (rc == SDL_APP_CONTINUE)
+        {
+            MikuPan_DiagMarker("first_tick");
+            std::vector<uint32_t> work_us;
+            std::vector<uint32_t> wall_us;
+#ifdef MIKUPAN_USE_GXM_BACKEND
+            const bool run_forever = (cfg.max_frames <= 0);
+            if (!run_forever)
+            {
+                work_us.reserve((size_t)cfg.max_frames);
+                wall_us.reserve((size_t)cfg.max_frames);
+            }
+#else
+            const bool run_forever = false;
+            work_us.reserve((size_t)(cfg.max_frames > 0 ? cfg.max_frames : 1));
+            wall_us.reserve((size_t)(cfg.max_frames > 0 ? cfg.max_frames : 1));
+#endif
+            const uint64_t perf_freq = SDL_GetPerformanceFrequency();
+            uint32_t seen_resume_epoch = MikuPan_PowerGetResumeEpoch();
+            uint64_t win_start_ticks = SDL_GetPerformanceCounter();
+            uint64_t win_work_us = 0;
+            uint64_t win_draws_prev = 0;
+            int win_frames = 0;
+
+            for (int f = 0; run_forever || f < cfg.max_frames; ++f)
+            {
+                if (f == 0)
+                    MikuPan_DiagMarker("frame");
+                else if ((f % 300) == 0)
+                {
+                    const uint64_t now = SDL_GetPerformanceCounter();
+                    const double dt_s = (perf_freq > 0 && now > win_start_ticks)
+                                            ? (double)(now - win_start_ticks) / (double)perf_freq
+                                            : 1.0;
+                    const MikuPan_NullGpuStats *st = MikuPan_NullGpuGetStats();
+                    const uint64_t tot_draws = st->draw_arrays_calls + st->draw_elements_calls;
+                    const double fps = win_frames > 0 ? (double)win_frames / dt_s : 0.0;
+                    const double avg_work_ms = win_frames > 0 ? ((double)win_work_us / (double)win_frames) / 1000.0 : 0.0;
+                    const double draws_pf = win_frames > 0 ? (double)(tot_draws - win_draws_prev) / (double)win_frames : 0.0;
+                    const double verts_pf = win_frames > 0 ? (double)(st->total_vertices - g_win_verts_prev) / (double)win_frames : 0.0;
+                    const double copies_pf = win_frames > 0 ? (double)(st->copy_tex_calls - g_win_copies_prev) / (double)win_frames : 0.0;
+#ifdef MIKUPAN_USE_GXM_BACKEND
+                    char detail[192] = "";
+                    char sect[160] = "";
+                    MikuPan_GxmConsumePerfDetail(detail, sizeof(detail), win_frames);
+                    MikuPan_VitaSectionStatsConsume(sect, sizeof(sect), win_frames);
+                    MikuPan_DiagLog("perf frame=%d fps=%.1f work_avg=%.2f ms draws/f=%.1f verts/f=%.0f copies/f=%.1f | %s",
+                                    f, fps, avg_work_ms, draws_pf, verts_pf, copies_pf, detail);
+                    if (sect[0] != '\0')
+                    {
+                        MikuPan_DiagLog("%s", sect);
+                    }
+#else
+                    MikuPan_DiagLog("perf frame=%d fps=%.1f work_avg=%.2f ms draws/f=%.1f",
+                                    f, fps, avg_work_ms, draws_pf);
+#endif
+                    g_win_verts_prev = st->total_vertices;
+                    g_win_copies_prev = st->copy_tex_calls;
+                    char mk[32];
+                    snprintf(mk, sizeof(mk), "frame_%d", f);
+                    MikuPan_DiagMarker(mk);
+                    win_start_ticks = now;
+                    win_work_us = 0;
+                    win_draws_prev = tot_draws;
+                    win_frames = 0;
+                }
+
+                uint32_t cur_epoch = MikuPan_PowerGetResumeEpoch();
+                if (cur_epoch != seen_resume_epoch)
+                {
+                    seen_resume_epoch = cur_epoch;
+                    MikuPan_DiagLog("engine_resume_observed epoch=%u frame=%d",
+                                    (unsigned)cur_epoch, f);
+                }
+
+                const uint64_t t0 = SDL_GetPerformanceCounter();
+                SDL_Event ev;
+                while (SDL_PollEvent(&ev))
+                {
+                    rc = engine.event(state, &ev);
+                    if (rc != SDL_APP_CONTINUE)
+                        break;
+                }
+                if (rc != SDL_APP_CONTINUE)
+                    break;
+                rc = engine.iterate(state);
+                MikuPan_AutotestFrame();
+                const uint64_t t1 = SDL_GetPerformanceCounter();
+
+                uint32_t dt_wall = (perf_freq > 0 && t1 >= t0)
+                                       ? (uint32_t)(((t1 - t0) * 1000000ULL) / perf_freq)
+                                       : 0U;
+                uint32_t dt_work = (uint32_t)MikuPan_NullGpuGetStats()->last_frame_work_us;
+                win_work_us += dt_work;
+                ++win_frames;
+                if (work_us.size() < 7200)
+                {
+                    wall_us.push_back(dt_wall);
+                    work_us.push_back(dt_work);
+                }
+
+                if (presenter_ok)
+                {
+                    MikuPan_BootPresenterFlip(f);
+                    if (f == 0)
+                        MikuPan_DiagMarker("swap");
+                }
+                else if (f == 0)
+                {
+                    MikuPan_DiagMarker("swap");
+                }
+                if (rc != SDL_APP_CONTINUE)
+                    break;
+            }
+            LogTimingSummary("work_all", work_us, 0);
+            LogTimingSummary("wall_all", wall_us, 0);
+            if (work_us.size() > 240)
+            {
+                LogTimingSummary("work_3d_steady", work_us, 240);
+                LogTimingSummary("wall_3d_steady", wall_us, 240);
+            }
+            MikuPan_DiagLogMemoryAndClocks("after_engine_run");
+            engine.quit(state, rc);
+        }
+    }
+    else
+    {
+        MikuPan_DiagLog("Missing or mismatched game data (expected %s under %s).",
+                        engine.region == MikuPanHost::Region::EU ? "EU (SLES-50821)" : "US (SLUS-20388)",
+                        cfg.data_dir);
+        if (presenter_ok && cfg.presenter_flips > 0)
+        {
+            MikuPan_DiagSetWatchdogArmed(0);
+            SDL_Gamepad *pad = nullptr;
+            int pad_count = 0;
+            SDL_JoystickID *pad_ids = SDL_GetGamepads(&pad_count);
+            if (pad_ids && pad_count > 0)
+            {
+                pad = SDL_OpenGamepad(pad_ids[0]);
+                MikuPan_DiagLog("SDL_OpenGamepad(%u) -> %p (%s)",
+                                (unsigned)pad_ids[0], (void *)pad,
+                                pad ? SDL_GetGamepadName(pad) : SDL_GetError());
+            }
+            if (pad_ids)
+                SDL_free(pad_ids);
+
+            uint32_t seen_resume_epoch = MikuPan_PowerGetResumeEpoch();
+            SDL_IOStream *resume_probe_io = nullptr;
+            unsigned char probe_before[16] = {};
+            size_t probe_len = 0;
+#ifdef __vita__
+            resume_probe_io = SDL_IOFromFile("ux0:data/MikuPan/config/startup.txt", "rb");
+            if (resume_probe_io)
+            {
+                probe_len = SDL_ReadIO(resume_probe_io, probe_before, sizeof(probe_before));
+            }
+#endif
+            for (int f = 0; f < cfg.presenter_flips; ++f)
+            {
+                uint32_t cur_epoch = MikuPan_PowerGetResumeEpoch();
+                if (cur_epoch != seen_resume_epoch)
+                {
+                    seen_resume_epoch = cur_epoch;
+                    int probe_ok = -1;
+                    if (resume_probe_io && probe_len > 0)
+                    {
+                        unsigned char probe_after[16] = {};
+                        Sint64 seek_rc = SDL_SeekIO(resume_probe_io, 0, SDL_IO_SEEK_SET);
+                        size_t got = (seek_rc == 0)
+                                         ? SDL_ReadIO(resume_probe_io, probe_after, probe_len)
+                                         : 0;
+                        probe_ok = (got == probe_len && memcmp(probe_before, probe_after, probe_len) == 0) ? 1 : 0;
+                    }
+                    MikuPan_DiagLog("power_resume_observed epoch=%u flip=%d io_reopen_probe=%d",
+                                    (unsigned)cur_epoch, f, probe_ok);
+                    MikuPan_DiagSetWatchdogArmed(0);
+                }
+                SDL_Event ev;
+                while (SDL_PollEvent(&ev))
+                {
+                    if (ev.type == SDL_EVENT_GAMEPAD_ADDED && !pad)
+                    {
+                        pad = SDL_OpenGamepad(ev.gdevice.which);
+                        MikuPan_DiagLog("SDL_OpenGamepad(added %u) -> %p",
+                                        (unsigned)ev.gdevice.which, (void *)pad);
+                    }
+                    else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                             ev.gbutton.button == SDL_GAMEPAD_BUTTON_START)
+                    {
+                        MikuPan_DiagLog("pad_exit_start flip=%d", f);
+                        f = cfg.presenter_flips;
+                        break;
+                    }
+                }
+                if (!MikuPan_BootPresenterFlip(f))
+                    break;
+                if (f == 0)
+                    MikuPan_DiagMarker("swap");
+            }
+            if (pad)
+                SDL_CloseGamepad(pad);
+            if (resume_probe_io)
+                SDL_CloseIO(resume_probe_io);
+            MikuPan_DiagSetWatchdogArmed(1);
+        }
+    }
+
+    if (cfg.enable_census)
+    {
+        MikuPan_NullGpuWriteCensusCsv(cfg.census_path);
+        const MikuPan_NullGpuStats *st = MikuPan_NullGpuGetStats();
+        MikuPan_DiagLog("census frames=%llu draws=%llu+%llu verts=%llu readbacks=%llu depthq=%llu",
+                        (unsigned long long)st->frames,
+                        (unsigned long long)st->draw_arrays_calls,
+                        (unsigned long long)st->draw_elements_calls,
+                        (unsigned long long)st->total_vertices,
+                        (unsigned long long)st->read_rgba8_calls,
+                        (unsigned long long)st->depth_query_calls);
+    }
+
+    if (presenter_ok)
+        MikuPan_BootPresenterShutdown();
+    if (window)
+        SDL_DestroyWindow(window);
+    SDL_Quit();
+
+    MikuPan_DiagMarker("exit");
+    MikuPan_PowerShutdown();
+    MikuPan_DiagShutdown();
+#ifdef __vita__
+    sceKernelExitProcess(0);
+#endif
+    return 0;
+}

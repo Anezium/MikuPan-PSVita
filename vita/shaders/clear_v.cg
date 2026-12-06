@@ -1,0 +1,7 @@
+void main(
+    float2 aPos : POSITION,
+    uniform float uClearZ,
+    float4 out vPos : POSITION)
+{
+    vPos = float4(aPos.x, aPos.y, uClearZ, 1.0f);
+}

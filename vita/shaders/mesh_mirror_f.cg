@@ -1,0 +1,15 @@
+float4 main(
+    float4 vWpos : WPOS,
+    float2 vUV : TEXCOORD0,
+    uniform sampler2D uTexture,
+    uniform sampler2D uAuxTexture,
+    uniform float4 uMaterialAlpha,
+    uniform float4 uRenderSize)
+{
+    float a = tex2D(uTexture, vUV).a * saturate(uMaterialAlpha.x);
+    if (a <= (1.0f / 255.0f))
+        discard;
+    float2 mirrorUv = saturate(vWpos.xy / max(uRenderSize.xy, float2(1.0f, 1.0f)));
+    float4 refl = tex2D(uAuxTexture, mirrorUv);
+    return float4(refl.rgb, 1.0f);
+}

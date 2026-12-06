@@ -1,0 +1,81 @@
+half4 main(
+    float4 vWpos : WPOS,
+    float2 vUV : TEXCOORD0,
+    float2 vDstUV : TEXCOORD1,
+    half4 vColor : TEXCOORD2,
+    uniform sampler2D uTexture,
+    uniform float4 uRenderSize,
+    uniform float4 uFramebufferUvOffset,
+    uniform float4 uFramebufferUvScale,
+    uniform float4 uFramebufferContentUvMax,
+    uniform float4 uFlags2)
+{
+    half mask = saturate(vColor.a);
+    if (mask <= 0.004h)
+        discard;
+
+    float2 src_uv;
+    float2 dst_uv;
+    bool resolve_deform = false;
+    bool modulate_only = false;
+    int mode = (int)(uFlags2.w + 0.5f);
+    float2 screen_uv = saturate(vWpos.xy / max(uRenderSize.xy, float2(1.0f, 1.0f)));
+
+    if (mode == 1)
+    {
+        src_uv = screen_uv;
+        dst_uv = screen_uv;
+    }
+    else if (mode == 2)
+    {
+        src_uv = saturate(vUV);
+        dst_uv = screen_uv;
+        resolve_deform = true;
+    }
+    else if (mode == 3)
+    {
+        src_uv = clamp(uFramebufferUvOffset.xy + vUV * uFramebufferUvScale.xy,
+                       uFramebufferUvOffset.xy,
+                       uFramebufferContentUvMax.xy);
+        dst_uv = src_uv;
+        modulate_only = true;
+    }
+    else if (mode == 4)
+    {
+        src_uv = screen_uv;
+        dst_uv = screen_uv;
+        modulate_only = true;
+    }
+    else if (mode == 5)
+    {
+        src_uv = saturate(vUV);
+        dst_uv = screen_uv;
+    }
+    else
+    {
+        src_uv = clamp(uFramebufferUvOffset.xy + vUV * uFramebufferUvScale.xy,
+                       uFramebufferUvOffset.xy,
+                       uFramebufferContentUvMax.xy);
+        dst_uv = clamp(uFramebufferUvOffset.xy + vDstUV * uFramebufferUvScale.xy,
+                       uFramebufferUvOffset.xy,
+                       uFramebufferContentUvMax.xy);
+    }
+
+    half3 src = (half3)tex2D(uTexture, src_uv).rgb;
+    half3 out_rgb;
+    if (modulate_only)
+    {
+        out_rgb = src * vColor.rgb;
+    }
+    else
+    {
+        half3 dst = (mode == 1) ? src : (half3)tex2D(uTexture, dst_uv).rgb;
+        half refract_strength = saturate(max(max(vColor.r, vColor.g), vColor.b));
+        half3 refracted = lerp(dst, src, refract_strength);
+        out_rgb = resolve_deform ? lerp(dst, refracted, mask) : refracted;
+    }
+
+    half g = dot(out_rgb, half3(0.3333h, 0.3333h, 0.3333h));
+    out_rgb = lerp(out_rgb, half3(g, g, g), (half)uFlags2.x);
+    return half4(out_rgb, resolve_deform ? 1.0h : mask);
+}

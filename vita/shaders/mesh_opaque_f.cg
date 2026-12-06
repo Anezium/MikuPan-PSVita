@@ -1,0 +1,81 @@
+half4 main(
+    float2 vUV : TEXCOORD0,
+    half4 vLitColor : TEXCOORD1,
+    half3 vNormalVS : TEXCOORD4,
+    float3 vViewPos : TEXCOORD5,
+    uniform sampler2D uTexture,
+    uniform float4 uFog,
+    uniform half4 uFogColor,
+    uniform half4 uMaterialAlpha,
+    uniform float4 uFlags0,
+    uniform float4 uFlags1,
+    uniform half4 uFlags2,
+    uniform half4 uFlags3,
+    uniform float4 uFixedAlpha,
+    uniform float4 uSpotCount,
+    uniform float4 uSpotPos[3],
+    uniform half4 uSpotDir[3],
+    uniform half4 uSpotDiff[3],
+    uniform half4 uSpotSpec[3],
+    uniform float4 uSpotPow[3],
+    uniform float4 uSpotInt[3])
+{
+    half4 color = (half4)tex2D(uTexture, vUV);
+    half g = dot(color.rgb, half3(0.3333h, 0.3333h, 0.3333h));
+    color.rgb = lerp(color.rgb, half3(g, g, g), uFlags3.x);
+    color.a *= saturate(uMaterialAlpha.x);
+
+    if (uFlags0.z > 0.5f)
+    {
+        half4 r = half4(saturate(vLitColor.rgb), color.a);
+        if (uFixedAlpha.x >= 0.0f) r.a = (half)uFixedAlpha.x;
+        return r;
+    }
+
+    if (uFlags0.y > 0.5f)
+    {
+        if (uFixedAlpha.x >= 0.0f) color.a = (half)uFixedAlpha.x;
+        return color;
+    }
+
+    half3 lightCol = vLitColor.rgb;
+    if (uSpotCount.x > 0.5f)
+    {
+        for (int k = 0; k < 3; k++)
+        {
+            if ((float)k >= uSpotCount.x)
+                break;
+            float3 L = uSpotPos[k].xyz - vViewPos;
+            float dist2 = dot(L, L);
+            float inv_dist = rsqrt(max(dist2, 1e-6f));
+            half3 Ldir = (half3)(L * inv_dist);
+            half cd = max(dot(Ldir, uSpotDir[k].xyz), 0.0h);
+            half cos2 = cd * cd;
+            if (cos2 > (half)uSpotInt[k].x)
+            {
+                half gate = saturate((cos2 - (half)uSpotInt[k].x) * (half)uSpotInt[k].y);
+                half NdotL = max(dot(vNormalVS, Ldir), 0.0h);
+                half intensity = min((half)(NdotL * uSpotPow[k].x * inv_dist), 1.0h);
+                half s2 = intensity * intensity;
+                half s4 = s2 * s2;
+                half spec = s4 * s4;
+                lightCol += (uSpotDiff[k].rgb * intensity + uSpotSpec[k].rgb * spec) * gate;
+            }
+        }
+    }
+
+    half lg = dot(lightCol, half3(0.3333h, 0.3333h, 0.3333h));
+    lightCol = lerp(lightCol, half3(lg, lg, lg), uFlags2.x);
+
+    color.rgb = saturate(saturate(lightCol) * color.rgb * 1.9921875h);
+
+    if (uFlags1.x < 0.5f)
+    {
+        half fogFactor = clamp(vLitColor.w, (half)uFog.x, (half)uFog.y);
+        color.rgb = lerp(uFogColor.rgb, color.rgb, fogFactor);
+    }
+
+    if (uFixedAlpha.x >= 0.0f)
+        color.a = (half)uFixedAlpha.x;
+    return color;
+}

@@ -1412,6 +1412,48 @@ static void Mat4MulColMajor(const float *a, const float *b, float *out)
     }
 }
 
+/* True when blending the current mesh draw cannot change the result, so the
+ * draw may run with blending off (keeps HSR effective on opaque geometry).
+ * That holds with blending disabled, or with standard source-alpha blending
+ * when every output alpha is ~1: material alpha >= 0.98, no GS FIX alpha, and
+ * a texture with no semi-transparent texels. Opaque shaders do not discard,
+ * so they also need a texture without cutout texels; cutout shaders discard
+ * those texels themselves (cutout_discards). */
+static bool MeshBlendIsNoop(bool cutout_discards)
+{
+    if (!g_state.blend_enabled)
+        return true;
+    if (g_state.blend_mode_low != MIKUPAN_GPU_BLEND_NORMAL || g_state.fixed_alpha >= 0.0f)
+        return false;
+    if (g_lights.uMaterialAlpha[0] < 0.98f)
+        return false;
+    const unsigned int t0 = g_bound_tex[0];
+    if (t0 == 0 || t0 >= kMaxTextures || !g_textures[t0].used)
+        return false;
+    const TextureEntry &t = g_textures[t0];
+    return !t.has_semi_alpha && (cutout_discards || !t.has_cutout);
+}
+
+static bool IsMeshFragmentProgram(GxmFsId fs)
+{
+    switch (fs)
+    {
+        case FS_MESH_OPAQUE:
+        case FS_MESH_OPAQUE_FAST:
+        case FS_MESH_OPAQUE_SPOT1:
+        case FS_MESH_OPAQUE_SPOT:
+        case FS_MESH_CUTOUT:
+        case FS_MESH_CUTOUT_FAST:
+        case FS_MESH_CUTOUT_SPOT1:
+        case FS_MESH_CUTOUT_SPOT:
+        case FS_MESH_MIRROR:
+        case FS_MESH_SHADOW_CASTER:
+            return true;
+        default:
+            return false;
+    }
+}
+
 static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, PackedSpots *out_spots)
 {
     out_spots->count = 0;
@@ -1501,7 +1543,9 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, PackedSpots *out_sp
                         *out_fs = FS_MESH_OPAQUE_FAST;
                     else if (no_special && n_spots == 1)
                         *out_fs = FS_MESH_OPAQUE_SPOT1;
-                    else if (no_special && n_spots > 1 && (!g_state.blend_enabled || g_lights.uMaterialAlpha[0] >= 0.98f))
+                    else if (no_special && n_spots > 1 && MeshBlendIsNoop(false))
+                        /* mesh_opaque_spot_f writes alpha 1.0, so it is only
+                         * correct when PrepareDrawCommon turns blending off. */
                         *out_fs = FS_MESH_OPAQUE_SPOT;
                     else
                         *out_fs = FS_MESH_OPAQUE;
@@ -1538,7 +1582,7 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, PackedSpots *out_sp
                 g_uniforms.uScreenNegative[3] <= 0.001f &&
                 fabsf(g_uniforms.uParams0[2] - 1.0f) <= 0.005f &&
                 fabsf(g_uniforms.uParams0[3] - 1.0f) <= 0.005f &&
-                (g_uniforms.uParams1[2] <= 0.001f || fabsf(g_uniforms.uParams1[2] - 1.0f) <= 0.005f))
+                fabsf(g_uniforms.uParams1[2] - 1.0f) <= 0.005f)
                 *out_fs = FS_POSTPROCESS_FAST;
             else
                 *out_fs = FS_POSTPROCESS;
@@ -1800,6 +1844,13 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
     PackedSpots spots;
     SelectPrograms(&vs, &fs, &spots);
 
+    /* The desktop mesh shader discards every fragment with
+     * tex.a * materialAlpha <= 1/255 before any GS FIX alpha applies, so a
+     * fully faded model draws no colour and writes no depth. The material
+     * alpha is uniform for the draw: skip it outright. */
+    if (IsMeshFragmentProgram(fs) && g_lights.uMaterialAlpha[0] <= (1.0f / 255.0f))
+        return false;
+
     if (fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_OPAQUE_SPOT1 || fs == FS_MESH_OPAQUE_SPOT) ++g_perf.opaque_fast_draws;
     else if (fs == FS_MESH_OPAQUE) ++g_perf.opaque_draws;
     else if (fs == FS_MESH_CUTOUT_FAST || fs == FS_MESH_CUTOUT_SPOT1 || fs == FS_MESH_CUTOUT_SPOT || fs == FS_MESH_CUTOUT) ++g_perf.cutout_draws;
@@ -1809,16 +1860,23 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
 
     SceGxmVertexProgram *vp = GetOrCreateVertexProgram(vs, vao->pipeline_type);
     int eff_blend = g_state.blend_enabled;
-    if (fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_OPAQUE_SPOT1 || fs == FS_MESH_OPAQUE_SPOT || fs == FS_MESH_OPAQUE || fs == FS_POSTPROCESS_FAST)
+    if (fs == FS_POSTPROCESS_FAST || fs == FS_POSTPROCESS)
     {
+        /* The postprocess quad covers the whole output. Desktop blends it,
+         * but its scene alpha stays 1 (alpha blend ONE, 1-SRC_ALPHA on a
+         * target cleared to 1). Here unblended opaque meshes can leave scene
+         * alpha < 1, so draw both variants unblended or non-default
+         * brightness/gamma/feedback would darken those pixels. */
         eff_blend = 0;
     }
-    else if ((fs == FS_MESH_CUTOUT_FAST || fs == FS_MESH_CUTOUT_SPOT1 || fs == FS_MESH_CUTOUT_SPOT || fs == FS_MESH_CUTOUT) &&
-             g_state.blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL &&
-             g_lights.uMaterialAlpha[0] >= 0.98f && g_state.fixed_alpha < 0.0f)
+    else if (fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_OPAQUE_SPOT1 || fs == FS_MESH_OPAQUE_SPOT || fs == FS_MESH_OPAQUE)
     {
-        const unsigned int t0 = g_bound_tex[0];
-        if (t0 > 0 && t0 < kMaxTextures && g_textures[t0].used && !g_textures[t0].has_semi_alpha)
+        if (MeshBlendIsNoop(false))
+            eff_blend = 0;
+    }
+    else if (fs == FS_MESH_CUTOUT_FAST || fs == FS_MESH_CUTOUT_SPOT1 || fs == FS_MESH_CUTOUT_SPOT || fs == FS_MESH_CUTOUT)
+    {
+        if (MeshBlendIsNoop(true))
             eff_blend = 0;
     }
     SceGxmFragmentProgram *fp = GetOrCreateFragmentProgram(
@@ -3075,15 +3133,19 @@ void MikuPan_GPUUploadBuffer(unsigned int id, unsigned int size, const void *dat
      * every earlier draw keeps its data (two uploads in one frame included).
      * The previous block is retired, not freed: once the GPU window has
      * passed, this buffer's next upload writes it again in place. */
+    /* The current block is retired only once the replacement exists: on
+     * allocation failure the buffer keeps its previous contents instead of
+     * losing them (and the GPU-idle release below cannot free it). */
     bool is_cdram = false;
     size_t dst_cap = 0;
     void *dst = TakeRetiredBlock(b, size, &dst_cap, &is_cdram);
-    RetireCurrentBlock(id, b);
     if (!dst)
     {
         /* Small slack so a stream whose size wobbles keeps fitting its blocks. */
         const size_t want = ((size_t)size + 63U) & ~(size_t)63U;
         dst = AllocGpuMem(want, false, 16U, &is_cdram);
+        if (!dst)
+            dst = AllocGpuMem(want, true, 16U, &is_cdram);
         dst_cap = want;
         if (!dst)
         {
@@ -3093,17 +3155,36 @@ void MikuPan_GPUUploadBuffer(unsigned int id, unsigned int size, const void *dat
                 FlushDeferredFrees((uint32_t)s);
             ReleaseAllRetiredBlocksGpuIdle();
             dst = AllocGpuMem(size, false, 16U, &is_cdram);
+            if (!dst)
+                dst = AllocGpuMem(size, true, 16U, &is_cdram);
             dst_cap = size;
+            if (!dst && b.data && size <= b.block_cap)
+            {
+                /* The GPU is idle after sceGxmFinish, so the current block
+                 * can be rewritten in place. */
+                memcpy(b.data, data, size);
+                b.size = size;
+                return;
+            }
         }
     }
-    if (dst)
+    if (!dst)
     {
-        memcpy(dst, data, size);
-        b.data = dst;
-        b.size = size;
-        b.block_cap = dst_cap;
-        b.is_cdram = is_cdram;
+        static unsigned int s_upload_fail_logs = 0;
+        if (s_upload_fail_logs < 16U)
+        {
+            ++s_upload_fail_logs;
+            MikuPan_DiagLog("GXM: buffer %u upload of %u B failed (LPDDR and CDRAM full); keeping previous %lu B",
+                            id, size, (unsigned long)b.size);
+        }
+        return;
     }
+    RetireCurrentBlock(id, b);
+    memcpy(dst, data, size);
+    b.data = dst;
+    b.size = size;
+    b.block_cap = dst_cap;
+    b.is_cdram = is_cdram;
 }
 
 void MikuPan_GPUUpdateUniformCPUBuffer(unsigned int id, unsigned int size, const void *data)
@@ -3151,6 +3232,41 @@ static void SwizzleRgba8Pot(uint32_t *dst, const uint8_t *src, size_t src_pitch,
         memcpy(&px, src + (size_t)ly * src_pitch + (size_t)lx * 4U, 4U);
         dst[i] = px;
     }
+}
+
+/* Classify RGBA8 alpha for blend/shader selection: has_cutout when any texel
+ * has alpha <= 1, has_semi when any texel has 1 < alpha < 245. Stops early
+ * once both are known. A row whose minimum alpha is >= 245 has neither, so
+ * opaque rows (every FMV frame) cost one min pass and no classification. */
+static void ScanRgba8AlphaFlags(const uint8_t *src, size_t src_pitch, int width, int height,
+                                bool *out_cutout, bool *out_semi)
+{
+    bool any_cutout = false;
+    bool any_semi = false;
+    for (int y = 0; y < height && (!any_cutout || !any_semi); ++y)
+    {
+        const uint8_t *srow = src + (size_t)y * src_pitch;
+        unsigned int min_a = 255U;
+        for (int x = 0; x < width; ++x)
+        {
+            const unsigned int a = srow[x * 4 + 3];
+            min_a = (a < min_a) ? a : min_a;
+        }
+        if (min_a >= 245U)
+            continue;
+        unsigned int cut = 0;
+        unsigned int semi = 0;
+        for (int x = 0; x < width; ++x)
+        {
+            const unsigned int a = srow[x * 4 + 3];
+            cut |= (a <= 1U);
+            semi |= ((a - 2U) < 243U);
+        }
+        any_cutout = any_cutout || (cut != 0);
+        any_semi = any_semi || (semi != 0);
+    }
+    *out_cutout = any_cutout;
+    *out_semi = any_semi;
 }
 
 static unsigned int CreateTextureInternal(int width, int height, const void *pixels, int pitch,
@@ -3205,20 +3321,7 @@ static unsigned int CreateTextureInternal(int width, int height, const void *pix
         bool any_cutout = false;
         bool any_semi = false;
         if (!is_r8)
-        {
-            for (int y = 0; y < height && (!any_cutout || !any_semi); ++y)
-            {
-                const uint8_t *srow = src + (size_t)y * src_pitch;
-                for (int x = 0; x < width; ++x)
-                {
-                    const uint8_t a = srow[x * 4 + 3];
-                    if (a <= 1)
-                        any_cutout = true;
-                    else if (a < 245)
-                        any_semi = true;
-                }
-            }
-        }
+            ScanRgba8AlphaFlags(src, src_pitch, width, height, &any_cutout, &any_semi);
         if (use_pot_swizzled)
         {
             SwizzleRgba8Pot((uint32_t *)t.data, src, src_pitch, (uint32_t)width, (uint32_t)height);
@@ -3429,6 +3532,11 @@ void MikuPan_GPUUploadTextureRGBA8(unsigned int id, int width, int height,
     const uint8_t *src = (const uint8_t *)pixels;
     const size_t src_pitch = (pitch > 0) ? (size_t)pitch : (size_t)width * 4U;
     const size_t total_bytes = t.byte_stride * (size_t)height;
+
+    /* New pixels can change the alpha classification that drives cutout
+     * shader selection and the blend-off shortcut for mesh draws. */
+    if (!t.is_r8)
+        ScanRgba8AlphaFlags(src, src_pitch, width, height, &t.has_cutout, &t.has_semi_alpha);
 
     /* Up to two frames of draws that sample this texture may still be queued
      * on the GPU, so writing t.data in place tears FMV frames and other
@@ -4232,7 +4340,6 @@ void MikuPan_GPUSetInt(const char *name, int value)
                 case 'S':
                     if (strcmp(name, "uShadowEnabled") == 0) g_uniforms.uFlags1[1] = value;
                     else if (strcmp(name, "uShadowDebugView") == 0) g_uniforms.uFlags1[2] = value;
-                    else if (strcmp(name, "uScreenCopyMode") == 0) g_uniforms.uFlags2[3] = value;
                     return;
                 case 'U':
                     if (strcmp(name, "uUseScreenPos") == 0) g_uniforms.uFlags2[3] = value;
@@ -4277,15 +4384,13 @@ void MikuPan_GPUSetFloat(const char *name, float value)
     if (!name) return;
     /* First/second-character dispatch with full strcmp confirmation keeps the
      * match semantics of the old strcmp chain. */
-    if (name[0] == 'n')
-    {
-        if (strcmp(name, "normalLength") == 0) g_uniforms.uParams0[0] = value;
-        return;
-    }
     if (name[0] != 'u')
         return;
     switch (name[1])
     {
+        case 'N':
+            if (strcmp(name, "uNormalLength") == 0) g_uniforms.uParams0[0] = value;
+            return;
         case 'S':
             if (strcmp(name, "uShadowStrength") == 0) g_uniforms.uParams0[1] = value;
             else if (strcmp(name, "uShadowDepth") == 0) g_uniforms.uParams1[3] = value;

@@ -1693,9 +1693,47 @@ static std::filesystem::path MikuPan_RmlSaveLoadOriginalPreviewPath(
     return directory / "MikuPanPreviewCache" / filename;
 }
 
-/// Cleans up after a crash that interrupted a save. A `<slot>.tmp` left behind
-/// is dropped, and a slot that only survived as `<slot>.bak` is restored, so the
-/// scan below always sees the last fully written version of every save.
+/// Whether a `<slot>.tmp` holds a whole save. WriteSaveFileAtomically fsyncs
+/// the temporary file before it moves the slot to `.bak`, so the size has to
+/// match a save of this game (or, before the memory card code has sized one,
+/// the `.bak` the same write rotated out) and the header has to read back.
+static bool MikuPan_RmlSaveLoadTemporaryIsComplete(
+    const std::filesystem::path& temporary,
+    const std::filesystem::path& backup)
+{
+    std::error_code error;
+    const std::uintmax_t size = std::filesystem::file_size(temporary, error);
+    if (error || size == 0)
+    {
+        return false;
+    }
+
+    if (mc_game_size != 0)
+    {
+        if (size != static_cast<std::uintmax_t>(mc_game_size))
+        {
+            return false;
+        }
+    }
+    else
+    {
+        const std::uintmax_t backup_size =
+            std::filesystem::file_size(backup, error);
+        if (error || backup_size != size)
+        {
+            return false;
+        }
+    }
+
+    MC_GAME_HEADER header{};
+    return MikuPan_RmlSaveLoadReadHeader(temporary, header);
+}
+
+/// Cleans up after a crash that interrupted a save. A `<slot>.tmp` is promoted
+/// to the slot when the crash hit after the old slot was moved to `.bak` but
+/// before the new file took its name; any other `.tmp` is dropped. A slot that
+/// only survived as `<slot>.bak` is then restored, so the scan below always
+/// sees the last fully written version of every save.
 static void MikuPan_RmlSaveLoadRepairSlots(const std::filesystem::path& directory)
 {
     std::error_code error;
@@ -1736,10 +1774,32 @@ static void MikuPan_RmlSaveLoadRepairSlots(const std::filesystem::path& director
         }
     }
 
+    bool promoted = false;
     for (const auto& path : stale)
     {
+        std::filesystem::path slot = path;
+        slot.replace_extension();
+        std::error_code exists_error;
+        const bool slot_exists = std::filesystem::exists(slot, exists_error);
+        if (!slot_exists && !exists_error
+            && MikuPan_RmlSaveLoadTemporaryIsComplete(
+                path, MikuPanSave::SaveBackupPath(slot)))
+        {
+            std::error_code promote_error;
+            std::filesystem::rename(path, slot, promote_error);
+            if (!promote_error)
+            {
+                promoted = true;
+                continue;
+            }
+        }
+
         std::error_code remove_error;
         std::filesystem::remove(path, remove_error);
+    }
+    if (promoted)
+    {
+        MikuPanSave::SyncSaveDirectory(directory);
     }
 
     for (const auto& backup : backups)

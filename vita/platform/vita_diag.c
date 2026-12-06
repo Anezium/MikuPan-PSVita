@@ -27,6 +27,9 @@ static const char *kVitaLogsDir = "ux0:data/MikuPan/logs";
 static const char *kVitaBootLog = "ux0:data/MikuPan/logs/boot.log";
 static const char *kVitaWatchdogLog = "ux0:data/MikuPan/logs/watchdog.txt";
 static const char *kVitaStartupTxt = "ux0:data/MikuPan/config/startup.txt";
+/* Its presence turns on the boot self-tests (ILP32 contract tests, FFmpeg
+ * MPEG-2 probe, 16 MiB storage read benchmark) that normal boots skip. */
+static const char *kVitaDiagFlag = "ux0:data/MikuPan/run_diag.flag";
 
 static int WatchdogThread(SceSize args, void *argp)
 {
@@ -95,7 +98,6 @@ void MikuPan_DiagInit(void)
     sceIoMkdir(kVitaLogsDir, 0777);
     sceIoMkdir("ux0:data/MikuPan/config", 0777);
     sceIoMkdir("ux0:data/MikuPan/game", 0777);
-    sceIoMkdir("ux0:data/MikuPan/saves", 0777);
 
     /* Truncate boot & watchdog logs for fresh launch; writes use append-per-line
      * so logs survive both crashes and PS Vita suspend/resume FD invalidation. */
@@ -239,6 +241,8 @@ static void ParseKeyValueLine(MikuPan_StartupConfig *cfg, char *line)
         cfg->run_ilp32_tests = atoi(v) != 0;
     else if (strcmp(k, "ffmpeg_probe") == 0)
         cfg->run_ffmpeg_probe = atoi(v) != 0;
+    else if (strcmp(k, "storage_probe") == 0)
+        cfg->run_storage_probe = atoi(v) != 0;
     else if (strcmp(k, "census") == 0)
         cfg->enable_census = atoi(v) != 0;
     else if (strcmp(k, "audio") == 0)
@@ -255,7 +259,7 @@ void MikuPan_DiagLoadStartupConfig(MikuPan_StartupConfig *cfg, int argc, char **
 #ifdef __vita__
     cfg->use_gxm_presenter = 1;
     cfg->presenter_flips = 300;
-    snprintf(cfg->data_dir, sizeof(cfg->data_dir), "%s/game", kVitaRoot);
+    snprintf(cfg->data_dir, sizeof(cfg->data_dir), "%s", kVitaRoot);
     snprintf(cfg->census_path, sizeof(cfg->census_path), "%s/logs/census.csv", kVitaRoot);
 #else
     cfg->use_gxm_presenter = 0;
@@ -263,8 +267,21 @@ void MikuPan_DiagLoadStartupConfig(MikuPan_StartupConfig *cfg, int argc, char **
     snprintf(cfg->data_dir, sizeof(cfg->data_dir), ".");
     snprintf(cfg->census_path, sizeof(cfg->census_path), "census.csv");
 #endif
-    cfg->run_ilp32_tests = 1;
-    cfg->run_ffmpeg_probe = 1;
+    /* Boot self-tests cost a 16 MiB card read plus the ILP32 and FFmpeg
+     * checks; normal boots skip them unless run_diag.flag exists. startup.txt
+     * keys below still override either way. */
+    int run_diag = 0;
+#ifdef __vita__
+    {
+        SceIoStat st;
+        run_diag = (sceIoGetstat(kVitaDiagFlag, &st) >= 0) ? 1 : 0;
+    }
+#else
+    run_diag = 1;
+#endif
+    cfg->run_ilp32_tests = run_diag;
+    cfg->run_ffmpeg_probe = run_diag;
+    cfg->run_storage_probe = run_diag;
     cfg->enable_census = 1;
 #ifdef MIKUPAN_USE_GXM_BACKEND
     cfg->enable_audio = 1;
@@ -315,7 +332,7 @@ void MikuPan_DiagLoadStartupConfig(MikuPan_StartupConfig *cfg, int argc, char **
             cfg->enable_audio = 1;
     }
 
-    MikuPan_DiagLog("startup effective: presenter=%d flips=%d ilp32=%d ffmpeg=%d frames=%d audio=%d",
-                    cfg->use_gxm_presenter, cfg->presenter_flips, cfg->run_ilp32_tests,
-                    cfg->run_ffmpeg_probe, cfg->max_frames, cfg->enable_audio);
+    MikuPan_DiagLog("startup effective: presenter=%d flips=%d diag_flag=%d ilp32=%d ffmpeg=%d storage=%d frames=%d audio=%d",
+                    cfg->use_gxm_presenter, cfg->presenter_flips, run_diag, cfg->run_ilp32_tests,
+                    cfg->run_ffmpeg_probe, cfg->run_storage_probe, cfg->max_frames, cfg->enable_audio);
 }

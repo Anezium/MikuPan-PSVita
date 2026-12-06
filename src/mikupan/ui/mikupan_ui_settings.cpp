@@ -593,11 +593,25 @@ static void MikuPan_PopulateResolutionList(SDL_DisplayID display,
 
     for (int i = 0; i < (int)(sizeof(window_scales) / sizeof(window_scales[0])); i++)
     {
+#ifdef __vita__
+        /* Above the screen size only costs video memory on Vita
+         * (see MikuPan_ConfigurationValidate). */
+        if (window_scales[i] > 100)
+        {
+            continue;
+        }
+#endif
         MikuPan_AddWindowScaleResolution(window_scales[i]);
     }
 
     for (int scale = 1; scale <= MIKUPAN_MAX_PS2_RESOLUTION_SCALE; scale++)
     {
+#ifdef __vita__
+        if (scale > 1)
+        {
+            break;
+        }
+#endif
         MikuPan_AddPs2ResolutionScale(scale);
     }
 

@@ -12,7 +12,7 @@ The port is built on top of:
 
 - **[Mikompilation/MikuPan](https://github.com/Mikompilation/MikuPan)** — the
   native PC/Android port of the game that this repository forks for PS Vita
-  (merged with PS Vita patches on this repository's `main` branch; original upstream `main` is preserved on `master` and its documentation is kept in [README.upstream.md](README.upstream.md)).
+  (pinned as a submodule at `engine/MikuPan`).
 - **[Mikompilation/Himuro](https://github.com/Mikompilation/Himuro)** — the
   100% matching PS2 decompilation of the original game, which MikuPan ports.
   Every byte of the original executable matches.
@@ -24,6 +24,8 @@ Further reading:
 
 - [docs/00-audit-mikupan.md](docs/00-audit-mikupan.md) — initial technical
   audit of MikuPan for PS Vita feasibility.
+- [docs/01-architecture.md](docs/01-architecture.md) — frozen PS Vita
+  architecture and the spike roadmap.
 - [DECISIONS.md](DECISIONS.md) — architecture and spike decision log.
 
 ## Current Status
@@ -38,12 +40,13 @@ with real-hardware benchmarks measured on a PS Vita at **444 / 222 MHz**:
 | Pause menu (`Triangle`) | **59.6 FPS** (locked 60 FPS, 4.5 ms) |
 | RmlUi menus (Load / Options) | **54.6 – 59.8 FPS** (9.0 ms) |
 | In-game chapters (Prologue through Night 4) | **47.5 – 50.2 FPS** (12.6 – 15.6 ms CPU) |
-| Himuro Courtyard (`R016`, `672×384` internal) | **36.3 FPS** (41.1 FPS at `512×288`) |
-| Camera Obscura hardware depth occlusion (`sceGxmSetVisibilityBuffer`) | **PASS** (`vis=1, occ=0`, 0 stalls) |
+| Himuro Courtyard (`R016`) | **41.1 FPS** |
 | Static `.bss` footprint | **44.18 MiB** (within the 45 MiB gate, `ATTRIBUTE2=12` extended memory) |
 
 ### Remaining work
 
+- Hardware `sceGxm` visibility-test validation of the Camera Obscura
+  ghost depth-occlusion path.
 - End-to-end save/load and FMV QA on `ux0:`.
 - A full playthrough QA pass over all chapters and endings.
 - PAL/EU (`SLES-50821`) SELF build (US ships first).
@@ -61,10 +64,27 @@ with real-hardware benchmarks measured on a PS Vita at **444 / 222 MHz**:
    - the optional `MOVIE/` folder (beside the two files) to play cutscenes;
    - `IMG_TEX.BIN`, pre-baked once by the desktop MikuPan build from the same
      game data.
-3. Run the game. Saves are written to `ux0:data/MikuPan/saves/` with atomic
-   `.tmp` / `.bak` crash-safe writes, and PS2 save transfer (memory card,
-   PSU/MAX/XPS/SPS/CBS) is supported through the same codec as upstream
-   MikuPan.
+3. Run the game.
+
+Where the game looks for its files:
+
+| File | Location |
+| --- | --- |
+| `IMG_HD.BIN` + `IMG_BD.BIN` | The first folder holding both: `ux0:data/MikuPan/`, then `ux0:data/MikuPan/game/`, then `ux0:data/Mikompilation/MikuPan/`. Paths set in `mikupan.ini` (`iso_path`, `img_hd_path` / `img_bd_path`, `data_folder`) are checked before these. |
+| `MOVIE/` | Beside the `IMG_HD.BIN` / `IMG_BD.BIN` that were found. |
+| `IMG_TEX.BIN` | `ux0:data/Mikompilation/MikuPan/`, then `ux0:data/MikuPan/`, then `ux0:data/MikuPan/game/`. |
+| `mikupan.ini` (settings) | `ux0:data/Mikompilation/MikuPan/` |
+| Saves | `ux0:data/Mikompilation/MikuPan/BASLUS-20388zero0/` |
+| Logs | `ux0:data/MikuPan/logs/boot.log` and `watchdog.txt` |
+
+Saves are written with atomic `.tmp` / `.bak` crash-safe writes, and PS2
+save transfer (memory card, PSU/MAX/XPS/SPS/CBS) is supported through the
+same codec as upstream MikuPan.
+
+Normal boots skip the self-tests (ILP32 contract tests, FFmpeg MPEG-2 probe,
+16 MiB storage read benchmark). Create an empty
+`ux0:data/MikuPan/run_diag.flag` to run them and log the results to
+`boot.log`.
 
 ## Controls
 
@@ -136,9 +156,9 @@ environment, CMake 3.25+, Ninja, and Python 3.
 ```text
 vita/               PS Vita port: sceGxm backend, platform layer, shaders,
                     Vita CMake build (MikuPanVita.vpk)
-src/, sdk/, cmake/  MikuPan engine source (from Mikompilation/MikuPan + PS Vita patches)
-tools/              Build & asset tooling (FFmpeg cross-build, .gxp shader
-                    compiler, image checker, upstream font/SGD tools)
+engine/MikuPan/     Pinned PS Vita fork of Mikompilation/MikuPan (submodule)
+tools/              Build & QA tooling (FFmpeg cross-build, .gxp shader
+                    compiler, image checker, autotest harness)
 docs/               Technical audit and frozen architecture documents
 DECISIONS.md        Architecture and spike decision log
 ```

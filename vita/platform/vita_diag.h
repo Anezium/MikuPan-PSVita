@@ -9,6 +9,7 @@ typedef struct MikuPan_StartupConfig {
     int use_gxm_presenter;
     int run_ilp32_tests;
     int run_ffmpeg_probe;
+    int run_storage_probe;
     int enable_census;
     int enable_audio;
     int max_frames;

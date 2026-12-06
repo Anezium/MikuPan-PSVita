@@ -76,7 +76,7 @@ static void LogTimingSummary(const char *label, const std::vector<uint32_t> &sam
                     (unsigned)p50, (unsigned)p95, (unsigned)p99, (unsigned)v.back());
 }
 
-static void ProbeStorageAndCardSpeed(void)
+static void ProbeStorageAndCardSpeed(int run_read_benchmark)
 {
 #ifdef __vita__
     SceIoDevInfo devinfo;
@@ -94,10 +94,16 @@ static void ProbeStorageAndCardSpeed(void)
     if (pref)
         SDL_free(pref);
 
+    if (!run_read_benchmark)
+        return;
+
     /* Measure sequential card read throughput & > 2 GiB seek if an archive/ISO exists. */
     const char *candidates[] = {
         "ux0:data/MikuPan/game/Fatal Frame (USA).iso",
+        "ux0:data/MikuPan/IMG_BD.BIN",
         "ux0:data/MikuPan/game/IMG_BD.BIN",
+        "ux0:data/Mikompilation/MikuPan/IMG_BD.BIN",
+        "ux0:data/MikuPan/IMG_TEX.BIN",
         "ux0:data/Mikompilation/MikuPan/IMG_TEX.BIN"
     };
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i)
@@ -227,7 +233,7 @@ int main(int argc, char **argv)
 #endif
 
     MikuPan_DiagMarker("fs_probe");
-    ProbeStorageAndCardSpeed();
+    ProbeStorageAndCardSpeed(cfg.run_storage_probe);
     const MikuPanHost::Engine &engine = GetCompiledEngine();
     MikuPan_DiagLog("Compiled engine: region=%s file_count=%d message_file=%d base_dir=%s",
                     engine.region == MikuPanHost::Region::EU ? "EU" : "US",
@@ -396,7 +402,9 @@ int main(int argc, char **argv)
     }
     else
     {
-        MikuPan_DiagLog("Missing or mismatched game data (expected %s under %s).",
+        MikuPan_DiagLog("Missing or mismatched game data: expected %s IMG_HD.BIN + IMG_BD.BIN in %s/ "
+                        "(also searched ux0:data/MikuPan/game/, ux0:data/Mikompilation/MikuPan/ and the "
+                        "data_folder / iso_path set in ux0:data/Mikompilation/MikuPan/mikupan.ini).",
                         engine.region == MikuPanHost::Region::EU ? "EU (SLES-50821)" : "US (SLUS-20388)",
                         cfg.data_dir);
         if (presenter_ok && cfg.presenter_flips > 0)

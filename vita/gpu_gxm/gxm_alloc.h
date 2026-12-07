@@ -17,6 +17,7 @@ struct GxmLinearHeap
     uint8_t *base = nullptr;
     size_t capacity = 0;
     size_t used = 0;
+    size_t peak = 0;
     bool gpu_mapped = false;
 
     struct Block
@@ -58,6 +59,7 @@ struct GxmLinearHeap
         base = (uint8_t *)ptr;
         capacity = size_bytes;
         used = 0;
+        peak = 0;
         gpu_mapped = true;
         blocks.clear();
         blocks.push_back({0, size_bytes, true});
@@ -79,6 +81,7 @@ struct GxmLinearHeap
         base = nullptr;
         capacity = 0;
         used = 0;
+        peak = 0;
         blocks.clear();
     }
 
@@ -113,9 +116,27 @@ struct GxmLinearHeap
             blocks[i].size = want;
             blocks[i].free = false;
             used += want;
+            if (used > peak)
+                peak = used;
             return base + aligned_off;
         }
         return nullptr;
+    }
+
+    void Stats(size_t *largest_free, size_t *free_blocks) const
+    {
+        size_t largest = 0;
+        size_t count = 0;
+        for (const auto &block : blocks)
+        {
+            if (!block.free)
+                continue;
+            if (block.size > largest)
+                largest = block.size;
+            ++count;
+        }
+        *largest_free = largest;
+        *free_blocks = count;
     }
 
     bool Owns(const void *ptr) const

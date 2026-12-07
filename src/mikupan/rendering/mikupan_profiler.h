@@ -312,18 +312,16 @@ class MikuPan_VitaSectionTimer
 {
 public:
     explicit MikuPan_VitaSectionTimer(int section)
-#ifdef __vita__
+#if defined(__vita__) && defined(MIKUPAN_VITA_PERF_PROFILE)
         : section_(section), start_us_(MikuPan_VitaSectionNowUs())
 #endif
     {
-#ifndef __vita__
         (void)section;
-#endif
     }
 
     ~MikuPan_VitaSectionTimer()
     {
-#ifdef __vita__
+#if defined(__vita__) && defined(MIKUPAN_VITA_PERF_PROFILE)
         MikuPan_VitaSectionAccumulate(section_, start_us_);
 #endif
     }
@@ -332,7 +330,7 @@ public:
     MikuPan_VitaSectionTimer& operator=(const MikuPan_VitaSectionTimer&) = delete;
 
 private:
-#ifdef __vita__
+#if defined(__vita__) && defined(MIKUPAN_VITA_PERF_PROFILE)
     int section_;
     unsigned int start_us_;
 #endif

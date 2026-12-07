@@ -140,10 +140,13 @@ struct GxmPerfCounters
     uint64_t meshcache_inserts_prev = 0;
     /* Draws issued inside the mirror reflection pass (MirrorRender). */
     uint64_t mirror_draws = 0;
-    /* Default uniform buffer images copied to the GPU (uu=) and copies that
-     * fell back to the libgxm reserve because the uniform ring was full (ur=). */
+    /* Default uniform buffer images copied to the GPU (uu=), the highest
+     * uniform ring offset a frame reached (uni_hwm=), and copies that fell
+     * back to the libgxm reserve because the uniform ring was full (ur=,
+     * uni_fallback=). */
     uint64_t uniform_uploads = 0;
-    uint64_t uniform_fallbacks = 0;
+    size_t uni_hwm = 0;
+    uint64_t uni_fallback = 0;
     /* Copies MikuPan_GPUCopyTexture actually ran, per MikuPan_ScreenCopyReason
      * (cpr=aura/pdef/finder/deform/other; anything that names no reason, such
      * as the renderer's own copies, is "other"), and screen-copy draws served
@@ -185,7 +188,7 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
              " | bu=%.0f tu=%.0f tc=%.0f rd=%.0f lb=%u mc=%llu | cpy=%.1fms cs=%.1f"
              " | mir=%.0f uu=%.0f ur=%.0f"
              " | cpr=%.1f/%.1f/%.1f/%.1f/%.1f csp=%.1f ro=%llu fin=%llu/%.1fms"
-             " | bu_kb=%.1f dp=%.2fms dg=%.2fms",
+             " | bu_kb=%.1f dp=%.2fms dg=%.2fms | uni_hwm=%lu uni_fallback=%llu",
              (double)g_perf.opaque_fast_draws * inv,
              (double)g_perf.opaque_draws * inv,
              (double)g_perf.cutout_draws * inv,
@@ -207,7 +210,7 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
              (double)g_perf.copies_skipped * inv,
              (double)g_perf.mirror_draws * inv,
              (double)g_perf.uniform_uploads * inv,
-             (double)g_perf.uniform_fallbacks * inv,
+             (double)g_perf.uni_fallback * inv,
              (double)g_perf.copy_reasons[1] * inv,
              (double)g_perf.copy_reasons[2] * inv,
              (double)g_perf.copy_reasons[3] * inv,
@@ -221,7 +224,9 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
              (double)(g_perf.draw_prep_ticks >= g_perf.draw_prep_scene_ticks
                           ? g_perf.draw_prep_ticks - g_perf.draw_prep_scene_ticks
                           : 0) * inv * tick_ms,
-             (double)g_perf.draw_gxm_ticks * inv * tick_ms);
+             (double)g_perf.draw_gxm_ticks * inv * tick_ms,
+             (unsigned long)g_perf.uni_hwm,
+             (unsigned long long)g_perf.uni_fallback);
     for (int i = 0; i < kCopyReasonCount; ++i)
         g_perf.copy_reasons[i] = 0;
     g_perf.copies_phase_reused = 0;
@@ -229,7 +234,8 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
     g_perf.gpu_finish_ticks = 0;
     g_perf.mirror_draws = 0;
     g_perf.uniform_uploads = 0;
-    g_perf.uniform_fallbacks = 0;
+    g_perf.uni_hwm = 0;
+    g_perf.uni_fallback = 0;
     g_perf.copy_scene_ticks = 0;
     g_perf.copies_skipped = 0;
     g_perf.buffer_uploads = 0;
@@ -285,6 +291,21 @@ static size_t g_ring_offset = 0;
 static GxmLinearHeap g_cdram_heap;
 static GxmLinearHeap g_lpddr_heap;
 
+extern "C" void MikuPan_GxmLogHeaps(const char *tag)
+{
+    constexpr double to_mib = 1.0 / (1024.0 * 1024.0);
+    size_t cdram_largest, cdram_free, lpddr_largest, lpddr_free;
+    g_cdram_heap.Stats(&cdram_largest, &cdram_free);
+    g_lpddr_heap.Stats(&lpddr_largest, &lpddr_free);
+    MikuPan_DiagLog("gxm_heap[%s] cdram used=%.1f/%.1f peak=%.1f lfree=%.1f fb=%lu"
+                    " | lpddr used=%.1f/%.1f peak=%.1f lfree=%.1f fb=%lu (MiB)",
+                    tag,
+                    g_cdram_heap.used * to_mib, g_cdram_heap.capacity * to_mib,
+                    g_cdram_heap.peak * to_mib, cdram_largest * to_mib, (unsigned long)cdram_free,
+                    g_lpddr_heap.used * to_mib, g_lpddr_heap.capacity * to_mib,
+                    g_lpddr_heap.peak * to_mib, lpddr_largest * to_mib, (unsigned long)lpddr_free);
+}
+
 /* Shared sequential 16-bit index buffer for DrawArrays (up to 65535 verts) */
 static uint16_t *g_seq_indices = nullptr;
 /* Shared zeroed vertex stream fallback when a mesh has no vertex color buffer uploaded */
@@ -314,6 +335,12 @@ static void *AllocGpuMem(size_t bytes, bool prefer_cdram, size_t align, bool *ou
     }
     p = g_lpddr_heap.Alloc(bytes, align);
     *out_is_cdram = false;
+    static uint32_t last_heap_log_frame = 0U - 300U;
+    if (prefer_cdram && g_frame_index - last_heap_log_frame >= 300U)
+    {
+        last_heap_log_frame = g_frame_index;
+        MikuPan_GxmLogHeaps(p ? "cdram_fallback" : "alloc_failed");
+    }
     return p;
 }
 
@@ -1303,7 +1330,7 @@ static void InvalidateDrawCache()
  * This replaces a buffer reserve plus one sceGxmSetUniformDataF call per
  * parameter on every draw. If the ring is missing or full, the draw falls
  * back to sceGxmReserve*DefaultUniformBuffer and copies the image there. */
-static constexpr size_t kUniRingSliceBytes = 384U * 1024U;
+static constexpr size_t kUniRingSliceBytes = 768U * 1024U;
 static SceUID g_uni_ring_uid = -1;
 static uint8_t *g_uni_ring_base = nullptr;
 static size_t g_uni_ring_offset = 0;
@@ -1472,7 +1499,7 @@ static void UniCommit(UniformImage &u, bool fragment)
                             : sceGxmReserveVertexDefaultUniformBuffer(g_ctx, &rb);
     if (rc == 0 && rb)
         memcpy(rb, u.image, u.size);
-    ++g_perf.uniform_fallbacks;
+    ++g_perf.uni_fallback;
     /* The reserved block belongs to libgxm's ring: never rebind it later. */
     u.gpu_copy = nullptr;
     *bound = nullptr;
@@ -2311,6 +2338,7 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
 {
     if (!g_gxm_inited || !g_shaders_loaded || g_bound_vao == 0 || g_bound_vao >= kMaxVaos || !g_vaos[g_bound_vao].used)
         return false;
+#ifdef MIKUPAN_VITA_PERF_PROFILE
     bool scene_ok;
     if (!g_in_scene || g_pending_clear_color || g_pending_clear_depth)
     {
@@ -2322,6 +2350,9 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
     {
         scene_ok = BeginActiveScene();
     }
+#else
+    const bool scene_ok = BeginActiveScene();
+#endif
     if (!scene_ok)
         return false;
 
@@ -3331,6 +3362,7 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     g_white_tex_id = MikuPan_GPUCreateTextureRGBA8(1, 1, &kWhitePx, 4, 0, 0);
 
     MikuPan_DiagLogMemoryAndClocks("gxm_after_init");
+    MikuPan_GxmLogHeaps("gxm_after_init");
     return 1;
 }
 
@@ -3534,6 +3566,8 @@ void MikuPan_GPUEndFrame(void)
         PerfAddTicks(g_perf.swap_wait_ticks, st0, SDL_GetPerformanceCounter());
         g_front_idx = g_back_idx;
         g_back_idx = (g_back_idx + 1) % kDispBuffers;
+        if (g_uni_ring_frame == g_frame_index && g_uni_ring_offset > g_perf.uni_hwm)
+            g_perf.uni_hwm = g_uni_ring_offset;
         ++g_frame_index;
     }
 }
@@ -4849,6 +4883,7 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
     ++g_stats.draw_arrays_calls;
     g_stats.total_vertices += (uint64_t)count;
 
+#ifdef MIKUPAN_VITA_PERF_PROFILE
     /* Sprites, glyphs and fullscreen passes all come through here; time them
      * into draw= like DrawElements, or 2D-heavy frames (menus) read ~0. */
     struct DrawTimer
@@ -4870,6 +4905,7 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
             }
         }
     } draw_timer;
+#endif
 
     GxmVsId vs;
     GxmFsId fs;
@@ -4889,7 +4925,9 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
             idx[i * 2 + 0] = (uint16_t)(first + i);
             idx[i * 2 + 1] = (uint16_t)(first + i + 1);
         }
+#ifdef MIKUPAN_VITA_PERF_PROFILE
         draw_timer.tg = SDL_GetPerformanceCounter();
+#endif
         sceGxmDraw(g_ctx, SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16, idx, seg_idx_count);
         return;
     }
@@ -4900,7 +4938,9 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
          * for 16-bit indexed sprite/untex streams, g_seq_indices + first works directly! */
         if (vao->pipeline_type == UV4_COLOUR4_POSITION4 || vao->pipeline_type == COLOUR4_POSITION4)
         {
+#ifdef MIKUPAN_VITA_PERF_PROFILE
             draw_timer.tg = SDL_GetPerformanceCounter();
+#endif
             sceGxmDraw(g_ctx, PrimFromGL(gl_mode), SCE_GXM_INDEX_FORMAT_U16,
                        g_seq_indices + first, (unsigned int)count);
         }
@@ -4911,7 +4951,9 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
                 return;
             for (int i = 0; i < count; ++i)
                 u32[i] = (uint32_t)(first + i);
+#ifdef MIKUPAN_VITA_PERF_PROFILE
             draw_timer.tg = SDL_GetPerformanceCounter();
+#endif
             sceGxmDraw(g_ctx, PrimFromGL(gl_mode), SCE_GXM_INDEX_FORMAT_U32, u32, (unsigned int)count);
         }
     }
@@ -4924,7 +4966,9 @@ void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_in
     ++g_stats.draw_elements_calls;
     g_stats.total_vertices += (uint64_t)count;
 
+#ifdef MIKUPAN_VITA_PERF_PROFILE
     const uint64_t dt0 = SDL_GetPerformanceCounter();
+#endif
     GxmVsId vs;
     GxmFsId fs;
     VaoEntry *vao = nullptr;
@@ -4938,10 +4982,14 @@ void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_in
     const SceGxmIndexFormat fmt = (gl_index_type == GL_UNSIGNED_SHORT)
                                       ? SCE_GXM_INDEX_FORMAT_U16
                                       : SCE_GXM_INDEX_FORMAT_U32;
+#ifdef MIKUPAN_VITA_PERF_PROFILE
     const uint64_t dtg = SDL_GetPerformanceCounter();
+#endif
     sceGxmDraw(g_ctx, PrimFromGL(gl_mode), fmt, idx_ptr, (unsigned int)count);
+#ifdef MIKUPAN_VITA_PERF_PROFILE
     PerfAddTicks(g_perf.draw_prep_ticks, dt0, dtg);
     PerfAddTicks(g_perf.draw_gxm_ticks, dtg, SDL_GetPerformanceCounter());
+#endif
 }
 
 /* --- Uniforms & Shaders --------------------------------------------------- */

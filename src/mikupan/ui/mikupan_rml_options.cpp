@@ -258,7 +258,9 @@ enum PanelKind
 {
     PANEL_NONE = -1,
     PANEL_CALIBRATION = 0,
+#ifndef __vita__
     PANEL_CRT = 1,
+#endif
 };
 
 enum CaptureKind
@@ -354,10 +356,12 @@ struct OptionsState
     float calibration_gamma = 1.0f;
     float calibration_contrast = 1.0f;
     float calibration_shadow_depth = 1.0f;
+#ifndef __vita__
     int calibration_hdr = 0;
     float calibration_paper_white = 203.0f;
     float calibration_peak = 1000.0f;
     MikuPan_ConfigCrt crt = {};
+#endif
     bool panel_dirty_before = false;
 };
 
@@ -990,15 +994,19 @@ void OpenPanel(int kind)
         g_opt.calibration_gamma = MikuPan_GetGamma();
         g_opt.calibration_contrast = MikuPan_GetContrast();
         g_opt.calibration_shadow_depth = MikuPan_GetShadowDepth();
+#ifndef __vita__
         g_opt.calibration_hdr = MikuPan_IsHdrEnabled();
         g_opt.calibration_paper_white = MikuPan_GetHdrPaperWhite();
         g_opt.calibration_peak = MikuPan_GetHdrPeakLuminance();
+#endif
     }
+#ifndef __vita__
     else
     {
         const MikuPan_ConfigCrt* crt = MikuPan_GetCrtSettings();
         g_opt.crt = crt != nullptr ? *crt : MikuPan_ConfigCrt();
     }
+#endif
 
     g_opt.panel_kind = kind;
     g_opt.panels[static_cast<size_t>(kind)].selected = -1;
@@ -1061,14 +1069,18 @@ void CancelPanel(void)
         MikuPan_SetGamma(g_opt.calibration_gamma);
         MikuPan_SetContrast(g_opt.calibration_contrast);
         MikuPan_SetShadowDepth(g_opt.calibration_shadow_depth);
+#ifndef __vita__
         MikuPan_SetHdrEnabled(g_opt.calibration_hdr);
         MikuPan_SetHdrPaperWhite(g_opt.calibration_paper_white);
         MikuPan_SetHdrPeakLuminance(g_opt.calibration_peak);
+#endif
     }
+#ifndef __vita__
     else if (g_opt.panel_kind == PANEL_CRT)
     {
         MikuPan_SetCrtSettings(&g_opt.crt);
     }
+#endif
     g_opt.dirty = g_opt.panel_dirty_before;
     PlayCancel();
     ClosePanel();
@@ -1115,6 +1127,7 @@ void RefreshLevels(void)
  *  Settings the rows need a little help with.
  * ------------------------------------------------------------------------ */
 
+#ifndef __vita__
 int WindowModeIndex(void)
 {
     return MikuPan_GetWindowMode() == MIKUPAN_WINDOW_WINDOWED ? 0 : 1;
@@ -1124,6 +1137,7 @@ bool IsWindowed(void)
 {
     return MikuPan_GetWindowMode() == MIKUPAN_WINDOW_WINDOWED;
 }
+#endif
 
 int CurrentDpadMovementUsesSubjective(void)
 {
@@ -1159,6 +1173,7 @@ void SeedMovementStyleOverride(void)
     MikuPan_SetMovementStyleOverrideEnabled(1);
 }
 
+#ifndef __vita__
 bool HdrOn(void)
 {
     return MikuPan_IsHdrEnabled() != 0;
@@ -1169,6 +1184,7 @@ bool CrtOn(void)
     const MikuPan_ConfigCrt* crt = MikuPan_GetCrtSettings();
     return crt != nullptr && crt->enabled != 0;
 }
+#endif
 
 std::string RenderSizeNote(void)
 {
@@ -1201,6 +1217,7 @@ std::string TailOf(const std::string& text, size_t max_bytes)
 
 void ApplyDeferred(Row& row);
 
+#ifndef __vita__
 Row DisplayChoice(const char* label, Text help, std::function<int()> count,
                   std::function<const char*(int)> name,
                   std::function<int()> get, std::function<void(int)> set)
@@ -1210,12 +1227,33 @@ Row DisplayChoice(const char* label, Text help, std::function<int()> count,
     row.deferred = true;
     return row;
 }
+#endif
+
+void AddCameraObscuraRows(std::vector<Row>& rows)
+{
+    rows.push_back(Heading("Camera Obscura"));
+    rows.push_back(Choice(
+        "Finder Surround", Fixed("Choose the area outside the Camera Obscura frame."),
+        {"Black", "Blur"},
+        [] {
+            return mikupan_configuration.renderer.finder_viewport_mask_mode
+                           == MIKUPAN_FINDER_VIEWPORT_MASK_BLACK
+                       ? 0
+                       : 1;
+        },
+        [](int index) {
+            mikupan_configuration.renderer.finder_viewport_mask_mode =
+                index == 0 ? MIKUPAN_FINDER_VIEWPORT_MASK_BLACK
+                           : MIKUPAN_FINDER_VIEWPORT_MASK_BLUR;
+        }));
+}
 
 Page DisplayPage(void)
 {
     Page page{"display", "Display", {}};
     std::vector<Row>& rows = page.rows;
 
+#ifndef __vita__
     {
         Row mode = Choice(
             "Display Mode", Fixed("Windowed or borderless fullscreen."),
@@ -1236,6 +1274,7 @@ Page DisplayPage(void)
             [] { return MikuPan_GetSelectedWindowSizeOption(); },
             [](int index) { (void) MikuPan_SelectWindowSizeOption(index); }),
         IsWindowed));
+#endif
     rows.push_back(Toggle(
         "VSync", Fixed("Synchronise presentation to the display refresh."),
         [] { return MikuPan_IsVsync() != 0; },
@@ -1268,6 +1307,10 @@ Page DisplayPage(void)
         Fixed("Open a scene preview with all image controls in one place."),
         "Adjust", [] { OpenPanel(PANEL_CALIBRATION); }));
 
+#ifdef __vita__
+    /// The Graphics page holds nothing else on PS Vita.
+    AddCameraObscuraRows(rows);
+#else
     rows.push_back(Heading("HDR"));
     rows.push_back(Toggle(
         "HDR Output",
@@ -1287,9 +1330,11 @@ Page DisplayPage(void)
                [](float nits) { MikuPan_SetHdrPeakLuminance(nits); },
                Format("%.0f nits")),
         HdrOn));
+#endif
     return page;
 }
 
+#ifndef __vita__
 Page GraphicsPage(void)
 {
     Page page{"graphics", "Graphics", {}};
@@ -1363,21 +1408,7 @@ Page GraphicsPage(void)
         [] { return MikuPan_GetSelectedDitherModeOption(); },
         [](int index) { (void) MikuPan_SelectDitherModeOption(index); }));
 
-    rows.push_back(Heading("Camera Obscura"));
-    rows.push_back(Choice(
-        "Finder Surround", Fixed("Choose the area outside the Camera Obscura frame."),
-        {"Black", "Blur"},
-        [] {
-            return mikupan_configuration.renderer.finder_viewport_mask_mode
-                           == MIKUPAN_FINDER_VIEWPORT_MASK_BLACK
-                       ? 0
-                       : 1;
-        },
-        [](int index) {
-            mikupan_configuration.renderer.finder_viewport_mask_mode =
-                index == 0 ? MIKUPAN_FINDER_VIEWPORT_MASK_BLACK
-                           : MIKUPAN_FINDER_VIEWPORT_MASK_BLUR;
-        }));
+    AddCameraObscuraRows(rows);
 
     rows.push_back(Heading("Video Filters"));
     {
@@ -1392,6 +1423,7 @@ Page GraphicsPage(void)
     }
     return page;
 }
+#endif
 
 Page AudioPage(void)
 {
@@ -1450,6 +1482,7 @@ Page GamePage(void)
         "Mirror Stone Indicator", Fixed("Show a Mirror Stone icon next to the filament."),
         [] { return MikuPan_MirrorStoneHudEnabled() != 0; },
         [](bool on) { MikuPan_SetMirrorStoneHudEnabled(on ? 1 : 0); }));
+#ifndef __vita__
     rows.push_back(Toggle(
         "Auto-hide Cursor", Fixed("Hide the mouse cursor after 5 seconds of inactivity."),
         [] { return mikupan_configuration.cursor_auto_hide_enabled != 0; },
@@ -1471,6 +1504,7 @@ Page GamePage(void)
                1.5f, 0.05f, [] { return MikuPan_GetUiFontScale(); },
                [](float scale) { MikuPan_SetUiFontScale(scale); }, Format("%.2fx")),
         1.0f));
+#endif
 
     rows.push_back(Heading("Album"));
     rows.push_back(Toggle(
@@ -1479,6 +1513,7 @@ Page GamePage(void)
         [] { return mikupan_configuration.album_photo_png_export_enabled != 0; },
         [](bool on) { mikupan_configuration.album_photo_png_export_enabled = on ? 1 : 0; }));
 
+#ifndef __vita__
     rows.push_back(Heading("Files"));
     {
         Row disc = Action(
@@ -1526,6 +1561,7 @@ Page GamePage(void)
         };
         rows.push_back(std::move(folder));
     }
+#endif
     return page;
 }
 
@@ -1590,10 +1626,18 @@ Page SpecialPage(void)
 const char* ButtonLabel(int index)
 {
     static const char* const kLabels[MIKUPAN_CONTROLLER_LOGICAL_COUNT] = {
+#ifdef __vita__
+        // The built-in pad has no stick clicks or triggers. Rear touch does not emulate them.
+        "Triangle", "Cross", "Square", "Circle",
+        "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right",
+        "R3 (external controller)", "Select", "Start", "L3 (external controller)",
+        "R", "L2 (external controller)", "R2 (external controller)", "L",
+#else
         "Triangle", "Cross / Confirm", "Square", "Circle / Cancel",
         "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right",
         "R3 / Right Stick", "Select", "Start / Pause", "L3 / Left Stick",
         "R1 / RB", "L2 / LT", "R2 / RT", "L1 / LB",
+#endif
     };
     return kLabels[index];
 }
@@ -1609,6 +1653,13 @@ std::string GyroHelp(void)
     MikuPan_FinderGyroStatus status;
     MikuPan_FinderGyroGetStatus(&status);
     const char* state = "Its drift is learned whenever it lies still.";
+#ifdef __vita__
+    if (status.active != 0 && status.calibration < 1.0f)
+    {
+        state = "Lay the console flat and keep it still.";
+    }
+    return T("Aim the Camera Obscura by moving the console.") + " " + T(state);
+#else
     if (status.has_gamepad == 0)
     {
         state = "No controller is connected.";
@@ -1623,6 +1674,7 @@ std::string GyroHelp(void)
     }
     return T("Aim the raised Camera Obscura by moving the controller, alongside the stick.")
            + " " + T(state);
+#endif
 }
 
 Page ControlsPage(void)
@@ -1632,7 +1684,11 @@ Page ControlsPage(void)
 
     rows.push_back(Heading("Movement Style"));
     rows.push_back(Choice(
+#ifdef __vita__
+        "D-Pad",
+#else
         "D-Pad / Arrow Keys",
+#endif
         Fixed("Objective walks Miku where you push, as the camera sees it. Subjective turns her and walks forward."),
         {"Objective", "Subjective"}, [] { return CurrentDpadMovementUsesSubjective(); },
         [](int subjective) {
@@ -1640,7 +1696,11 @@ Page ControlsPage(void)
             MikuPan_SetCustomActionProfileDpadSubjectiveMove(subjective);
         }));
     rows.push_back(Choice(
+#ifdef __vita__
+        "Left Stick",
+#else
         "Left Stick / WASD",
+#endif
         Fixed("Objective walks Miku where you push, as the camera sees it. Subjective turns her and walks forward."),
         {"Objective", "Subjective"}, [] { return CurrentStickMovementUsesSubjective(); },
         [](int subjective) {
@@ -1672,18 +1732,26 @@ Page ControlsPage(void)
                                                    : MIKUPAN_CAMERA_ACTIVATION_HOLD);
         }));
 
+#ifdef __vita__
+    rows.push_back(Heading("Sticks"));
+#else
     rows.push_back(Heading("Controller"));
     rows.push_back(Toggle(
         "Controller Rumble", Fixed("Let the controller shake when the game calls for it."),
         [] { return MikuPan_ControllerRumbleEnabled() != 0; },
         [](bool on) { MikuPan_SetControllerRumbleEnabled(on ? 1 : 0); }));
+#endif
     static const char* const kInvertLabels[MIKUPAN_STICK_COUNT] = {
         "Invert Move X", "Invert Move Y", "Invert Aim X", "Invert Aim Y",
     };
     for (int i = 0; i < MIKUPAN_STICK_COUNT; i++)
     {
         rows.push_back(Toggle(
+#ifdef __vita__
+            kInvertLabels[i], Fixed("Reverse this stick axis."),
+#else
             kInvertLabels[i], Fixed("Reverse this stick axis on the controller."),
+#endif
             [i] { return mikupan_stick_controller_map[i].invert != 0; },
             [i](bool on) { mikupan_stick_controller_map[i].invert = on ? 1 : 0; }));
     }
@@ -1694,7 +1762,11 @@ Page ControlsPage(void)
         [](bool on) { MikuPan_SetFinderGyroEnabled(on ? 1 : 0); }));
     rows.push_back(When(
         Neutral(Slider("Gyro Sensitivity",
+#ifdef __vita__
+                       Fixed("1.00x turns the view as far as the console turns."),
+#else
                        Fixed("1.00x turns the view as far as the controller turns."),
+#endif
                        MIKUPAN_FINDER_GYRO_SENSITIVITY_MIN,
                        MIKUPAN_FINDER_GYRO_SENSITIVITY_MAX, 0.1f,
                        [] { return MikuPan_FinderGyroSensitivity(); },
@@ -1704,7 +1776,11 @@ Page ControlsPage(void)
         GyroOn));
     rows.push_back(When(
         Choice("Turn With",
+#ifdef __vita__
+               Fixed("Yaw: point the console left and right. Roll: tip it sideways like a wheel."),
+#else
                Fixed("Yaw: point the controller left and right. Roll: tip it sideways like a wheel."),
+#endif
                {"Yaw", "Roll"}, [] { return MikuPan_FinderGyroTurnAxis(); },
                [](int axis) { MikuPan_SetFinderGyroTurnAxis(axis); }),
         GyroOn));
@@ -1720,7 +1796,11 @@ Page ControlsPage(void)
         GyroOn));
     rows.push_back(When(
         Action("Recalibrate Gyro",
+#ifdef __vita__
+               Fixed("Forget the learned drift. Lay the console flat and keep it still to learn it again."),
+#else
                Fixed("Forget the learned drift; set the controller down and keep it still to learn it again."),
+#endif
                "Recalibrate", [] { MikuPan_FinderGyroRecalibrate(); }),
         GyroOn));
     rows.push_back(When(
@@ -1733,7 +1813,11 @@ Page ControlsPage(void)
 
     rows.push_back(Heading(""));
     rows.push_back(Action(
+#ifdef __vita__
+        "Defaults", Fixed("Restore all controls."),
+#else
         "Defaults", Fixed("Restore keyboard, mouse, and controller bindings."),
+#endif
         "Restore", [] {
             ConfirmOpen(T("Restore every control and binding to its default?"), "",
                         [] {
@@ -1745,6 +1829,7 @@ Page ControlsPage(void)
     return page;
 }
 
+#ifndef __vita__
 Row KeyboardStickRow(const char* label, int stick, bool positive)
 {
     return Binding(
@@ -1871,6 +1956,7 @@ Page ControllerPage(void)
     return page;
 }
 
+#endif
 Page CalibrationPanel(void)
 {
     Page page{"calibration", "Image Calibration", {}};
@@ -1897,6 +1983,7 @@ Page CalibrationPanel(void)
                0.0f, 2.0f, 0.05f, [] { return MikuPan_GetShadowDepth(); },
                [](float value) { MikuPan_SetShadowDepth(value); }, Format("%.2f")),
         1.0f));
+#ifndef __vita__
     rows.push_back(Toggle(
         "HDR Output",
         Fixed("Use extended-linear HDR presentation when the display supports it."),
@@ -1911,6 +1998,7 @@ Page CalibrationPanel(void)
                100.0f, 4000.0f, 50.0f, [] { return MikuPan_GetHdrPeakLuminance(); },
                [](float nits) { MikuPan_SetHdrPeakLuminance(nits); }, Format("%.0f")),
         HdrOn));
+#endif
 
     rows.push_back(Heading(""));
     rows.push_back(Action(
@@ -1919,9 +2007,11 @@ Page CalibrationPanel(void)
             MikuPan_SetGamma(1.0f);
             MikuPan_SetContrast(1.0f);
             MikuPan_SetShadowDepth(1.0f);
+#ifndef __vita__
             MikuPan_SetHdrEnabled(0);
             MikuPan_SetHdrPaperWhite(203.0f);
             MikuPan_SetHdrPeakLuminance(1000.0f);
+#endif
             MarkDirty();
         }));
     rows.push_back(Action("Done", Fixed("Keep these values. Back puts them all back as they were."),
@@ -1929,6 +2019,7 @@ Page CalibrationPanel(void)
     return page;
 }
 
+#ifndef __vita__
 Page CrtPanel(void)
 {
     Page page{"crt", "CRT Filter", {}};
@@ -1960,6 +2051,7 @@ Page CrtPanel(void)
                           "OK", KeepPanel));
     return page;
 }
+#endif
 
 /* ---------------------------------------------------------------------------
  *  Building the document.
@@ -2045,17 +2137,23 @@ void BuildPages(void)
 {
     g_opt.pages.clear();
     g_opt.pages.push_back(DisplayPage());
+#ifndef __vita__
     g_opt.pages.push_back(GraphicsPage());
+#endif
     g_opt.pages.push_back(AudioPage());
     g_opt.pages.push_back(GamePage());
     g_opt.pages.push_back(ControlsPage());
+#ifndef __vita__
     g_opt.pages.push_back(KeyboardPage());
     g_opt.pages.push_back(ControllerPage());
+#endif
     g_opt.pages.push_back(SpecialPage());
 
     g_opt.panels.clear();
     g_opt.panels.push_back(CalibrationPanel());
+#ifndef __vita__
     g_opt.panels.push_back(CrtPanel());
+#endif
 
     std::string tabs;
     std::string pages;
@@ -2891,6 +2989,18 @@ void Listener::ProcessEvent(Rml::Event& event)
 
 std::string PadButtonName(SDL_GamepadButton button)
 {
+#ifdef __vita__
+    switch (button)
+    {
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return T(ButtonLabel(MIKUPAN_CONTROLLER_L1));
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return T(ButtonLabel(MIKUPAN_CONTROLLER_R1));
+        case SDL_GAMEPAD_BUTTON_SOUTH: return T(ButtonLabel(MIKUPAN_CONTROLLER_CROSS));
+        case SDL_GAMEPAD_BUTTON_EAST: return T(ButtonLabel(MIKUPAN_CONTROLLER_CIRCLE));
+        case SDL_GAMEPAD_BUTTON_WEST: return T(ButtonLabel(MIKUPAN_CONTROLLER_SQUARE));
+        case SDL_GAMEPAD_BUTTON_NORTH: return T(ButtonLabel(MIKUPAN_CONTROLLER_TRIANGLE));
+        default: break;
+    }
+#endif
     SDL_Gamepad* gp = MikuPan_GetController();
     if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER
         || button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)

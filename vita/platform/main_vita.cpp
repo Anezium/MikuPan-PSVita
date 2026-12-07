@@ -154,6 +154,7 @@ static void ProbeStorageAndCardSpeed(int run_read_benchmark)
 
 #ifdef MIKUPAN_USE_GXM_BACKEND
 extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frames);
+extern "C" void MikuPan_GxmLogHeaps(const char *tag);
 #endif
 extern "C" void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames);
 
@@ -330,6 +331,7 @@ int main(int argc, char **argv)
                     {
                         MikuPan_DiagLog("%s", sect);
                     }
+                    MikuPan_GxmLogHeaps("perf");
 #else
                     MikuPan_DiagLog("perf frame=%d fps=%.1f work_avg=%.2f ms draws/f=%.1f",
                                     f, fps, avg_work_ms, draws_pf);

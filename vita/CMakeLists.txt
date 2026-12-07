@@ -17,6 +17,7 @@ endif()
 set(MIKUPAN_PLATFORM "${_default_platform}" CACHE STRING "Target platform: vita or host")
 set(MIKUPAN_REGION "US" CACHE STRING "Single compiled region: US or EU")
 set(MIKUPAN_GPU_BACKEND "null" CACHE STRING "GPU backend: null (Spike 1) or gxm (Spike 2+)")
+option(MIKUPAN_VITA_PERF_PROFILE "Per-draw and per-mesh timers" ON)
 set(MIKUPAN_SANITIZE "" CACHE STRING "Host sanitizers, e.g. address,undefined")
 set(FFV_DEPS_DIR "$ENV{HOME}/vita-j0/fatal-frame/deps" CACHE PATH "Out-of-tree pinned dependency cache")
 set(MIKUPAN_RW_PIN "0x81780000" CACHE STRING "Explicit .init_array start address for Vita ELF (RX end + >=256 KiB)")
@@ -256,6 +257,7 @@ target_compile_definitions(${ENGINE_LIB} PRIVATE
     ${REGION_SINGLE_DEF}
     MIKUPAN_NO_SDL_GPU=1
     MIKUPAN_BOUNDED_MESH_SCRATCH=1
+    $<$<BOOL:${MIKUPAN_VITA_PERF_PROFILE}>:MIKUPAN_VITA_PERF_PROFILE=1>
     SDL_MAIN_NOIMPL=1
 )
 if(MIKUPAN_REGION STREQUAL "EU")
@@ -329,6 +331,7 @@ target_compile_definitions(${HOST_EXEC_NAME} PRIVATE
     MIKUPAN_NAMESPACE=Engine${MIKUPAN_REGION}
     ${REGION_SINGLE_DEF}
     MIKUPAN_NO_SDL_GPU=1
+    $<$<BOOL:${MIKUPAN_VITA_PERF_PROFILE}>:MIKUPAN_VITA_PERF_PROFILE=1>
 )
 if(MIKUPAN_REGION STREQUAL "EU")
     target_compile_definitions(${HOST_EXEC_NAME} PRIVATE BUILD_EU_VERSION=1)

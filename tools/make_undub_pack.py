@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a slim undub folder for the PS Vita from the Japanese disc.
+"""Build a slim undub folder for the PS Vita and optionally bake its texture pack.
 
 The undub (engine/MikuPan/src/mikupan/io/mikupan_undub.cpp) reads only the
 archive entries listed in mikupan_undub_data.h from the Japanese disc, Zero
@@ -11,9 +11,10 @@ result passes the same checks as the whole disc and is much smaller.
 Input: the disc image (.iso) or a folder holding IMG_HD.BIN and IMG_BD.BIN.
 Output: a folder to copy to ux0:data/MikuPan/undub/.
 
-IMG_TEX_UNDUB.BIN (IMG_TEX_EU_UNDUB.BIN for the EU build) records the archive
-layout it was baked from. Bake it with desktop MikuPan pointed at the folder
-this tool writes, not at the disc, or the Vita rejects it.
+Pass --bake LOCAL_DATA to bake with sgdstitch. LOCAL_DATA is the EU or US game
+data folder (or ISO) used on the Vita. Copy IMG_TEX_EU_UNDUB.BIN (EU) or
+IMG_TEX_UNDUB.BIN (US) to ux0:data/MikuPan/. The pack matches only that game
+data and the slim folder this run writes, not the full Japanese disc.
 
 Never write the output inside a Git checkout: it is game data.
 """
@@ -24,14 +25,21 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SECTOR = 0x800
+JP_SECTOR_BASE = 0x100000
+JP_OFFSET = JP_SECTOR_BASE * SECTOR
+MAX_ARCHIVE_SIZE = 0xFFFFFFFF
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DATA_HEADER = (REPO_ROOT / "engine" / "MikuPan" / "src" / "mikupan" / "io"
-               / "mikupan_undub_data.h")
+ENGINE_SRC = REPO_ROOT / "engine" / "MikuPan" / "src"
+DATA_HEADER = ENGINE_SRC / "mikupan" / "io" / "mikupan_undub_data.h"
+NAMES_HEADER = ENGINE_SRC / "os" / "eeiop" / "cdvd" / "fnameee.h"
 MOVIE_FOLDERS = ("MOVIE", "MOVIE2")
+PACK_NAMES = {"EU": "IMG_TEX_EU_UNDUB.BIN", "US": "IMG_TEX_UNDUB.BIN"}
 
 
 def load_undub_table(header):
@@ -39,13 +47,57 @@ def load_undub_table(header):
     count = re.search(r"#define\s+MIKUPAN_UNDUB_JP_FILE_COUNT\s+(\d+)", text)
     if count is None:
         sys.exit(f"MIKUPAN_UNDUB_JP_FILE_COUNT not found in {header}")
-    table = text[text.index("mikupan_undub_files[]"):]
-    table = table[:table.index("};")]
-    entries = re.findall(
-        r"\{\s*\w+\s*,\s*(\d+)\s*,\s*MIKUPAN_UNDUB_(\w+)\s*\}", table)
-    if not entries:
-        sys.exit(f"No undub entries found in {header}")
-    return int(count.group(1)), entries
+    table = re.search(r"mikupan_undub_files\[\]\s*=\s*\{(.*?)\};", text, re.S)
+    if table is None:
+        sys.exit(f"Undub entry table not found in {header}")
+    row = r"\{\s*(\w+)\s*,\s*(\d+)\s*,\s*MIKUPAN_UNDUB_(\w+)\s*\}\s*,?"
+    body = table.group(1)
+    entries = [(symbol, int(jp), kind)
+               for symbol, jp, kind in re.findall(row, body)]
+    if not entries or re.sub(row, "", body).strip():
+        sys.exit(f"Cannot parse undub entries in {header}")
+    file_count = int(count.group(1))
+    if any(jp >= file_count for _, jp, _ in entries):
+        sys.exit(f"Japanese entry number out of range in {header}")
+    return file_count, entries
+
+
+def load_name_tables(header):
+    text = header.read_text(encoding="ascii")
+    regions = re.search(r"^#ifdef[ \t]+BUILD_EU_VERSION\s*$(.*?)"
+                        r"^#else\s*$(.*?)^#endif\b", text, re.M | re.S)
+    if regions is None:
+        sys.exit(f"EU and US name tables not found in {header}")
+    tables = {}
+    for region, section in zip(("EU", "US"), regions.groups()):
+        table = re.fullmatch(r"\s*char\s*\*\s*file_name\[\]\s*=\s*\{(.*?)\};\s*",
+                             section, re.S)
+        name = r'"([^"\\\n]+)"'
+        if table is None or not re.fullmatch(
+                rf"\s*(?:{name}\s*,\s*)*{name}\s*,?\s*", table.group(1)):
+            sys.exit(f"Cannot parse the {region} name table in {header}")
+        tables[region] = re.findall(name, table.group(1))
+    return tables
+
+
+def resolve_undub_pairs(entries, names, region):
+    # The enum name is the uppercased basename with dots replaced by underscores.
+    by_symbol = {}
+    for no, path in enumerate(names):
+        symbol = path.rsplit("/", 1)[-1].upper().replace(".", "_")
+        by_symbol.setdefault(symbol, []).append(no)
+    pairs = []
+    seen = set()
+    for symbol, jp, _ in entries:
+        matches = by_symbol.get(symbol, [])
+        if len(matches) != 1:
+            sys.exit(f"{symbol} has {len(matches)} matches in the {region} name table")
+        no = matches[0]
+        if no in seen:
+            sys.exit(f"{symbol} occurs more than once in the undub table")
+        seen.add(no)
+        pairs.append((no, jp))
+    return pairs
 
 
 class IsoImage:
@@ -125,13 +177,16 @@ class _Slice:
 class _Plain:
     def __init__(self, path):
         self.file = open(path, "rb")
-        self.size = os.path.getsize(path)
+        self.size = os.fstat(self.file.fileno()).st_size
 
     def read_at(self, offset, size):
         if offset + size > self.size:
             sys.exit("Read past the end of a file")
         self.file.seek(offset)
-        return self.file.read(size)
+        data = self.file.read(size)
+        if len(data) != size:
+            sys.exit(f"Unexpected end of {self.file.name}")
+        return data
 
 
 def find_in_folder(folder, name):
@@ -191,6 +246,98 @@ def copy_stream(reader, dst, chunk=8 << 20):
         pos += size
 
 
+def open_local_archive(path, output, entries):
+    if not path.exists():
+        sys.exit(f"Local game data path does not exist: {path}")
+    local = Source(path.resolve())
+    if local.folder is not None and (local.folder == output
+                                     or (output.exists() and output.samefile(local.folder))):
+        sys.exit("Refusing to write the slim archive into the local game data folder")
+    hd = local.open("IMG_HD.BIN")
+    bd = local.open("IMG_BD.BIN")
+    if hd is None or bd is None:
+        sys.exit("IMG_HD.BIN and IMG_BD.BIN were not found in the local game data")
+    if not 0 < bd.size <= JP_OFFSET:
+        sys.exit(f"Local IMG_BD.BIN must be nonempty and at most {JP_OFFSET} bytes")
+    tables = load_name_tables(NAMES_HEADER)
+    regions = [region for region, names in tables.items() if hd.size == len(names) * 8]
+    if len(regions) != 1:
+        expected = ", ".join(f"{r}: {len(names)} entries" for r, names in tables.items())
+        sys.exit(f"Local IMG_HD.BIN size ({hd.size} bytes) does not identify a "
+                 f"single region ({expected})")
+    region = regions[0]
+    pairs = resolve_undub_pairs(entries, tables[region], region)
+    return region, pairs, bytearray(hd.read_at(0, hd.size)), bd
+
+
+def verify_pack(path, hd, bd_size):
+    # PackHeader in mikupan_bake_format.h.
+    with path.open("rb") as pack:
+        header = pack.read(128)
+        if len(header) != 128 or header[:4] != b"MPTX":
+            sys.exit("Baked pack has an invalid MPTX header")
+        entry_count, = struct.unpack_from("<I", header, 0x14)
+        hd_offset, hd_size, source_bd_size, pack_size = struct.unpack_from(
+            "<QI4xQQ", header, 0x28)
+        if entry_count != len(hd) // 8:
+            sys.exit(f"Baked pack has {entry_count} entries, expected {len(hd) // 8}")
+        if pack_size != os.fstat(pack.fileno()).st_size:
+            sys.exit("Baked pack size does not match its header")
+        if source_bd_size != bd_size:
+            sys.exit(f"Baked pack records IMG_BD.BIN as {source_bd_size} bytes, "
+                     f"expected {bd_size}")
+        if hd_size != len(hd) or hd_offset + hd_size > pack_size:
+            sys.exit("Baked pack has an invalid embedded IMG_HD.BIN range")
+        pack.seek(hd_offset)
+        if pack.read(hd_size) != hd:
+            sys.exit("Baked pack's embedded IMG_HD.BIN does not match the merged archive")
+    print(f"Pack verified: MPTX, {entry_count} entries, merged HD matches, "
+          f"merged BD {bd_size} bytes, pack {pack_size} bytes")
+
+
+def bake_pack(slim, pack_out, sgdstitch, keep_merged, local_archive):
+    region, pairs, hd, local_bd = local_archive
+    jp_hd = (slim / "IMG_HD.BIN").read_bytes()
+    jp_bd = _Plain(slim / "IMG_BD.BIN")
+    bd_size = JP_OFFSET + jp_bd.size
+    if bd_size > MAX_ARCHIVE_SIZE:
+        sys.exit(f"Merged IMG_BD.BIN would exceed {MAX_ARCHIVE_SIZE} bytes")
+    for no, jp in pairs:
+        start, length = struct.unpack_from("<II", jp_hd, jp * 8)
+        struct.pack_into("<II", hd, no * 8, start + JP_SECTOR_BASE, length)
+
+    pack_out.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="undub-merged-", dir=pack_out))
+    merged_hd, merged_bd = work / "IMG_HD.BIN", work / "IMG_BD.BIN"
+    merged_ready = False
+    try:
+        merged_hd.write_bytes(hd)
+        with merged_bd.open("wb") as dst:
+            copy_stream(local_bd, dst)
+            # The unwritten gap reads as zeros without taking up disk space.
+            dst.seek(JP_OFFSET)
+            copy_stream(jp_bd, dst)
+        merged_ready = True
+        print(f"Baking {region} undub texture pack with sgdstitch", flush=True)
+        with tempfile.TemporaryDirectory(prefix="bake-", dir=work) as staged:
+            command = [sgdstitch, "bake", str(merged_hd), str(merged_bd),
+                       "--names", str(NAMES_HEADER), "--out", staged]
+            try:
+                subprocess.run(command, check=True)
+            except subprocess.CalledProcessError as exc:
+                sys.exit(f"sgdstitch bake failed (exit code {exc.returncode})")
+            baked = Path(staged) / "IMG_TEX.BIN"
+            verify_pack(baked, hd, bd_size)
+            pack = pack_out / PACK_NAMES[region]
+            baked.replace(pack)
+    finally:
+        if keep_merged and merged_ready:
+            print(f"Merged archive kept in {work}")
+        else:
+            shutil.rmtree(work)
+    print(f"Pack written to {pack}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("source", type=Path,
@@ -201,7 +348,17 @@ def main():
     ap.add_argument("--no-movies", action="store_true",
                     help="leave the Japanese movies out (the release's own "
                          "movies play instead)")
+    ap.add_argument("--bake", type=Path, metavar="LOCAL_DATA",
+                    help="bake the undub texture pack for this EU or US data folder or ISO")
+    ap.add_argument("--sgdstitch", metavar="PATH",
+                    help="sgdstitch executable (default: find sgdstitch in PATH)")
+    ap.add_argument("--pack-out", type=Path, metavar="DIR",
+                    help="folder for the pack (default: parent of the slim folder)")
+    ap.add_argument("--keep-merged", action="store_true",
+                    help="keep the merged archive in a subfolder of the pack folder")
     args = ap.parse_args()
+    if args.bake is None and (args.sgdstitch or args.pack_out or args.keep_merged):
+        ap.error("--sgdstitch, --pack-out and --keep-merged require --bake")
 
     if not args.source.exists():
         sys.exit(f"Source path does not exist: {args.source}")
@@ -214,6 +371,16 @@ def main():
         sys.exit(f"Refusing to write game data inside the Git checkout {repo}")
 
     file_count, entries = load_undub_table(DATA_HEADER)
+    if args.bake is not None:
+        pack_out = args.pack_out.resolve() if args.pack_out else output.parent
+        repo = inside_git_checkout(pack_out)
+        if repo is not None:
+            sys.exit(f"Refusing to write game data inside the Git checkout {repo}")
+        sgdstitch = shutil.which(args.sgdstitch or "sgdstitch")
+        if sgdstitch is None:
+            sys.exit("sgdstitch executable not found: use --sgdstitch PATH or add it to PATH")
+        local_archive = open_local_archive(args.bake, output, entries)
+
     src = Source(source)
 
     hd_reader = src.open("IMG_HD.BIN")
@@ -227,7 +394,7 @@ def main():
     if bd_reader.size % SECTOR != 0:
         sys.exit("IMG_BD.BIN is incomplete")
 
-    wanted = sorted({int(no) for no, _ in entries})
+    wanted = sorted({jp for _, jp, _ in entries})
     output.mkdir(parents=True, exist_ok=True)
 
     new_hd = bytearray(file_count * 8)
@@ -272,7 +439,7 @@ def main():
                 movie_count += 1
 
     kinds = {}
-    for _, kind in entries:
+    for _, _, kind in entries:
         kinds[kind.lower()] = kinds.get(kind.lower(), 0) + 1
     bd_size = (output / "IMG_BD.BIN").stat().st_size
     mib = 1024 * 1024
@@ -283,10 +450,19 @@ def main():
     print(f"Movies       : {movie_count} files, {movie_bytes / mib:.1f} MiB")
     print(f"Total        : {(bd_size + len(new_hd) + movie_bytes) / mib:.1f} MiB")
     print(f"Written to {output}")
-    print("Next: bake the undub texture pack with desktop MikuPan pointed at "
-          "this folder, then copy the folder to ux0:data/MikuPan/undub/ and "
-          "the pack to ux0:data/MikuPan/.")
+    if args.bake is not None:
+        bake_pack(output, pack_out, sgdstitch, args.keep_merged, local_archive)
+        print("Next: copy the slim folder to ux0:data/MikuPan/undub/ and the pack "
+              "to ux0:data/MikuPan/. The pack only matches this slim folder, "
+              "not the full Japanese disc.")
+    else:
+        print("Next: use --bake LOCAL_DATA with sgdstitch to bake a pack for this "
+              "slim folder, not the full Japanese disc. Copy the slim folder to "
+              "ux0:data/MikuPan/undub/ and the pack to ux0:data/MikuPan/.")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except OSError as exc:
+        sys.exit(str(exc))

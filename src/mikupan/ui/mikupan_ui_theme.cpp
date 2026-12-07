@@ -23,7 +23,7 @@ const char* const MikuPan_UiThemeLabels[MIKUPAN_UI_THEME_COUNT] = {
 
 const char* const MikuPan_UiFontLabels[MIKUPAN_UI_FONT_COUNT] = {
     "ImGui Default Monospace",
-    "Century Old Style",
+    "C059 Roman",
     "Zapf Chancery",
 };
 
@@ -185,7 +185,7 @@ static void MikuPan_LoadUiFonts(void)
     }
 
     ui_fonts[1] = MikuPan_LoadUiFontTtf(
-        "resources/fonts/CenturyOldStyle.ttf", ui_font_regular_size);
+        "resources/fonts/C059-Roman.ttf", ui_font_regular_size);
 
     if (ui_fonts[1] == NULL)
     {

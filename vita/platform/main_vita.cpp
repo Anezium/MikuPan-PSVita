@@ -15,7 +15,12 @@
 #include <vector>
 
 #ifdef __vita__
+#include "mikupan/bake/mikupan_bake_format.h"
+#include "mikupan/io/mikupan_file.h"
 #include "mikupan/io/mikupan_vita_paths.h"
+#include "mikupan/mikupan_config.h"
+#include <filesystem>
+#include <memory>
 #include <psp2/io/devctl.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/power.h>
@@ -36,6 +41,182 @@ static const MikuPanHost::Engine &GetCompiledEngine(void)
     return MikuPanHost::GetUsEngine();
 #endif
 }
+
+enum class BootDataProblem { None, MissingGame, WrongRegion, TexturePack };
+
+struct BootRegion
+{
+    const char *code;
+    const char *disc_id;
+    const char *title;
+    const char *disc_title;
+    const char *pack;
+    const char *undub_pack;
+    int archive_entries;
+    int message_entry;
+};
+
+static const BootRegion &GetBootRegion(MikuPanHost::Region region)
+{
+    // Archive counts and message entries come from fnameee.h and enums.h.
+    static constexpr BootRegion eu = {"EU", "SLES-50821", "PROJECT ZERO", "Project Zero",
+                                      "IMG_TEX_EU.BIN", "IMG_TEX_EU_UNDUB.BIN", 2169, 40};
+    static constexpr BootRegion us = {"US", "SLUS-20388", "FATAL FRAME", "Fatal Frame",
+                                      "IMG_TEX.BIN", "IMG_TEX_UNDUB.BIN", 1897, 20};
+    return region == MikuPanHost::Region::EU ? eu : us;
+}
+
+struct BootMessage
+{
+    const char *lines[8];
+    int count = 0;
+    char details[2][57];
+
+    BootMessage(BootDataProblem problem, const BootRegion &required, const BootRegion &found)
+    {
+        lines[count++] = required.title;
+        lines[count++] = "";
+        if (problem == BootDataProblem::WrongRegion)
+        {
+            snprintf(details[0], sizeof(details[0]), "Found %s data (%s).", found.code, found.disc_id);
+            snprintf(details[1], sizeof(details[1]), "This build needs the %s disc (%s).",
+                     required.code, required.disc_id);
+            lines[count++] = details[0];
+            lines[count++] = details[1];
+        }
+        else if (problem == BootDataProblem::TexturePack)
+        {
+            snprintf(details[0], sizeof(details[0]), "%s is missing or does not match", required.pack);
+            lines[count++] = details[0];
+            lines[count++] = "your game data.";
+            lines[count++] = "Bake it on PC and copy it to ux0:data/MikuPan/";
+            lines[count++] = "(see the README).";
+        }
+        else
+        {
+            snprintf(details[0], sizeof(details[0]), "%s disc (%s) to ux0:data/MikuPan/",
+                     required.disc_title, required.disc_id);
+            snprintf(details[1], sizeof(details[1]), "and add %s (see the README).", required.pack);
+            lines[count++] = "Game data not found.";
+            lines[count++] = "Copy IMG_HD.BIN and IMG_BD.BIN from your own";
+            lines[count++] = details[0];
+            lines[count++] = details[1];
+        }
+        lines[count++] = "";
+        lines[count++] = "Press X or START to exit.";
+    }
+};
+
+#ifdef __vita__
+using BootStream = std::unique_ptr<SDL_IOStream, decltype(&SDL_CloseIO)>;
+
+static BootStream OpenArchive(const char *name)
+{
+    return BootStream(static_cast<SDL_IOStream *>(MIKUPAN_NAMESPACE::MikuPan_OpenDataFile(name)),
+                      SDL_CloseIO);
+}
+
+static bool ReadBootData(SDL_IOStream *file, int64_t offset, void *data, size_t size)
+{
+    return MIKUPAN_NAMESPACE::MikuPan_ReadOpenDataFile(file, offset, data, size);
+}
+
+struct BootArchiveEntry
+{
+    uint32_t sector;
+    uint32_t size;
+
+    uint64_t Offset() const { return uint64_t(sector) * 2048; }
+};
+static_assert(sizeof(BootArchiveEntry) == 8);
+
+static bool HasOtherRegionData(const BootRegion &other)
+{
+    // A single-region engine rejects the other release in find_game_data().
+    // Recognize it here for the error screen only, without selecting it.
+    const auto index = OpenArchive("IMG_HD.BIN");
+    const auto archive = OpenArchive("IMG_BD.BIN");
+    const size_t index_size = other.archive_entries * sizeof(BootArchiveEntry);
+    if (!index || !archive || SDL_GetIOSize(index.get()) != int64_t(index_size))
+        return false;
+    const int64_t archive_size = SDL_GetIOSize(archive.get());
+    std::vector<BootArchiveEntry> entries(other.archive_entries);
+    if (archive_size <= 0 || !ReadBootData(index.get(), 0, entries.data(), index_size))
+        return false;
+    for (const auto &entry : entries)
+    {
+        if (entry.Offset() + entry.size > uint64_t(archive_size))
+            return false;
+    }
+
+    // As in CheckGameData, check the message bank to reject mismatched archives.
+    const auto &message = entries[other.message_entry];
+    uint32_t offsets[512 / sizeof(uint32_t)];
+    uint32_t table_size;
+    if (message.size < sizeof(table_size) ||
+        !ReadBootData(archive.get(), message.Offset(), &table_size, sizeof(table_size)) ||
+        table_size < 200 || table_size > sizeof(offsets) || table_size > message.size ||
+        table_size % sizeof(uint32_t) != 0 ||
+        !ReadBootData(archive.get(), message.Offset(), offsets, table_size))
+        return false;
+    return std::all_of(offsets, offsets + table_size / sizeof(uint32_t),
+                       [&](uint32_t offset) { return offset >= table_size && offset <= message.size; });
+}
+
+static std::string FindBootPack(const char *name)
+{
+    // Preserve the loader's preference for the root pack over game/.
+    std::error_code ec;
+    std::string path = std::string(MIKUPAN_VITA_DATA_ROOT "/") + name;
+    if (std::filesystem::is_regular_file(path, ec))
+        return path;
+    path = std::string(MIKUPAN_VITA_DATA_ROOT "/game/") + name;
+    return std::filesystem::is_regular_file(path, ec) ? path : std::string();
+}
+
+static bool HasMatchingTexturePack(const BootRegion &region, int entry_count)
+{
+    using namespace MIKUPAN_NAMESPACE::MikuPanBake;
+
+    // The undub can use its own virtual archive and pack with no base pack.
+    // Leave selection and fallback to the engine in that case.
+    if (MIKUPAN_NAMESPACE::mikupan_configuration.undub_enabled &&
+        !FindBootPack(region.undub_pack).empty())
+        return true;
+
+    const std::string path = FindBootPack(region.pack);
+    const BootStream pack(path.empty() ? nullptr : SDL_IOFromFile(path.c_str(), "rb"), SDL_CloseIO);
+    const int64_t pack_size = pack ? SDL_GetIOSize(pack.get()) : -1;
+    PackHeader header{};
+    if (pack_size < int64_t(sizeof(header)) ||
+        !ReadBootData(pack.get(), 0, &header, sizeof(header)) ||
+        memcmp(header.magic, kPackMagic, sizeof(kPackMagic)) != 0 ||
+        header.version != kPackVersion || header.pack_size != uint64_t(pack_size))
+        return false;
+
+    const auto fits = [pack_size](uint64_t offset, uint64_t size) {
+        return offset <= uint64_t(pack_size) && size <= uint64_t(pack_size) - offset;
+    };
+    const auto index = OpenArchive("IMG_HD.BIN");
+    const auto archive = OpenArchive("IMG_BD.BIN");
+    const size_t index_size = entry_count * sizeof(BootArchiveEntry);
+    if (!index || !archive || SDL_GetIOSize(index.get()) != int64_t(index_size) ||
+        SDL_GetIOSize(archive.get()) != int64_t(header.source_bd_size) ||
+        header.entry_count != uint32_t(entry_count) || header.source_hd_size != index_size ||
+        !fits(header.source_hd_offset, index_size))
+        return false;
+
+    // Compare archive identity before engine.init, without starting the
+    // disabled Vita baker. The per-entry probes are left to the engine's own
+    // check: they cost about a thousand card reads and only catch an archive
+    // with the same index and size as the one the pack was baked from.
+    std::vector<BootArchiveEntry> entries(entry_count);
+    std::vector<BootArchiveEntry> baked_entries(entry_count);
+    return ReadBootData(index.get(), 0, entries.data(), index_size) &&
+           ReadBootData(pack.get(), header.source_hd_offset, baked_entries.data(), index_size) &&
+           memcmp(entries.data(), baked_entries.data(), index_size) == 0;
+}
+#endif
 
 /* Host callbacks required by engine_api.h (no runtime region switching on Vita). */
 namespace MikuPanHost
@@ -261,29 +442,48 @@ int main(int argc, char **argv)
                     engine.file_count(), engine.message_file, engine.base_directory());
 
     MikuPanHost::Region found_region = engine.region;
-    const bool has_data = engine.find_game_data(&found_region);
-    MikuPan_DiagLog("find_game_data -> %d (region=%s)",
-                    has_data ? 1 : 0,
-                    found_region == MikuPanHost::Region::EU ? "EU" : "US");
-
-    int presenter_ok = 0;
-#ifndef MIKUPAN_USE_GXM_BACKEND
-    if (cfg.use_gxm_presenter)
+    bool has_data = engine.find_game_data(&found_region);
+#ifdef __vita__
+    if (!has_data)
     {
-        MikuPan_DiagMarker("gpu_init");
-        presenter_ok = MikuPan_BootPresenterInit();
-        MikuPan_DiagLog("BootPresenterInit -> %d", presenter_ok);
+        const auto other = engine.region == MikuPanHost::Region::EU ? MikuPanHost::Region::US
+                                                                    : MikuPanHost::Region::EU;
+        if (HasOtherRegionData(GetBootRegion(other)))
+        {
+            has_data = true;
+            found_region = other;
+        }
     }
-#else
-    if (!has_data && cfg.use_gxm_presenter)
+#endif
+    const BootRegion &required = GetBootRegion(engine.region);
+    const BootRegion &found = GetBootRegion(found_region);
+    MikuPan_DiagLog("find_game_data -> %d (region=%s)",
+                    has_data ? 1 : 0, found.code);
+
+    BootDataProblem boot_problem = !has_data ? BootDataProblem::MissingGame
+        : found_region != engine.region ? BootDataProblem::WrongRegion : BootDataProblem::None;
+#ifdef __vita__
+    if (boot_problem == BootDataProblem::None)
     {
-        MikuPan_DiagMarker("gpu_init");
-        presenter_ok = MikuPan_BootPresenterInit();
-        MikuPan_DiagLog("BootPresenterInit -> %d", presenter_ok);
+        MikuPan_DiagMarker("texture_pack_preflight");
+        if (!HasMatchingTexturePack(required, engine.file_count()))
+            boot_problem = BootDataProblem::TexturePack;
     }
 #endif
 
-    if (has_data && found_region == engine.region)
+    int presenter_ok = 0;
+    if (cfg.use_gxm_presenter
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        && boot_problem != BootDataProblem::None
+#endif
+    )
+    {
+        MikuPan_DiagMarker("gpu_init");
+        presenter_ok = MikuPan_BootPresenterInit();
+        MikuPan_DiagLog("BootPresenterInit -> %d", presenter_ok);
+    }
+
+    if (boot_problem == BootDataProblem::None)
     {
         MikuPan_DiagMarker("engine_start");
         /* Hand off the existing Vita window so SDL_AppInit reuses it. */
@@ -443,12 +643,13 @@ int main(int argc, char **argv)
     }
     else
     {
-        MikuPan_DiagLog("Missing or mismatched game data: expected %s IMG_HD.BIN + IMG_BD.BIN in %s/ "
-                        "(also searched the game/ subfolder and paths set in "
-                        "ux0:data/MikuPan/mikupan.ini).",
-                        engine.region == MikuPanHost::Region::EU ? "EU (SLES-50821)" : "US (SLUS-20388)",
-                        cfg.data_dir);
-        if (presenter_ok && cfg.presenter_flips > 0)
+        const BootMessage message(boot_problem, required, found);
+        for (int i = 0; i < message.count; ++i)
+        {
+            if (message.lines[i][0] != '\0')
+                MikuPan_DiagLog("%s", message.lines[i]);
+        }
+        if (presenter_ok)
         {
             MikuPan_DiagSetWatchdogArmed(0);
             SDL_Gamepad *pad = nullptr;
@@ -475,7 +676,9 @@ int main(int argc, char **argv)
                 probe_len = SDL_ReadIO(resume_probe_io, probe_before, sizeof(probe_before));
             }
 #endif
-            for (int f = 0; f < cfg.presenter_flips; ++f)
+            int f = 0;
+            bool redraw = true;
+            for (;;)
             {
                 uint32_t cur_epoch = MikuPan_PowerGetResumeEpoch();
                 if (cur_epoch != seen_resume_epoch)
@@ -494,28 +697,42 @@ int main(int argc, char **argv)
                     MikuPan_DiagLog("power_resume_observed epoch=%u flip=%d io_reopen_probe=%d",
                                     (unsigned)cur_epoch, f, probe_ok);
                     MikuPan_DiagSetWatchdogArmed(0);
+                    redraw = true;
                 }
-                SDL_Event ev;
-                while (SDL_PollEvent(&ev))
+
+                // The display keeps scanning out the message while we wait for input.
+                if (redraw && !MikuPan_PowerIsSuspended())
                 {
-                    if (ev.type == SDL_EVENT_GAMEPAD_ADDED && !pad)
-                    {
-                        pad = SDL_OpenGamepad(ev.gdevice.which);
-                        MikuPan_DiagLog("SDL_OpenGamepad(added %u) -> %p",
-                                        (unsigned)ev.gdevice.which, (void *)pad);
-                    }
-                    else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
-                             ev.gbutton.button == SDL_GAMEPAD_BUTTON_START)
-                    {
-                        MikuPan_DiagLog("pad_exit_start flip=%d", f);
-                        f = cfg.presenter_flips;
+                    if (!MikuPan_BootPresenterShowMessage(message.lines, message.count, f))
                         break;
-                    }
+                    if (f++ == 0)
+                        MikuPan_DiagMarker("swap");
+                    redraw = false;
                 }
-                if (!MikuPan_BootPresenterFlip(f))
+
+                SDL_Event ev;
+                if (!SDL_WaitEventTimeout(&ev, 16))
+                    continue;
+                if (ev.type == SDL_EVENT_GAMEPAD_ADDED && !pad)
+                {
+                    pad = SDL_OpenGamepad(ev.gdevice.which);
+                    MikuPan_DiagLog("SDL_OpenGamepad(added %u) -> %p",
+                                    (unsigned)ev.gdevice.which, (void *)pad);
+                }
+                else if (ev.type == SDL_EVENT_GAMEPAD_REMOVED && pad &&
+                         ev.gdevice.which == SDL_GetGamepadID(pad))
+                {
+                    SDL_CloseGamepad(pad);
+                    pad = nullptr;
+                }
+                else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                         (ev.gbutton.button == SDL_GAMEPAD_BUTTON_START ||
+                          ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH))
+                {
+                    MikuPan_DiagLog("pad_exit_%s flip=%d",
+                                    ev.gbutton.button == SDL_GAMEPAD_BUTTON_START ? "start" : "cross", f);
                     break;
-                if (f == 0)
-                    MikuPan_DiagMarker("swap");
+                }
             }
             if (pad)
                 SDL_CloseGamepad(pad);

@@ -7,7 +7,7 @@ Verifies PS Vita Spike 1 ELF / VELF / VPK gates (docs/01-architecture.md):
   - Exactly one 0x02000000 ps2_virtual_ram arena
   - Zero cross-region symbols (no EngineEU in US, no EngineUS in EU)
   - Zero forbidden SDL display/renderer/dialog imports
-  - No game assets in VPK allowlist
+  - Required UI resources in the VPK and no disc data or excluded resources
 """
 
 import argparse
@@ -149,17 +149,11 @@ def main():
             if hits:
                 failures.append(f"Forbidden SDL symbol referenced by engine lib: {sym}")
 
-    if args.vpk and Path(args.vpk).exists():
-        bad_exts = (".iso", ".bin", ".pss", ".suprx", ".skprx")
-        with zipfile.ZipFile(args.vpk) as zf:
-            names = zf.namelist()
-            print(f"[image] VPK entries  : {len(names)} ({Path(args.vpk).stat().st_size:,} B)")
-            for n in names:
-                low = n.lower()
-                if low == "eboot.bin" or low.startswith("sce_sys/"):
-                    continue
-                if low.endswith(bad_exts) or "img_hd" in low or "img_bd" in low or "img_tex" in low:
-                    failures.append(f"Disallowed file in VPK: {n}")
+    if args.vpk:
+        if Path(args.vpk).is_file():
+            failures.extend(check_vpk(Path(args.vpk), args.region))
+        else:
+            failures.append(f"VPK does not exist: {args.vpk}")
 
     if failures:
         print("\n[image] GATE FAILED:")
@@ -168,6 +162,40 @@ def main():
         sys.exit(1)
 
     print("[image] ALL ELF/VELF/VPK GATES PASSED.")
+
+
+def check_vpk(path, region):
+    failures = []
+    with zipfile.ZipFile(path) as zf:
+        names = zf.namelist()
+    print(f"[image] VPK entries  : {len(names)} ({path.stat().st_size:,} B)")
+    required = [
+        "resources/rml/title.rml",
+        "resources/fonts/C059-Roman.ttf",
+        "resources/fonts/URW Chancery L Medium Italic U.ttf",
+    ]
+    subtitles = "resources/text/english_subtitles.po"
+    if region == "EU":
+        required.append(subtitles)
+    for name in required:
+        count = names.count(name)
+        if count != 1:
+            failures.append(f"Expected exactly one {name} in VPK, found {count}")
+    if region == "US" and subtitles in names:
+        failures.append(f"EU subtitle file present in US VPK: {subtitles}")
+
+    excluded = {"centuryoldstyle.ttf", "mikupan.ini"}
+    hd_atlas = re.compile(r"resources/fonts/[0-9a-f]{64}(?:/|$)")
+    bad_exts = (".iso", ".bin", ".pss", ".suprx", ".skprx")
+    for name in names:
+        low = name.lower().rstrip("/")
+        if low.rsplit("/", 1)[-1] in excluded or hd_atlas.match(low):
+            failures.append(f"Disallowed resource in VPK: {name}")
+        if low == "eboot.bin" or low.startswith("sce_sys/"):
+            continue
+        if low.endswith(bad_exts) or "img_hd" in low or "img_bd" in low or "img_tex" in low:
+            failures.append(f"Disallowed file in VPK: {name}")
+    return failures
 
 
 if __name__ == "__main__":

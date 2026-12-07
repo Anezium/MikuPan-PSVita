@@ -427,15 +427,48 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
             list(APPEND _vpk_extra_files FILE "${_gxp}" "shaders/${_gxp_name}")
         endforeach()
     endif()
-    # The EU build's English subtitles (mikupan_textoverride.cpp) are read
-    # from app0:/resources/text/english_subtitles.po: without it the EU build
-    # plays English cutscenes and the undub's Japanese voices with none.
-    # The US release has no subtitle track, so its VPK leaves it out.
+    # Stage only the resources used by the port. Pass the entire directory
+    # as one entry because the VitaSDK macro splits paths on spaces.
+    set(_resources_src "${UPSTREAM_ROOT}/resources")
+    set(_resources_stage "${CMAKE_BINARY_DIR}/vpk_stage/resources")
+    file(GLOB_RECURSE _rml_resources LIST_DIRECTORIES false
+        RELATIVE "${_resources_src}" CONFIGURE_DEPENDS
+        "${_resources_src}/rml/*.rml" "${_resources_src}/rml/*.rcss"
+        "${_resources_src}/rml/images/*")
+    file(GLOB _language_resources LIST_DIRECTORIES false
+        RELATIVE "${_resources_src}" CONFIGURE_DEPENDS "${_resources_src}/lang/*.po")
+    set(_resource_files
+        ${_rml_resources}
+        ${_language_resources}
+        fonts/C059-Roman.ttf
+        fonts/LICENSE
+        fonts/COPYING
+        fonts/FONT-SOURCES.txt
+        "fonts/URW Chancery L Medium Italic U.ttf"
+        fonts/URW-Chancery-L-LICENSE
+        fonts/URW-Chancery-L-COPYING
+        mikupan.png
+        title/eu/back_1.png
+        title/eu/back_1_glow.png
+        title/eu/back_2.png
+        title/eu/back_3.png
+        title/eu/title.png)
+    # The EU build's English subtitles (mikupan_textoverride.cpp): without
+    # them the EU build plays English cutscenes and the undub's Japanese
+    # voices with none. The US release has no subtitle track.
     if(MIKUPAN_REGION STREQUAL "EU")
-        list(APPEND _vpk_extra_files FILE
-            "${UPSTREAM_ROOT}/resources/text/english_subtitles.po"
-            "resources/text/english_subtitles.po")
+        list(APPEND _resource_files text/english_subtitles.po)
     endif()
+
+    # Track content edits in addition to the globs' additions and deletions.
+    # Recreate the stage so stale files cannot survive removal or a region
+    # switch and the package's directory dependency triggers a repack.
+    file(REMOVE_RECURSE "${_resources_stage}")
+    foreach(_resource IN LISTS _resource_files)
+        configure_file("${_resources_src}/${_resource}"
+                       "${_resources_stage}/${_resource}" COPYONLY)
+    endforeach()
+    list(APPEND _vpk_extra_files FILE "${_resources_stage}" resources)
 
     # LiveArea art is the game's, so it stays out of the repository: point
     # MIKUPAN_VITA_LIVEAREA_DIR at a folder holding one subfolder per region

@@ -422,6 +422,15 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
             list(APPEND _vpk_extra_files FILE "${_gxp}" "shaders/${_gxp_name}")
         endforeach()
     endif()
+    # The EU build's English subtitles (mikupan_textoverride.cpp) are read
+    # from app0:/resources/text/english_subtitles.po: without it the EU build
+    # plays English cutscenes and the undub's Japanese voices with none.
+    # The US release has no subtitle track, so its VPK leaves it out.
+    if(MIKUPAN_REGION STREQUAL "EU")
+        list(APPEND _vpk_extra_files FILE
+            "${UPSTREAM_ROOT}/resources/text/english_subtitles.po"
+            "resources/text/english_subtitles.po")
+    endif()
 
     vita_create_self(eboot.bin ${HOST_EXEC_NAME} UNSAFE STRIPPED)
     vita_create_vpk(${HOST_EXEC_NAME}.vpk ${VITA_TITLEID} eboot.bin

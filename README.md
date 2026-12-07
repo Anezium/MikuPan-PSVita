@@ -88,6 +88,36 @@ Normal boots skip the self-tests (ILP32 contract tests, FFmpeg MPEG-2 probe,
 `ux0:data/MikuPan/run_diag.flag` to run them and log the results to
 `boot.log`.
 
+### Japanese voices (undub)
+
+The undub plays the voices, sound effects and movies of the Japanese
+release, *Zero* (SLPS-25074), and Miku's original model, over your US or EU
+game data. You need your own dump of the Japanese disc.
+
+1. Put the Japanese data in `ux0:data/MikuPan/undub/`, in one of two forms:
+   - the whole disc: its `.iso`, or its `IMG_HD.BIN`, `IMG_BD.BIN`, `MOVIE/`
+     and `MOVIE2/` (about 2.5 GiB);
+   - a slim copy (about 1.3 GiB, or 256 MiB without the movies) made on a PC
+     with `python3 tools/make_undub_pack.py <disc.iso or folder> <out-folder>`.
+     It keeps only the archive entries the undub reads.
+2. Bake the undub texture pack with desktop MikuPan: switch the undub on
+   with the same game data and the same Japanese data (disc or slim folder)
+   you copy to the Vita, and start the game once. Copy the resulting
+   `IMG_TEX_UNDUB.BIN` (`IMG_TEX_EU_UNDUB.BIN` for the EU build) to
+   `ux0:data/MikuPan/`. A pack baked from the full disc does not match a
+   slim copy, or the other way round.
+3. On the Vita, open Options > Special, press **Search** under Japanese Disc,
+   and restart the game. Setting `enabled = 1` in the `[undub]` section of
+   `mikupan.ini` does the same.
+
+If the pack is missing or stale, the game starts without the undub and
+Options > Special says why.
+
+English subtitles for the undub come with the EU build only: the US release
+has no subtitle track. The EU VPK carries the complete English subtitle bank
+(`resources/text/english_subtitles.po`); choose English in the game's
+language menu.
+
 ## Controls
 
 | Input | Action |

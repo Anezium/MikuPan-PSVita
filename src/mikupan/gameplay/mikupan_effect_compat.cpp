@@ -326,6 +326,11 @@ void MikuPan_DrawQueuedGusObjects(void)
             MIKUPAN_GPU_BLEND_NORMAL);
     }
 
+    MikuPan_DiscardQueuedGusObjects();
+}
+
+void MikuPan_DiscardQueuedGusObjects(void)
+{
     g_mikupan_gus_vertex_count = 0;
     g_mikupan_gus_batch_count = 0;
 }

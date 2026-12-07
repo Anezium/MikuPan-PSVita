@@ -4,7 +4,7 @@
 survival-horror game by Tecmo, originally released for the PlayStation 2.
 
 This project runs the game **natively on PS Vita hardware** — no emulation, no
-streaming — as a dedicated PS Vita SELF (`FFVSUS001`). Rendering goes through a
+streaming — as a dedicated PS Vita SELF (`PZEROEU01`). Rendering goes through a
 custom, **direct `sceGxm` backend** written for the Vita GPU; there is no VitaGL
 or OpenGL translation layer in the rendering path.
 

@@ -22,6 +22,12 @@ typedef struct MikuPan_NullGpuStats {
     uint64_t blit_calls;
     uint64_t copy_tex_calls;
     uint64_t last_frame_work_us;
+    uint64_t game_ticks;
+    uint64_t skipped_ticks;
+    uint64_t tick1_counter;
+    uint64_t skip_captures;
+    uint64_t skip_offscreen;
+    uint64_t full_speed_backoff_flips;
 } MikuPan_NullGpuStats;
 
 const MikuPan_NullGpuStats *MikuPan_NullGpuGetStats(void);

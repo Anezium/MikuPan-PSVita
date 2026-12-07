@@ -86,6 +86,7 @@ typedef struct
     int is_fullscreen;        /* legacy; kept in sync with window_mode != windowed */
     int window_mode;          /* 0 = windowed, 2 = borderless fullscreen */
     int vsync;
+    int frame_rate_mode;      /* 0 = variable speed, 1 = full-speed 30 FPS */
     int lighting_mode;
     int msaa_index;
     int shadow_resolution;

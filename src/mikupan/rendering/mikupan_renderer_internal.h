@@ -31,6 +31,8 @@ void MikuPan_StreamUploadFull(GLenum target, GLuint buffer,
 
 MikuPan_TextureInfo *MikuPan_GetCurrentFontTexture(void);
 void MikuPan_TextureShutdown(void);
+void MikuPan_DiscardPhotoPreviewQueue(void);
+void MikuPan_DiscardSpriteQueues(void);
 
 int MikuPan_IsShadowPassActive(void);
 int MikuPan_IsShadowReceiverPassActive(void);

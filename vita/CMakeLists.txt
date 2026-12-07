@@ -20,6 +20,7 @@ set(MIKUPAN_GPU_BACKEND "null" CACHE STRING "GPU backend: null (Spike 1) or gxm 
 option(MIKUPAN_VITA_PERF_PROFILE "Per-draw and per-mesh timers" ON)
 set(MIKUPAN_SANITIZE "" CACHE STRING "Host sanitizers, e.g. address,undefined")
 set(FFV_DEPS_DIR "$ENV{HOME}/vita-j0/fatal-frame/deps" CACHE PATH "Out-of-tree pinned dependency cache")
+set(MIKUPAN_VITA_LIVEAREA_DIR "$ENV{HOME}/vita-j0/fatal-frame/livearea" CACHE PATH "Out-of-tree LiveArea art, one subfolder per region (eu/, us/)")
 set(MIKUPAN_RW_PIN "0x81780000" CACHE STRING "Explicit .init_array start address for Vita ELF (RX end + >=256 KiB)")
 
 if(NOT MIKUPAN_REGION STREQUAL "US" AND NOT MIKUPAN_REGION STREQUAL "EU")
@@ -408,8 +409,8 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
 
     include("${VITASDK_DIR}/share/vita.cmake" REQUIRED)
     if(MIKUPAN_REGION STREQUAL "EU")
-        set(VITA_TITLEID "FFVSEU001")
-        set(VITA_APP_NAME "Project Zero Vita EU")
+        set(VITA_TITLEID "PZEROEU01")
+        set(VITA_APP_NAME "Project Zero")
     else()
         set(VITA_TITLEID "FFVSUS001")
         set(VITA_APP_NAME "Fatal Frame Vita US")
@@ -433,6 +434,33 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
         list(APPEND _vpk_extra_files FILE
             "${UPSTREAM_ROOT}/resources/text/english_subtitles.po"
             "resources/text/english_subtitles.po")
+    endif()
+
+    # LiveArea art is the game's, so it stays out of the repository: point
+    # MIKUPAN_VITA_LIVEAREA_DIR at a folder holding one subfolder per region
+    # (eu/, us/), each with icon0.png and livearea/contents/{bg,startup}.png
+    # and template.xml (8-bit indexed PNGs). A region without one gets the
+    # default bubble.
+    string(TOLOWER "${MIKUPAN_REGION}" _region_dir)
+    set(_livearea "${MIKUPAN_VITA_LIVEAREA_DIR}/${_region_dir}")
+    set(_livearea_files
+        icon0.png
+        livearea/contents/bg.png
+        livearea/contents/startup.png
+        livearea/contents/template.xml)
+    set(_livearea_ok TRUE)
+    foreach(_file IN LISTS _livearea_files)
+        if(NOT MIKUPAN_VITA_LIVEAREA_DIR OR NOT EXISTS "${_livearea}/${_file}")
+            set(_livearea_ok FALSE)
+        endif()
+    endforeach()
+    if(_livearea_ok)
+        foreach(_file IN LISTS _livearea_files)
+            list(APPEND _vpk_extra_files FILE "${_livearea}/${_file}" "sce_sys/${_file}")
+        endforeach()
+        message(STATUS "LiveArea: ${_livearea}")
+    else()
+        message(STATUS "LiveArea: none (set MIKUPAN_VITA_LIVEAREA_DIR)")
     endif()
 
     vita_create_self(eboot.bin ${HOST_EXEC_NAME} UNSAFE STRIPPED)

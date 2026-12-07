@@ -155,6 +155,7 @@ static void ProbeStorageAndCardSpeed(int run_read_benchmark)
 #ifdef MIKUPAN_USE_GXM_BACKEND
 extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frames);
 extern "C" void MikuPan_GxmLogHeaps(const char *tag);
+extern "C" unsigned int MikuPan_GxmTakeLateFlips(void);
 #endif
 extern "C" void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames);
 
@@ -301,6 +302,7 @@ int main(int argc, char **argv)
             uint64_t win_start_ticks = SDL_GetPerformanceCounter();
             uint64_t win_work_us = 0;
             uint64_t win_draws_prev = 0;
+            MikuPan_NullGpuStats win_stats_prev = {};
             int win_frames = 0;
 
             for (int f = 0; run_forever || f < cfg.max_frames; ++f)
@@ -320,21 +322,38 @@ int main(int argc, char **argv)
                     const double draws_pf = win_frames > 0 ? (double)(tot_draws - win_draws_prev) / (double)win_frames : 0.0;
                     const double verts_pf = win_frames > 0 ? (double)(st->total_vertices - g_win_verts_prev) / (double)win_frames : 0.0;
                     const double copies_pf = win_frames > 0 ? (double)(st->copy_tex_calls - g_win_copies_prev) / (double)win_frames : 0.0;
+                    const double ticks_pf = win_frames > 0 ? (double)(st->game_ticks - win_stats_prev.game_ticks) / win_frames : 0.0;
+                    const uint64_t skipped = st->skipped_ticks - win_stats_prev.skipped_ticks;
+                    const double tick1_ms = perf_freq > 0 && skipped > 0
+                        ? 1000.0 * (double)(st->tick1_counter - win_stats_prev.tick1_counter) / perf_freq / skipped
+                        : 0.0;
+                    unsigned int late_flips = 0;
+#ifdef MIKUPAN_USE_GXM_BACKEND
+                    late_flips = MikuPan_GxmTakeLateFlips();
+#endif
+                    char frame_rate_detail[160];
+                    snprintf(frame_rate_detail, sizeof(frame_rate_detail),
+                             "ticks=%.2f tick1=%.2fms skipcap=%llu skipoff=%llu fs_backoff=%llu fs_late=%u",
+                             ticks_pf, tick1_ms,
+                             (unsigned long long)(st->skip_captures - win_stats_prev.skip_captures),
+                             (unsigned long long)(st->skip_offscreen - win_stats_prev.skip_offscreen),
+                             (unsigned long long)(st->full_speed_backoff_flips - win_stats_prev.full_speed_backoff_flips),
+                             late_flips);
 #ifdef MIKUPAN_USE_GXM_BACKEND
                     char detail[512] = "";
                     char sect[640] = "";
                     MikuPan_GxmConsumePerfDetail(detail, sizeof(detail), win_frames);
                     MikuPan_VitaSectionStatsConsume(sect, sizeof(sect), win_frames);
-                    MikuPan_DiagLog("perf frame=%d fps=%.1f work_avg=%.2f ms draws/f=%.1f verts/f=%.0f copies/f=%.1f | %s",
-                                    f, fps, avg_work_ms, draws_pf, verts_pf, copies_pf, detail);
+                    MikuPan_DiagLog("perf frame=%d fps=%.1f work_avg=%.2f ms draws/f=%.1f verts/f=%.0f copies/f=%.1f | %s %s",
+                                    f, fps, avg_work_ms, draws_pf, verts_pf, copies_pf, detail, frame_rate_detail);
                     if (sect[0] != '\0')
                     {
                         MikuPan_DiagLog("%s", sect);
                     }
                     MikuPan_GxmLogHeaps("perf");
 #else
-                    MikuPan_DiagLog("perf frame=%d fps=%.1f work_avg=%.2f ms draws/f=%.1f",
-                                    f, fps, avg_work_ms, draws_pf);
+                    MikuPan_DiagLog("perf frame=%d fps=%.1f work_avg=%.2f ms draws/f=%.1f %s",
+                                    f, fps, avg_work_ms, draws_pf, frame_rate_detail);
 #endif
                     g_win_verts_prev = st->total_vertices;
                     g_win_copies_prev = st->copy_tex_calls;
@@ -344,6 +363,7 @@ int main(int argc, char **argv)
                     win_start_ticks = now;
                     win_work_us = 0;
                     win_draws_prev = tot_draws;
+                    win_stats_prev = *st;
                     win_frames = 0;
                 }
 

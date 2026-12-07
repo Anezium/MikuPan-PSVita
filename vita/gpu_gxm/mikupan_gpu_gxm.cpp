@@ -16,6 +16,7 @@
 
 #include <SDL3/SDL_surface.h>
 #include <SDL3/SDL_timer.h>
+#include <atomic>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -28,6 +29,7 @@
 #include <psp2/display.h>
 #include <psp2/gxm.h>
 #include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/threadmgr.h>
 #endif
 
 static MikuPan_NullGpuStats g_stats = {};
@@ -280,6 +282,15 @@ static SceGxmRenderTarget *g_window_rt = nullptr;
 static int g_front_idx = 0;
 static int g_back_idx = 1;
 static int g_vsync = 1;
+static bool g_skip_draw = false;
+static int g_present_interval = 1;
+static std::atomic<int> g_flips_pending{0};
+static std::atomic<bool> g_backoff_requested{false};
+static std::atomic<unsigned int> g_late_flips{0};
+static int g_full_speed_backoff = 0;
+static bool g_full_speed_retry = false;
+static uint64_t g_frame_draw_start = 0;
+static uint64_t g_last_frame_draws = 0;
 static uint32_t g_frame_index = 0;
 static bool g_window_sync_used_this_frame = false;
 
@@ -450,7 +461,22 @@ struct GxmDisplayData
 {
     void *address;
     int vsync;
+    int interval;
 };
+
+/* Only the display queue thread updates the vcount and sampling window. */
+static uint16_t g_last_flip_vcount = 0;
+static bool g_have_flip_vcount = false;
+static bool g_vcount_window[30] = {};
+static int g_vcount_samples = 0;
+static int g_vcount_slot = 0;
+static int g_vcount_late = 0;
+static bool g_vcount_reported = false;
+
+extern "C" unsigned int MikuPan_GxmTakeLateFlips(void)
+{
+    return g_late_flips.exchange(0, std::memory_order_relaxed);
+}
 
 static void GxmDisplayCallback(const void *callback_data)
 {
@@ -463,9 +489,49 @@ static void GxmDisplayCallback(const void *callback_data)
     fb.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
     fb.width = kDispW;
     fb.height = kDispH;
+    if (dd->vsync && dd->interval > 1 && g_have_flip_vcount)
+    {
+        const uint16_t target = g_last_flip_vcount + dd->interval - 1;
+        while ((int16_t)((uint16_t)sceDisplayGetVcount() - target) < 0)
+        {
+            if (sceDisplayWaitVblankStart() < 0)
+                break;
+        }
+    }
     sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
     if (dd->vsync)
         sceDisplayWaitVblankStart();
+    const uint16_t vcount = (uint16_t)sceDisplayGetVcount();
+    if (dd->interval == 2 && g_have_flip_vcount)
+    {
+        constexpr int window_size = sizeof(g_vcount_window) / sizeof(g_vcount_window[0]);
+        const bool late = (uint16_t)(vcount - g_last_flip_vcount) >= 3;
+        if (late)
+            g_late_flips.fetch_add(1, std::memory_order_relaxed);
+        if (g_vcount_samples == window_size)
+            g_vcount_late -= g_vcount_window[g_vcount_slot];
+        else
+            ++g_vcount_samples;
+        g_vcount_window[g_vcount_slot] = late;
+        g_vcount_late += late;
+        g_vcount_slot = (g_vcount_slot + 1) % window_size;
+        if (!g_vcount_reported && g_vcount_samples == window_size &&
+            g_vcount_late > window_size / 2)
+        {
+            g_vcount_reported = true;
+            g_backoff_requested.store(true, std::memory_order_relaxed);
+        }
+    }
+    else
+    {
+        g_vcount_samples = 0;
+        g_vcount_slot = 0;
+        g_vcount_late = 0;
+        g_vcount_reported = false;
+    }
+    g_last_flip_vcount = vcount;
+    g_have_flip_vcount = dd->vsync != 0;
+    g_flips_pending.fetch_sub(1, std::memory_order_release);
 }
 
 /* --- Shaders -------------------------------------------------------------- */
@@ -1642,7 +1708,7 @@ static bool EnsureRenderTargetCreated(TextureEntry *t)
 
 static bool BeginActiveScene()
 {
-    if (!g_gxm_inited || !g_ctx)
+    if (g_skip_draw || !g_gxm_inited || !g_ctx)
         return false;
     /* Every draw and clear into an offscreen target comes through here. */
     if (g_target != MIKUPAN_GPU_TARGET_WINDOW)
@@ -3182,6 +3248,16 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
         return 1;
 
     g_vsync = vsync ? 1 : 0;
+    g_skip_draw = false;
+    g_present_interval = 1;
+    g_flips_pending.store(0, std::memory_order_relaxed);
+    g_backoff_requested.store(false, std::memory_order_relaxed);
+    g_late_flips.store(0, std::memory_order_relaxed);
+    g_full_speed_backoff = 0;
+    g_full_speed_retry = false;
+    g_have_flip_vcount = false;
+    g_last_frame_draws = 0;
+    MikuPan_DiagLog("GXM: init vcount=%d", sceDisplayGetVcount());
     g_uniforms.uParams0[2] = 1.0f; /* uBrightness */
     g_uniforms.uParams0[3] = 1.0f; /* uGamma */
     g_uniforms.uParams1[2] = 1.0f; /* uContrast */
@@ -3490,12 +3566,48 @@ const char *MikuPan_GPUGetDriverName(void) { return "sceGxm"; }
 void MikuPan_GPUBeginFrame(void)
 {
     ++g_stats.frames;
+    g_frame_draw_start = g_stats.draw_arrays_calls + g_stats.draw_elements_calls;
     g_frame_begin_ticks = SDL_GetPerformanceCounter();
     g_ring_offset = 0;
     g_window_sync_used_this_frame = false;
     FlushDeferredFrees(g_frame_index % kRingSlots);
     SweepRetiredBlocks();
     dq::BeginFrame();
+}
+
+void MikuPan_GPUSetSkipDraw(int skip) { g_skip_draw = skip != 0; }
+void MikuPan_GPUSetPresentInterval(int interval) { g_present_interval = interval == 2 ? 2 : 1; }
+
+void MikuPan_GPURecordGameTicks(int ticks, uint64_t tick1)
+{
+    g_stats.game_ticks += ticks;
+    g_stats.skipped_ticks += ticks == 2;
+    g_stats.tick1_counter += tick1;
+}
+
+int MikuPan_GPUFullSpeedInBackoff(int enabled, int room)
+{
+    const bool requested = g_backoff_requested.exchange(false, std::memory_order_relaxed);
+    if (g_full_speed_retry)
+    {
+        MikuPan_DiagLog("full_speed backoff ended room=%d draws=%llu",
+                        room, (unsigned long long)g_last_frame_draws);
+        g_full_speed_retry = false;
+    }
+    if (!enabled)
+    {
+        if (g_full_speed_backoff > 0)
+            MikuPan_DiagLog("full_speed backoff cancelled room=%d draws=%llu",
+                            room, (unsigned long long)g_last_frame_draws);
+        g_full_speed_backoff = 0;
+    }
+    else if (requested && g_full_speed_backoff == 0)
+    {
+        g_full_speed_backoff = 180;
+        MikuPan_DiagLog("full_speed backoff=180 room=%d draws=%llu",
+                        room, (unsigned long long)g_last_frame_draws);
+    }
+    return g_full_speed_backoff > 0;
 }
 
 /* Late depth queries (queued after the scene was resolved): reopen the scene
@@ -3561,11 +3673,32 @@ void MikuPan_GPUEndFrame(void)
     if (g_gxm_inited && g_ctx)
     {
         const uint64_t st0 = SDL_GetPerformanceCounter();
-        GxmDisplayData dd = {g_disp_ptrs[g_back_idx], g_vsync};
-        sceGxmDisplayQueueAddEntry(g_disp_syncs[g_front_idx], g_disp_syncs[g_back_idx], &dd);
+        GxmDisplayData dd = {g_disp_ptrs[g_back_idx],
+                             g_vsync || g_present_interval == 2, g_present_interval};
+        g_flips_pending.fetch_add(1, std::memory_order_relaxed);
+        const int rc = sceGxmDisplayQueueAddEntry(g_disp_syncs[g_front_idx], g_disp_syncs[g_back_idx], &dd);
+        if (rc == 0)
+        {
+            if (dd.interval == 2)
+            {
+                while (g_flips_pending.load(std::memory_order_acquire) > 1)
+                    sceKernelDelayThread(500);
+            }
+            else if (g_full_speed_backoff > 0)
+            {
+                g_full_speed_retry = --g_full_speed_backoff == 0;
+                ++g_stats.full_speed_backoff_flips;
+            }
+            g_front_idx = g_back_idx;
+            g_back_idx = (g_back_idx + 1) % kDispBuffers;
+        }
+        else
+        {
+            g_flips_pending.fetch_sub(1, std::memory_order_relaxed);
+            MikuPan_DiagLog("GXM: display queue add failed: 0x%08x", (unsigned)rc);
+        }
         PerfAddTicks(g_perf.swap_wait_ticks, st0, SDL_GetPerformanceCounter());
-        g_front_idx = g_back_idx;
-        g_back_idx = (g_back_idx + 1) % kDispBuffers;
+        g_last_frame_draws = g_stats.draw_arrays_calls + g_stats.draw_elements_calls - g_frame_draw_start;
         if (g_uni_ring_frame == g_frame_index && g_uni_ring_offset > g_perf.uni_hwm)
             g_perf.uni_hwm = g_uni_ring_offset;
         ++g_frame_index;
@@ -3574,6 +3707,8 @@ void MikuPan_GPUEndFrame(void)
 
 void MikuPan_GPUFlushRenderPass(void)
 {
+    if (g_skip_draw)
+        return;
     if (g_in_scene && g_ctx)
     {
         const uint64_t et0 = SDL_GetPerformanceCounter();
@@ -3588,7 +3723,8 @@ void MikuPan_GPUFlushRenderPass(void)
 
 void MikuPan_GPUBeginRenderPass(void)
 {
-    BeginActiveScene();
+    if (!g_skip_draw)
+        BeginActiveScene();
 }
 
 void MikuPan_GPUResolveSceneForSampling(void)
@@ -4333,9 +4469,31 @@ extern "C" void MikuPan_VitaGpuUploadTextureRGBA8Opaque(unsigned int id, int wid
     UploadTextureRGBA8(id, width, height, pixels, pitch, true);
 }
 
+struct ScopedCapture
+{
+    const bool was_skipping = g_skip_draw;
+
+    explicit ScopedCapture(bool count = true)
+    {
+        if (was_skipping)
+        {
+            g_skip_draw = false;
+            if (count)
+                ++g_stats.skip_captures;
+        }
+    }
+
+    ~ScopedCapture()
+    {
+        if (was_skipping)
+            g_skip_draw = true;
+    }
+};
+
 int MikuPan_GPUReadTextureRGBA8(unsigned int texture_id, int width, int height,
                                 unsigned char *out_rgba)
 {
+    ScopedCapture capture;
     ++g_stats.read_rgba8_calls;
     ++g_perf.readbacks;
     if (!out_rgba || texture_id == 0 || texture_id >= kMaxTextures || !g_textures[texture_id].used)
@@ -4484,6 +4642,8 @@ int MikuPan_GPUBlitTextureRegion(unsigned int src_texture_id, int src_x, int src
                                  int src_w, int src_h, unsigned int dst_texture_id,
                                  int dst_w, int dst_h)
 {
+    /* This crop feeds the RGBA8 readback, which counts the capture. */
+    ScopedCapture capture(false);
     ++g_stats.blit_calls;
     if (src_texture_id == 0 || src_texture_id >= kMaxTextures || !g_textures[src_texture_id].used)
         return 0;
@@ -4530,13 +4690,16 @@ int MikuPan_GPUDepthQueryPointVisibleWorldScreenQueued(int kind, int object_id, 
     (void)screen_x; (void)screen_y;   /* the point is re-projected at submit time */
     if (!world_pos || !g_gxm_inited || !dq::g_dq)
         return -1;
-    dq::Poll();
+    if (!g_skip_draw)
+        dq::Poll();
 
     dq::Key key;
     key.kind = kind;
     key.object_id = object_id;
     key.point_index = point_index;
     const int visible = dq::CacheGet(key);
+    if (g_skip_draw)
+        return visible;
 
     dq::Request *req = nullptr;
     for (int i = 0; i < dq::g_dq->request_count; ++i)
@@ -4565,6 +4728,7 @@ int MikuPan_GPUDepthQueryPointVisibleWorldScreenQueued(int kind, int object_id, 
 
 void MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_texture_id, int width, int height)
 {
+    ScopedCapture capture;
     int dw = width, dh = height;
     if (dst_texture_id > 0 && dst_texture_id < kMaxTextures && g_textures[dst_texture_id].used)
     {
@@ -4783,6 +4947,8 @@ void MikuPan_GPUClearDepth(void)
 
 void MikuPan_GPUSetTarget(MikuPan_GPUTarget target, int clear)
 {
+    if (g_skip_draw && target != MIKUPAN_GPU_TARGET_SCENE)
+        ++g_stats.skip_offscreen;
     ++g_stats.target_switches;
     /* Avoid flushing & reloading the active tile target when re-binding the same target without clear. */
     if (g_in_scene && target == g_target && !clear &&
@@ -4818,6 +4984,8 @@ void MikuPan_GPUSetTarget(MikuPan_GPUTarget target, int clear)
 
 void MikuPan_GPUSetShadowTarget(unsigned int texture_id, int size, int clear)
 {
+    if (g_skip_draw)
+        ++g_stats.skip_offscreen;
     ++g_stats.target_switches;
     MikuPan_GPUFlushRenderPass();
     g_target = MIKUPAN_GPU_TARGET_SHADOW;
@@ -4835,6 +5003,8 @@ void MikuPan_GPUSetShadowTarget(unsigned int texture_id, int size, int clear)
 
 void MikuPan_GPUSetScreenCopyTarget(unsigned int texture_id, int width, int height, int clear)
 {
+    if (g_skip_draw)
+        ++g_stats.skip_offscreen;
     ++g_stats.target_switches;
     MikuPan_GPUFlushRenderPass();
     g_target = MIKUPAN_GPU_TARGET_SCREEN_COPY;
@@ -4852,6 +5022,8 @@ void MikuPan_GPUSetScreenCopyTarget(unsigned int texture_id, int width, int heig
 
 void MikuPan_GPUSetMirrorTarget(unsigned int color_id, unsigned int depth_id, int clear)
 {
+    if (g_skip_draw)
+        ++g_stats.skip_offscreen;
     ++g_stats.target_switches;
     MikuPan_GPUFlushRenderPass();
     g_target = MIKUPAN_GPU_TARGET_MIRROR;
@@ -4879,6 +5051,8 @@ void MikuPan_GPUSetVertexStorageBuffer(unsigned int buffer_id) { (void)buffer_id
 void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
 {
     if (count <= 0 || first < 0)
+        return;
+    if (g_skip_draw)
         return;
     ++g_stats.draw_arrays_calls;
     g_stats.total_vertices += (uint64_t)count;
@@ -4962,6 +5136,8 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
 void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_index_type, const void *indices)
 {
     if (count <= 0)
+        return;
+    if (g_skip_draw)
         return;
     ++g_stats.draw_elements_calls;
     g_stats.total_vertices += (uint64_t)count;

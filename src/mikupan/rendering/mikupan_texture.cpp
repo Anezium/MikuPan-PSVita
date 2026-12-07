@@ -918,8 +918,14 @@ void MikuPan_RenderQueuedPhotoPreviewTexture(void)
     MikuPan_RenderPhotoPreviewFrameBorder(preview_context || rendered_preview);
     MikuPan_RenderPhotoNegativeDebugLayer();
     MikuPan_RenderPhotoDebugTargetRect();
-    g_photo_base_preview_active = 0;
-    g_photo_base_preview_drawn_in_game = 0;
+    MikuPan_DiscardPhotoPreviewQueue();
+}
+
+void MikuPan_DiscardPhotoPreviewQueue(void)
+{
+    g_photo_preview_queued = 0;
+    g_photo_debug.queued = 0;
+    MikuPan_ClearPhotoBasePreviewOverlay();
     g_photo_debug.effect_overlay_active = 0;
     g_photo_debug.effect_overlay_drawn_in_game = 0;
     g_photo_debug.negative_overlay_drawn_in_game = 0;

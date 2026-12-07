@@ -173,6 +173,23 @@ void MikuPan_GPUEndFrame(void)
     }
 }
 void MikuPan_GPUFlushRenderPass(void) {}
+void MikuPan_GPUSetSkipDraw(int skip) { (void)skip; }
+void MikuPan_GPUSetPresentInterval(int interval) { (void)interval; }
+void MikuPan_GPURecordGameTicks(int ticks, uint64_t tick1)
+{
+    g_null_stats.game_ticks += ticks;
+    g_null_stats.skipped_ticks += ticks == 2;
+    g_null_stats.tick1_counter += tick1;
+}
+#ifdef __vita__
+int MikuPan_GPUFullSpeedInBackoff(int enabled, int room)
+{
+    (void)enabled;
+    (void)room;
+    return 0;
+}
+#endif
+
 void MikuPan_GPUBeginRenderPass(void) {}
 void MikuPan_GPUResolveSceneForSampling(void) {}
 void MikuPan_GPUResolveSceneForPresent(void) {}

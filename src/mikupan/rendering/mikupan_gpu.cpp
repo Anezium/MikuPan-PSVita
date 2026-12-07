@@ -3404,6 +3404,10 @@ static void BeginTargetPassIfNeeded(void)
     }
 }
 
+void MikuPan_GPUSetSkipDraw(int skip) { (void)skip; }
+void MikuPan_GPUSetPresentInterval(int interval) { (void)interval; }
+void MikuPan_GPURecordGameTicks(int ticks, uint64_t tick1) { (void)ticks; (void)tick1; }
+
 void MikuPan_GPUBeginRenderPass(void)
 {
     BeginTargetPassIfNeeded();

@@ -64,19 +64,21 @@ with real-hardware benchmarks measured on a PS Vita at **444 / 222 MHz**:
    to `ux0:data/MikuPan/`:
    - `IMG_HD.BIN` and `IMG_BD.BIN` from the disc;
    - the optional `MOVIE/` folder (beside the two files) to play cutscenes;
-   - `IMG_TEX.BIN`, pre-baked once by the desktop MikuPan build from the same
-     game data.
-3. Run the game.
+   - `IMG_TEX_EU.BIN` (EU) or `IMG_TEX.BIN` (US), pre-baked once by the
+     desktop MikuPan build from the same game data.
+3. Run the game. Files from older installs are moved automatically on first
+   launch. If a file already exists in the new folder, it is kept and the
+   old copy is left in place.
 
 Where the game looks for its files:
 
 | File | Location |
 | --- | --- |
-| `IMG_HD.BIN` + `IMG_BD.BIN` | The first folder holding both: `ux0:data/MikuPan/`, then `ux0:data/MikuPan/game/`, then `ux0:data/Mikompilation/MikuPan/`. Paths set in `mikupan.ini` (`iso_path`, `img_hd_path` / `img_bd_path`, `data_folder`) are checked before these. |
+| `IMG_HD.BIN` + `IMG_BD.BIN` | The first folder holding both: `ux0:data/MikuPan/`, then `ux0:data/MikuPan/game/`. Paths set in `mikupan.ini` (`iso_path`, `img_hd_path` / `img_bd_path`, `data_folder`) are checked first. |
 | `MOVIE/` | Beside the `IMG_HD.BIN` / `IMG_BD.BIN` that were found. |
-| `IMG_TEX.BIN` | `ux0:data/Mikompilation/MikuPan/`, then `ux0:data/MikuPan/`, then `ux0:data/MikuPan/game/`. |
-| `mikupan.ini` (settings) | `ux0:data/Mikompilation/MikuPan/` |
-| Saves | `ux0:data/Mikompilation/MikuPan/BASLUS-20388zero0/` |
+| `IMG_TEX_EU.BIN` (EU) or `IMG_TEX.BIN` (US) | `ux0:data/MikuPan/`, then `ux0:data/MikuPan/game/`. Undub packs use the same locations. |
+| `mikupan.ini` (settings) | `ux0:data/MikuPan/mikupan.ini` |
+| Saves | `ux0:data/MikuPan/BASLES-50821zero0/` (EU) or `ux0:data/MikuPan/BASLUS-20388zero0/` (US). `BESLES-50821zero0` is the EU PS2 save-transfer name. |
 | Logs | `ux0:data/MikuPan/logs/boot.log`, plus `watchdog.txt` when `run_diag.flag` exists |
 
 Saves are written with atomic `.tmp` / `.bak` crash-safe writes, and PS2

@@ -3,6 +3,9 @@
 
 #include "debug/mikupan_logging.h"
 #include "mikupan/io/mikupan_file.h"
+#ifdef __vita__
+#include "mikupan/io/mikupan_vita_paths.h"
+#endif
 
 #include <SDL3/SDL_filesystem.h>
 #ifdef __ANDROID__
@@ -62,6 +65,9 @@ bool CreateDirectoriesNoThrow(const std::filesystem::path& path,
 
 std::filesystem::path GetDefaultConfigurationPath()
 {
+#ifdef __vita__
+    return MIKUPAN_VITA_DATA_ROOT "/mikupan.ini";
+#else
     char *base = SDL_GetPrefPath("Mikompilation", "MikuPan");
     if (base != nullptr && base[0] != '\0')
     {
@@ -76,12 +82,35 @@ std::filesystem::path GetDefaultConfigurationPath()
     }
 
     return std::filesystem::path("MikuPan") / "mikupan.ini";
+#endif
 }
 
 std::filesystem::path GetDefaultConfigurationDirectory()
 {
     return GetDefaultConfigurationPath().parent_path();
 }
+
+#ifdef __vita__
+template <size_t N>
+void SetVitaConfigPath(char (&path)[N], const char *input)
+{
+    std::string resolved = MikuPan_VitaDataPath(input);
+    /// A path on another device or folder (uma0:, ux0:ISO/...) stays as set.
+    if (resolved.empty() && std::strchr(input, ':') != nullptr)
+    {
+        resolved = input;
+    }
+    if (*input && (resolved.empty() || resolved.size() >= N))
+    {
+        info_log("Ignoring unusable or too long path: %s", input);
+        path[0] = '\0';
+    }
+    else
+    {
+        std::strcpy(path, resolved.c_str());
+    }
+}
+#endif
 
 template <typename T>
 std::string ConfigValueToString(T value)
@@ -649,6 +678,17 @@ bool TrySaveConfigurationFile(const std::filesystem::path& path)
 
 MIKUPAN_EXTERN_C void MikuPan_LoadConfiguration(const char *filename)
 {
+#ifdef __vita__
+    const std::string path = filename ? MikuPan_VitaDataPath(filename) : "";
+    TryLoadConfigurationFile(path.empty() ? GetDefaultConfigurationPath()
+                                          : std::filesystem::path(path));
+    // Older ini files can contain absolute paths to data moved on this boot.
+    SetVitaConfigPath(mikupan_configuration.data_folder, mikupan_configuration.data_folder);
+    SetVitaConfigPath(mikupan_configuration.iso_path, mikupan_configuration.iso_path);
+    SetVitaConfigPath(mikupan_configuration.img_hd_path, mikupan_configuration.img_hd_path);
+    SetVitaConfigPath(mikupan_configuration.img_bd_path, mikupan_configuration.img_bd_path);
+    SetVitaConfigPath(mikupan_configuration.undub_disc_path, mikupan_configuration.undub_disc_path);
+#else
     if (filename != nullptr && filename[0] != '\0')
     {
         TryLoadConfigurationFile(filename);
@@ -663,10 +703,13 @@ MIKUPAN_EXTERN_C void MikuPan_LoadConfiguration(const char *filename)
             TryLoadConfigurationFile("mikupan.ini");
         }
     }
+#endif
 
     if (mikupan_configuration.data_folder[0] == '\0')
     {
-#ifdef __ANDROID__
+#ifdef __vita__
+        const char *base = MIKUPAN_VITA_DATA_ROOT;
+#elif defined(__ANDROID__)
         const char *base = SDL_GetAndroidExternalStoragePath();
         if (base == nullptr || base[0] == '\0')
         {
@@ -693,7 +736,12 @@ MIKUPAN_EXTERN_C int MikuPan_SaveConfiguration(const char *filename)
 
     if (filename != nullptr && filename[0] != '\0')
     {
+#ifdef __vita__
+        const std::string path = MikuPan_VitaDataPath(filename);
+        return !path.empty() && TrySaveConfigurationFile(path) ? 1 : 0;
+#else
         return TrySaveConfigurationFile(filename) ? 1 : 0;
+#endif
     }
 
     const std::filesystem::path default_path = GetDefaultConfigurationPath();

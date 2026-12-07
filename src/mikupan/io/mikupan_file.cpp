@@ -4,6 +4,9 @@
 #include "mikupan/host/asset_check.h"
 #include "mikupan/io/mikupan_disc_image.h"
 #include "mikupan/io/mikupan_undub.h"
+#ifdef __vita__
+#include "mikupan/io/mikupan_vita_paths.h"
+#endif
 #include "mikupan/mikupan_config.h"
 #include "mikupan/debug/mikupan_logging.h"
 #include "mikupan/ui/mikupan_ui.h"
@@ -540,6 +543,7 @@ static bool MikuPan_FindArchive(MikuPan_GameData *data)
         return true;
     }
 
+#ifndef __vita__
     const std::string base = MikuPan_GetBaseDirectory();
     const std::string base_hd = MikuPan_GetPathInFolder(base, "IMG_HD.BIN");
     const std::string base_bd = MikuPan_GetPathInFolder(base, "IMG_BD.BIN");
@@ -551,14 +555,13 @@ static bool MikuPan_FindArchive(MikuPan_GameData *data)
         return true;
     }
 
-#ifdef __vita__
+#else
     /// The executable lives on read-only app0:, so a fresh install without a
     /// mikupan.ini looks in the folders the install guide names. The folder
     /// found also serves MOVIE/ and the other loose data files.
     static const char *const kVitaDataFolders[] = {
         "ux0:data/MikuPan",
         "ux0:data/MikuPan/game",
-        "ux0:data/Mikompilation/MikuPan",
     };
     for (const char *vita_folder : kVitaDataFolders)
     {
@@ -1037,8 +1040,16 @@ static bool MikuPan_SetConfigPath(char (&destination)[N],
     return true;
 }
 
+#ifdef __vita__
+void MikuPan_UseDataFolder(const std::string& requested_folder)
+{
+    const std::string folder = MikuPan_VitaDataPath(requested_folder);
+    if (folder.empty())
+        return;
+#else
 void MikuPan_UseDataFolder(const std::string& folder)
 {
+#endif
     if (!MikuPan_SetConfigPath(mikupan_configuration.data_folder, folder))
     {
         spdlog::error("The path of the data folder is too long: {}", folder);
@@ -1243,6 +1254,15 @@ MIKUPAN_EXTERN_C void MikuPan_ServiceDataSourceBrowser()
 
     picked_data_source_problem.clear();
 
+#ifdef __vita__
+    path = MikuPan_VitaDataPath(path);
+    if (path.empty())
+    {
+        picked_data_source_problem = "Place the game data in " MIKUPAN_VITA_DATA_ROOT "/.";
+        return;
+    }
+#endif
+
     const bool used =
         source == MIKUPAN_DATA_SOURCE_DISC_IMAGE
             ? MikuPan_UseDiscImage(path, &picked_data_source_problem)
@@ -1330,10 +1350,16 @@ MIKUPAN_EXTERN_C void MikuPan_ServiceMissingDataFolderDialog()
         return;
     }
 
+#ifdef __vita__
+    const std::string message =
+        "The game data file was not found:\n\n" + missing_path_to_show
+        + "\n\nCopy the Fatal Frame data files to " MIKUPAN_VITA_DATA_ROOT "/ or its game/ subfolder.";
+#else
     const std::string message =
         "The game data file was not found:\n\n" + missing_path_to_show
         + "\n\nSelect the folder that contains the Fatal Frame data files. "
           "The selected folder will be saved to the configuration file.";
+#endif
 
 #if !defined(__ANDROID__) && !defined(__vita__)
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
@@ -2061,7 +2087,14 @@ std::string MikuPan_GetRelativePath(const char *path)
         return resolved_path;
     }
 
+#ifdef __vita__
+    // A failed directory creation must not redirect save I/O to the CWD.
+    const std::string relative = path ? std::filesystem::path(path).relative_path().generic_string() : "";
+    const std::string rooted = MikuPan_VitaDataPath(relative);
+    return rooted.empty() ? MIKUPAN_VITA_DATA_ROOT : rooted;
+#else
     return std::filesystem::path(path).relative_path().generic_string();
+#endif
 }
 
 MIKUPAN_NAMESPACE_END

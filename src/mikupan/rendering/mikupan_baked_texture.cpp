@@ -108,9 +108,8 @@ std::string PackPath()
     return path;
 }
 
-/// The pack to read. On PS Vita a pack that is not in the user folder
-/// (ux0:data/Mikompilation/MikuPan/) is also looked for beside the game
-/// data, where the install guide puts it. Baking always writes PackPath().
+/// The pack to read. On PS Vita, also check the optional game subfolder.
+/// Baking always writes PackPath().
 std::string ReadPackPath()
 {
     std::string path = PackPath();
@@ -121,18 +120,11 @@ std::string ReadPackPath()
         return path;
     }
 
-    static const char* const kVitaPackFolders[] = {
-        "ux0:data/MikuPan",
-        "ux0:data/MikuPan/game",
-    };
-    for (const char* folder : kVitaPackFolders)
+    const std::string candidate =
+        (fs::path("ux0:data/MikuPan/game") / PackFileName()).generic_string();
+    if (fs::is_regular_file(candidate, ec))
     {
-        const std::string candidate =
-            (fs::path(folder) / PackFileName()).generic_string();
-        if (fs::is_regular_file(candidate, ec))
-        {
-            return candidate;
-        }
+        return candidate;
     }
 #endif
     return path;

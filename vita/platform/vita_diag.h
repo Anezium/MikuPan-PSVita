@@ -19,6 +19,7 @@ typedef struct MikuPan_StartupConfig {
 } MikuPan_StartupConfig;
 
 void MikuPan_DiagInit(void);
+void MikuPan_VitaMigrateUserData(const char *old_root, const char *new_root);
 void MikuPan_DiagShutdown(void);
 void MikuPan_DiagMarker(const char *marker);
 void MikuPan_DiagLog(const char *fmt, ...);

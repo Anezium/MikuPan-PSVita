@@ -44,7 +44,11 @@ bool IsItalian(int lang)
 
 std::filesystem::path GameTextModsDirectory(int lang)
 {
+#ifdef __vita__
+    return std::filesystem::path("ux0:data/MikuPan") / "resources"
+#else
     return std::filesystem::path(MikuPan_GetBaseDirectory()) / "resources"
+#endif
         / "mods" / "text" / kLanguageCode[ClampLanguage(lang)];
 }
 

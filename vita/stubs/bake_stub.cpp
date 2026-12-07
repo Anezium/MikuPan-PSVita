@@ -17,7 +17,7 @@ bool BakeTextures(const Source &source, const Options &options, Sink *sink,
     if (error)
     {
         *error = "On-device texture baking is disabled on PS Vita. "
-                 "Bake IMG_TEX.BIN on PC and copy it to ux0:data/MikuPan/.";
+                 "Bake the matching texture pack on PC and copy it to ux0:data/MikuPan/.";
     }
     return false;
 }

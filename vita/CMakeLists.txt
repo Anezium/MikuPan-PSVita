@@ -338,6 +338,7 @@ if(MIKUPAN_REGION STREQUAL "EU")
     target_compile_definitions(${HOST_EXEC_NAME} PRIVATE BUILD_EU_VERSION=1)
 endif()
 if(MIKUPAN_PLATFORM STREQUAL "vita")
+    target_sources(${HOST_EXEC_NAME} PRIVATE platform/vita_user_migration.cpp)
     target_compile_definitions(${HOST_EXEC_NAME} PRIVATE __u_long_defined)
     # -fsigned-char: the platform layer compiles engine headers (glob.h,
     # btl_mode.h, ...) that share the engine's plain-`char` ABI assumptions.

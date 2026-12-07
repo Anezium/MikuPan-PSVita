@@ -6,6 +6,7 @@
 #include <string.h>
 
 #ifdef __vita__
+#include "mikupan/io/mikupan_vita_paths.h"
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
@@ -22,7 +23,7 @@ static FILE *g_log_file = NULL;
 
 #ifdef __vita__
 static SceUID g_watchdog_tid = -1;
-static const char *kVitaRoot = "ux0:data/MikuPan";
+static const char *kVitaRoot = MIKUPAN_VITA_DATA_ROOT;
 static const char *kVitaLogsDir = "ux0:data/MikuPan/logs";
 static const char *kVitaBootLog = "ux0:data/MikuPan/logs/boot.log";
 static const char *kVitaWatchdogLog = "ux0:data/MikuPan/logs/watchdog.txt";
@@ -96,8 +97,6 @@ void MikuPan_DiagInit(void)
 #ifdef __vita__
     sceIoMkdir(kVitaRoot, 0777);
     sceIoMkdir(kVitaLogsDir, 0777);
-    sceIoMkdir("ux0:data/MikuPan/config", 0777);
-    sceIoMkdir("ux0:data/MikuPan/game", 0777);
 
     /* Truncate boot & watchdog logs for fresh launch; writes use append-per-line
      * so logs survive both crashes and PS Vita suspend/resume FD invalidation. */
@@ -105,6 +104,10 @@ void MikuPan_DiagInit(void)
                            SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
     if (bfd >= 0)
         sceIoClose(bfd);
+
+    MikuPan_VitaMigrateUserData(MIKUPAN_VITA_LEGACY_ROOT, kVitaRoot);
+    sceIoMkdir(MIKUPAN_VITA_DATA_ROOT "/config", 0777);
+    sceIoMkdir(MIKUPAN_VITA_DATA_ROOT "/game", 0777);
 
     g_log_file = NULL;
     g_watchdog_armed = 1;

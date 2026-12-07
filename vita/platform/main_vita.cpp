@@ -15,6 +15,7 @@
 #include <vector>
 
 #ifdef __vita__
+#include "mikupan/io/mikupan_vita_paths.h"
 #include <psp2/io/devctl.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/power.h>
@@ -92,11 +93,6 @@ static void ProbeStorageAndCardSpeed(int run_read_benchmark)
         MikuPan_DiagLog("ux0: free=%.2f GiB / total=%.2f GiB (cluster=%u)",
                         free_gib, max_gib, (unsigned)devinfo.cluster_size);
     }
-    char *pref = SDL_GetPrefPath("Mikompilation", "MikuPan");
-    MikuPan_DiagLog("SDL_GetPrefPath -> %s", pref ? pref : "(null)");
-    if (pref)
-        SDL_free(pref);
-
     if (!run_read_benchmark)
         return;
 
@@ -105,9 +101,10 @@ static void ProbeStorageAndCardSpeed(int run_read_benchmark)
         "ux0:data/MikuPan/game/Fatal Frame (USA).iso",
         "ux0:data/MikuPan/IMG_BD.BIN",
         "ux0:data/MikuPan/game/IMG_BD.BIN",
-        "ux0:data/Mikompilation/MikuPan/IMG_BD.BIN",
         "ux0:data/MikuPan/IMG_TEX.BIN",
-        "ux0:data/Mikompilation/MikuPan/IMG_TEX.BIN"
+        "ux0:data/MikuPan/IMG_TEX_EU.BIN",
+        "ux0:data/MikuPan/game/IMG_TEX.BIN",
+        "ux0:data/MikuPan/game/IMG_TEX_EU.BIN",
     };
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i)
     {
@@ -152,6 +149,21 @@ static void ProbeStorageAndCardSpeed(int run_read_benchmark)
 #endif
 }
 
+#ifdef __vita__
+template <size_t N>
+static void SetVitaStartupPath(char (&path)[N], const char *fallback)
+{
+    const std::string resolved = MikuPan_VitaDataPath(path);
+    if (resolved.empty() || resolved.size() >= N)
+    {
+        MikuPan_DiagLog("Ignoring startup path outside the Vita data folder or too long: %s", path);
+        SDL_strlcpy(path, fallback, N);
+    }
+    else
+        SDL_strlcpy(path, resolved.c_str(), N);
+}
+#endif
+
 #ifdef MIKUPAN_USE_GXM_BACKEND
 extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frames);
 extern "C" void MikuPan_GxmLogHeaps(const char *tag);
@@ -176,6 +188,10 @@ int main(int argc, char **argv)
 
     MikuPan_StartupConfig cfg;
     MikuPan_DiagLoadStartupConfig(&cfg, argc, argv);
+#ifdef __vita__
+    SetVitaStartupPath(cfg.data_dir, MIKUPAN_VITA_DATA_ROOT);
+    SetVitaStartupPath(cfg.census_path, MIKUPAN_VITA_DATA_ROOT "/logs/census.csv");
+#endif
     MikuPan_DiagMarker("startup");
 
     /* Inert unless ux0:data/MikuPan/autotest.cfg exists. */
@@ -428,8 +444,8 @@ int main(int argc, char **argv)
     else
     {
         MikuPan_DiagLog("Missing or mismatched game data: expected %s IMG_HD.BIN + IMG_BD.BIN in %s/ "
-                        "(also searched ux0:data/MikuPan/game/, ux0:data/Mikompilation/MikuPan/ and the "
-                        "data_folder / iso_path set in ux0:data/Mikompilation/MikuPan/mikupan.ini).",
+                        "(also searched the game/ subfolder and paths set in "
+                        "ux0:data/MikuPan/mikupan.ini).",
                         engine.region == MikuPanHost::Region::EU ? "EU (SLES-50821)" : "US (SLUS-20388)",
                         cfg.data_dir);
         if (presenter_ok && cfg.presenter_flips > 0)

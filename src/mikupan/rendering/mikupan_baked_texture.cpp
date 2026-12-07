@@ -495,6 +495,13 @@ void BakeThread()
 
 void StartBake()
 {
+#ifdef __vita__
+    /// PS Vita cannot bake (vita/stubs/bake_stub.cpp), and creating the bake
+    /// thread aborts the app before the caller's fallback can run: fail now.
+    SetError("the texture pack must be baked on PC");
+    g_state = MIKUPAN_BAKE_FAILED;
+    return;
+#endif
     g_bake_finished = false;
     g_bake_cancel = false;
     g_progress = 0.0f;

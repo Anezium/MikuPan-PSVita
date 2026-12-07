@@ -180,6 +180,8 @@ void MikuPan_ApplyGameCursor(void);
 void MikuPan_SetGameCursorVisible(int visible);
 int MikuPan_IsGameCursorVisible(void);
 void MikuPan_Clear();
+void MikuPan_BeginRenderedTick(void);
+void MikuPan_RendererDiscardSkippedTick(void);
 /// The render resolution MikuPan_Clear() sized this frame's internal buffer
 /// for. MikuPan_GetRenderResolutionWidth()/Height() resolve the window size
 /// through SDL on every call (a few microseconds each on Vita), and the 2D

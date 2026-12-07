@@ -29,6 +29,7 @@ MikuPan_Config mikupan_configuration = {
         0,
         1,
         0,
+        0,
         2,
         256,
         1.0f,
@@ -208,6 +209,7 @@ static void MikuPan_ConfigurationValidateRenderer(
     renderer->is_fullscreen =
         (renderer->window_mode != MIKUPAN_WINDOW_WINDOWED);
     renderer->vsync = renderer->vsync ? 1 : 0;
+    renderer->frame_rate_mode = renderer->frame_rate_mode > 0 ? 1 : 0;
 
     if (renderer->lighting_mode < 0 || renderer->lighting_mode > 1)
     {

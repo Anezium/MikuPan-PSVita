@@ -183,6 +183,7 @@ bool TryLoadConfigurationFile(const std::filesystem::path& path)
     ApplyValue(ini, "renderer", "is_fullscreen", mikupan_configuration.renderer.is_fullscreen);
     ApplyValue(ini, "renderer", "window_mode", mikupan_configuration.renderer.window_mode);
     ApplyValue(ini, "renderer", "vsync", mikupan_configuration.renderer.vsync);
+    ApplyValue(ini, "renderer", "frame_rate_mode", mikupan_configuration.renderer.frame_rate_mode);
     ApplyValue(ini, "renderer", "lighting_mode", mikupan_configuration.renderer.lighting_mode);
     ApplyValue(ini, "renderer", "msaa_index", mikupan_configuration.renderer.msaa_index);
     ApplyValue(ini, "renderer", "shadow_resolution", mikupan_configuration.renderer.shadow_resolution);
@@ -417,6 +418,7 @@ bool TrySaveConfigurationFile(const std::filesystem::path& path)
     SetValue(ini, "renderer", "is_fullscreen", mikupan_configuration.renderer.is_fullscreen);
     SetValue(ini, "renderer", "window_mode", mikupan_configuration.renderer.window_mode);
     SetValue(ini, "renderer", "vsync", mikupan_configuration.renderer.vsync);
+    SetValue(ini, "renderer", "frame_rate_mode", mikupan_configuration.renderer.frame_rate_mode);
     SetValue(ini, "renderer", "lighting_mode", mikupan_configuration.renderer.lighting_mode);
     SetValue(ini, "renderer", "msaa_index", mikupan_configuration.renderer.msaa_index);
     SetValue(ini, "renderer", "shadow_resolution", mikupan_configuration.renderer.shadow_resolution);

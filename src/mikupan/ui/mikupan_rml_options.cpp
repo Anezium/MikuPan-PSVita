@@ -1274,11 +1274,20 @@ Page DisplayPage(void)
             [] { return MikuPan_GetSelectedWindowSizeOption(); },
             [](int index) { (void) MikuPan_SelectWindowSizeOption(index); }),
         IsWindowed));
-#endif
     rows.push_back(Toggle(
         "VSync", Fixed("Synchronise presentation to the display refresh."),
         [] { return MikuPan_IsVsync() != 0; },
         [](bool on) { MikuPan_SetVsync(on ? 1 : 0); }));
+#else
+    rows.push_back(Choice(
+        "Frame Rate",
+        Fixed("30 FPS runs the game at its original speed. Uncapped draws more "
+              "frames but slows down in heavy scenes. Heavy fights may fall "
+              "back to variable speed."),
+        {"Uncapped (Variable Speed)", "30 FPS (Full Speed)"},
+        [] { return mikupan_configuration.renderer.frame_rate_mode; },
+        [](int index) { mikupan_configuration.renderer.frame_rate_mode = index; }));
+#endif
     rows.push_back(Toggle(
         "Show FPS", Fixed("Show the frame rate in the top-left corner."),
         [] { return mikupan_configuration.show_fps != 0; },

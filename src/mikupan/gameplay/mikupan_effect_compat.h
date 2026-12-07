@@ -16,6 +16,7 @@ MIKUPAN_EXTERN_C {
 int MikuPan_TryScreenNegativeOverlay(u_char r, u_char g, u_char b, u_char alp, u_char alp2);
 void MikuPan_QueueGusTriangles(u_long tex0, const float *vertices, int vertex_count);
 void MikuPan_DrawQueuedGusObjects(void);
+void MikuPan_DiscardQueuedGusObjects(void);
 int MikuPan_IsScreenDitherTexture(const sceGsTex0 *tex);
 int MikuPan_GetScreenDitherNearestSampler(const sceGsTex0 *tex, int original_nearest_sampler);
 int MikuPan_IsScreenDitherSoft(const sceGsTex0 *tex);

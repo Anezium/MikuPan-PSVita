@@ -270,6 +270,14 @@ void MikuPan_Render2DMessage(DISP_SPRT *sprite)
     }
 }
 
+void MikuPan_DiscardSpriteQueues(void)
+{
+    g_message_sprite_queue_count = 0;
+    g_late_2d_overlay_queue_count = 0;
+    g_late_2d_overlay_queue_depth = 0;
+    g_textured_sprite_batch = {};
+}
+
 void MikuPan_Flush2DMessageQueue(void)
 {
     for (int i = 0; i < g_message_sprite_queue_count; i++)

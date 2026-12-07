@@ -31,6 +31,16 @@
 #include "mikupan/ui/mikupan_rml_data_setup.h"
 #include "mikupan/ui/mikupan_ui.h"
 #include "os/eeiop/se_cmd.h"
+#include "mikupan/rendering/mikupan_gpu.h"
+#ifdef __vita__
+#include "ingame/map/furn_ctl.h"
+#include "ingame/menu/pause.h"
+#include "ingame/photo/pht_make.h"
+#include "mikupan/mikupan_config.h"
+#include "mikupan/ui/mikupan_rml_options.h"
+#include "mikupan/ui/mikupan_rml_save_load.h"
+#include "mikupan/ui/mikupan_rml_save_point.h"
+#endif
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -173,38 +183,41 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
     return SDL_APP_CONTINUE;
 }
 
-SDL_AppResult SDL_AppIterate(void *appstate)
+static bool MikuPan_FullSpeedEligible(void)
 {
-    MikuPan_ServiceMissingDataFolderDialog();
-    MikuPan_ServiceDataSourceBrowser();
-    MikuPan_Undub_ServiceBrowser();
-
-    MikuPan_Clear();
-    MikuPan_StartFrameUi();
-    MikuPan_LegacyMouseBeginFrame();
-    MikuPan_FinderGyroBeginFrame();
-
-    if (!mikupan_game_initialized)
+#ifdef __vita__
+    const bool enabled = mikupan_configuration.renderer.frame_rate_mode == 1;
+    const bool backoff = MikuPan_GPUFullSpeedInBackoff(enabled, room_wrk.room_no);
+    if (!enabled || backoff || !mikupan_game_initialized ||
+        sys_wrk.game_mode != GAME_MODE_INGAME || sys_wrk.reset != 0 ||
+        movie_wrk.play_event_sta != 0 ||
+        ((ingame_wrk.stts & INGAME_STTS_DSP3D_OFF) != 0 && furn_disp_flg != 1) ||
+        pause_wrk.mode != PAUSE_MODE_NO_REQ ||
+        photo_wrk.mode != PHOTO_MODE_NO_REQ || pic_save_flag != 0 ||
+        MikuPan_RmlOptionsIsOpen() || MikuPan_RmlSaveLoadIsOpen() ||
+        MikuPan_RmlSavePointIsOpen() || MikuPan_RmlDataSetupIsOpen())
     {
-        MikuPan_TryInitializeGame();
-        if (!mikupan_game_initialized)
-        {
-            if (MikuPan_BakedTexture_GetState() == MIKUPAN_BAKE_RUNNING
-                || MikuPan_BakedTexture_GetState() == MIKUPAN_BAKE_FAILED)
-            {
-                MikuPan_DrawTextureBakeUi();
-            }
-            else
-            {
-                MikuPan_RmlDataSetupShow();
-            }
-
-            MikuPan_EndFrame();
-            MikuPan_FrameLimiter_Wait(&frame_limiter);
-            return SDL_APP_CONTINUE;
-        }
+        return false;
     }
-    
+
+    switch (ingame_wrk.mode)
+    {
+    case INGAME_MODE_NOMAL:
+    case INGAME_MODE_EVENT:
+    case INGAME_MODE_SPECIAL_EVENT:
+    case INGAME_MODE_AREA_MOVE:
+    case INGAME_MODE_GET_ITEM:
+    case INGAME_MODE_WANDER_SOUL:
+    case INGAME_MODE_GHOST_DEAD:
+    case INGAME_MODE_SGST_DISP:
+        return true;
+    }
+#endif
+    return false;
+}
+
+static void MikuPan_RunGameTick(void)
+{
     if (!SoftResetChk())
     {
         if (!PlayMpegEvent())
@@ -229,12 +242,72 @@ SDL_AppResult SDL_AppIterate(void *appstate)
     {
         InitGameFirst();
     }
+}
+
+SDL_AppResult SDL_AppIterate(void *appstate)
+{
+    MikuPan_ServiceMissingDataFolderDialog();
+    MikuPan_ServiceDataSourceBrowser();
+    MikuPan_Undub_ServiceBrowser();
+
+    MikuPan_Clear();
+#ifndef __vita__
+    MikuPan_BeginRenderedTick();
+#endif
+    MikuPan_StartFrameUi();
+    MikuPan_LegacyMouseBeginFrame();
+#ifndef __vita__
+    MikuPan_FinderGyroBeginFrame();
+#endif
+
+    if (!mikupan_game_initialized && !MikuPan_TryInitializeGame())
+    {
+#ifdef __vita__
+        MikuPan_BeginRenderedTick();
+        MikuPan_FinderGyroBeginFrame();
+#endif
+        if (MikuPan_BakedTexture_GetState() == MIKUPAN_BAKE_RUNNING
+            || MikuPan_BakedTexture_GetState() == MIKUPAN_BAKE_FAILED)
+        {
+            MikuPan_DrawTextureBakeUi();
+        }
+        else
+        {
+            MikuPan_RmlDataSetupShow();
+        }
+
+        MikuPan_GPUSetPresentInterval(1);
+        MikuPan_EndFrame();
+        MikuPan_FrameLimiter_Wait(&frame_limiter);
+        return SDL_APP_CONTINUE;
+    }
+
+    const bool two = MikuPan_FullSpeedEligible();
+    uint64_t tick1 = 0;
+    if (two)
+    {
+        MikuPan_GPUSetSkipDraw(1);
+        const uint64_t start = SDL_GetPerformanceCounter();
+        MikuPan_FinderGyroBeginFrame();
+        MikuPan_RunGameTick();
+        MikuPan_RendererDiscardSkippedTick();
+        tick1 = SDL_GetPerformanceCounter() - start;
+        MikuPan_GPUSetSkipDraw(0);
+    }
+
+#ifdef __vita__
+    MikuPan_BeginRenderedTick();
+    MikuPan_FinderGyroBeginFrame();
+#endif
+    MikuPan_RunGameTick();
 
     /* Resolve finder mouse-look capture once per frame. Runs unconditionally so
      * the cursor is released whenever this frame did not request aiming (movie,
      * menu, soft reset, etc.). */
     MikuPan_FinderMouseUpdate();
 
+    MikuPan_GPURecordGameTicks(two ? 2 : 1, tick1);
+    MikuPan_GPUSetPresentInterval(two ? 2 : 1);
     MikuPan_EndFrame();
 
     MikuPan_FrameLimiter_Wait(&frame_limiter);

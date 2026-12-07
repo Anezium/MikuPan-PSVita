@@ -1872,7 +1872,6 @@ void MikuPan_Clear()
 
     /* Reset the per-frame GPU-skinning palette dedupe so each model's first
      * skinned mesh re-reads its animated bone pose this frame. */
-    extern void MikuPan_SkinFrameReset(void);
     MikuPan_SkinFrameReset();
 
     MikuPan_RenderSetDebugValues();
@@ -1889,10 +1888,24 @@ void MikuPan_Clear()
         MikuPan_DestroyInternalBuffer();
         MikuPan_CreateInternalBuffer(curr_render_width, curr_render_height, curr_msaa);
     }
+}
 
+void MikuPan_BeginRenderedTick(void)
+{
     MikuPan_SetViewportCached(0, 0, render_back_msaa.texture.width, render_back_msaa.texture.height);
     MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE, 1);
     MikuPan_GPUBeginRenderPass();
+}
+
+void MikuPan_RendererDiscardSkippedTick(void)
+{
+    MikuPan_DiscardQueuedGusObjects();
+    MikuPan_DiscardPhotoPreviewQueue();
+    MikuPan_DiscardSpriteQueues();
+    MikuPan_SkinFrameReset();
+    MikuPan_ResetShaderCache();
+    MikuPan_ResetRenderStateCache();
+    MikuPan_ResetGLBindCache();
 }
 
 static void MikuPan_ConvertPs2RectToRenderTextureUv(float *out,

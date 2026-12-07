@@ -162,6 +162,12 @@ SDL_GPUTextureFormat MikuPan_GPUGetSwapchainFormat(void);
 
 void MikuPan_GPUBeginFrame(void);
 void MikuPan_GPUEndFrame(void);
+void MikuPan_GPUSetSkipDraw(int skip);
+void MikuPan_GPUSetPresentInterval(int interval);
+void MikuPan_GPURecordGameTicks(int ticks, uint64_t tick1);
+#ifdef __vita__
+int MikuPan_GPUFullSpeedInBackoff(int enabled, int room);
+#endif
 void MikuPan_GPUFlushRenderPass(void);
 void MikuPan_GPUBeginRenderPass(void);
 void MikuPan_GPUResolveSceneForSampling(void);

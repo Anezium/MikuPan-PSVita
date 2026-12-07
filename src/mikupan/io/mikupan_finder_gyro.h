@@ -32,6 +32,14 @@ MIKUPAN_EXTERN_C {
  * second toward zero, which is what stops the view creeping.
  */
 
+/// Whether gyro aiming starts on. The PS Vita's motion sensor is built into
+/// the console, so turning it is turning the screen too: off until asked for.
+#ifdef __vita__
+#define MIKUPAN_FINDER_GYRO_ENABLED_DEFAULT (0)
+#else
+#define MIKUPAN_FINDER_GYRO_ENABLED_DEFAULT (1)
+#endif
+
 /// Sensitivity multiplies the controller's own rotation: 1.0 turns the camera
 /// as far as the pad turned.
 #define MIKUPAN_FINDER_GYRO_SENSITIVITY_DEFAULT (1.5f)

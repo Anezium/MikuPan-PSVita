@@ -365,6 +365,18 @@ void MikuPan_RenderFinderViewportBlurTriangles3D(sceGsTex0 *tex,
                                                  MikuPan_GPUBlendMode blend_mode);
 void MikuPan_RenderScreenCopyTriangles3DSTQ(sceGsTex0 *tex, float *buffer, int vertex_count,
                                             int depth_mode, MikuPan_ScreenCopyReason reason);
+/* Same draw as MikuPan_RenderScreenCopyTriangles3DSTQ over the triangle list
+ * indices[0 .. index_count), which index buffer's vertex_count 12-float
+ * vertices. buffer must hold only vertices the indices reference (the
+ * screen-copy tests read every vertex in it). On Vita the vertices and
+ * 16-bit indices are uploaded as they are; elsewhere the list is expanded. */
+#define MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES (16 * 16 * 2 * 3)
+void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(sceGsTex0 *tex, float *buffer,
+                                                   int vertex_count,
+                                                   const uint16_t *indices,
+                                                   int index_count,
+                                                   int depth_mode,
+                                                   MikuPan_ScreenCopyReason reason);
 /* Screen-copy phase: between Begin and End, a draw whose reason is AURA or
  * FINDER reuses the copy the previous AURA/FINDER draw of the phase used, as
  * long as nothing else has written the copy texture since. The effects then

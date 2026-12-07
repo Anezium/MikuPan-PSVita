@@ -769,9 +769,19 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
     {
         /* Max grid: 17×17 = 289 vertices; max triangles: 16×16×2 = 512. */
         #define PARTS_DEFORM_MAX_TRI_VERTS (16 * 16 * 2 * 3)
-        static float render_buffer[PARTS_DEFORM_MAX_TRI_VERTS][12];
+        /* Indexed: each grid vertex the triangles use is written once (at
+         * most 289), and the triangle list indexes it. Grid vertices carry
+         * one UV, alpha and position whichever cell uses them, so this
+         * draws the same triangles, in the same order and with the same
+         * corner order, as the expanded list. Unused vertices stay out of
+         * the buffer, so the screen-copy box and alpha tests see the same
+         * vertex values as before. */
+        static float render_buffer[289][12];
+        static uint16_t render_indices[PARTS_DEFORM_MAX_TRI_VERTS];
+        static int vert_slot[289];
         static float vert_alpha[289];
         int out = 0;
+        int out_verts = 0;
 
         /* aprate is 0 when the camera is within 100 units of the effect: every
          * vertex alpha is then 0 and the draw (no depth write, normal blend)
@@ -806,16 +816,26 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
             gl_ndc[i][0] = gl_ndc[i][1] = gl_ndc[i][2] = 0.0f;
         }
 
-        /* Each grid vertex is written by up to six triangles. */
         for (i = 0; i < total; i++)
         {
             vert_alpha[i] = (float)((float)use_alpha[i] * aprate) / 128.0f;
+            vert_slot[i] = -1;
         }
 
-/* Write one vertex into the render_buffer (UV4_COLOUR4_POSITION4). */
+/* Append grid vertex idx to the triangle list, writing it into the
+ * render_buffer (UV4_COLOUR4_POSITION4) the first time it is used. */
 #define WRITE_VERT(idx)                                                   \
     do {                                                                  \
-        float *_v = render_buffer[out++];                                 \
+        int _s = vert_slot[(idx)];                                        \
+        if (_s >= 0)                                                      \
+        {                                                                 \
+            render_indices[out++] = (uint16_t)_s;                         \
+            break;                                                        \
+        }                                                                 \
+        _s = out_verts++;                                                 \
+        vert_slot[(idx)] = _s;                                            \
+        render_indices[out++] = (uint16_t)_s;                             \
+        float *_v = render_buffer[_s];                                    \
         float _a  = vert_alpha[(idx)];                                    \
         _v[0]  = src_uv[(idx)][0];      /* source screen U */             \
         _v[1]  = src_uv[(idx)][1];      /* source screen V */             \
@@ -866,9 +886,11 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
 
         if (out > 0)
         {
-            MikuPan_RenderScreenCopyTriangles3DSTQ(
+            MikuPan_RenderScreenCopyTriangles3DSTQIndexed(
                 (sceGsTex0 *)&tex0,
                 &render_buffer[0][0],
+                out_verts,
+                render_indices,
                 out,
                 MIKUPAN_DEPTH_LEQUAL,
                 MIKUPAN_SCREEN_COPY_REASON_PARTS_DEFORM);

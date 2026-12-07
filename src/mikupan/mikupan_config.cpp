@@ -113,7 +113,7 @@ MikuPan_Config mikupan_configuration = {
         -1,
         1,
         {
-            1,
+            MIKUPAN_FINDER_GYRO_ENABLED_DEFAULT,
             MIKUPAN_FINDER_GYRO_SENSITIVITY_DEFAULT,
             0,
             0,

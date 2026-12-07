@@ -95,9 +95,24 @@ static int MikuPan_TryInitializeGame(void)
         {
             spdlog::error("Undub texture bake failed: {}",
                           MikuPan_BakedTexture_GetError());
+#if defined(__vita__) && defined(BUILD_EU_VERSION)
+            /// PS Vita cannot bake: the pack comes from desktop MikuPan.
+            MikuPan_Undub_Deactivate(
+                "IMG_TEX_EU_UNDUB.BIN is missing or was baked from other "
+                "data. Bake it with desktop MikuPan from the same game data "
+                "and Japanese disc, and copy it to ux0:data/MikuPan/. The "
+                "undub is off.");
+#elif defined(__vita__)
+            MikuPan_Undub_Deactivate(
+                "IMG_TEX_UNDUB.BIN is missing or was baked from other data. "
+                "Bake it with desktop MikuPan from the same game data and "
+                "Japanese disc, and copy it to ux0:data/MikuPan/. The undub "
+                "is off.");
+#else
             MikuPan_Undub_Deactivate(
                 "Miku's original model could not be prepared, so the "
                 "undub is off.");
+#endif
             MikuPan_BakedTexture_Shutdown();
         }
 

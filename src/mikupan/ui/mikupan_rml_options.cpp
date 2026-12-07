@@ -1550,9 +1550,16 @@ Page SpecialPage(void)
         Row disc = Action(
             "Japanese Disc",
             [] {
+#ifdef __vita__
+                std::string text =
+                    T("Searches ux0:data/MikuPan/undub/ for the disc image of "
+                      "Zero (Japan, SLPS-25074), or for its IMG_HD.BIN and "
+                      "IMG_BD.BIN.");
+#else
                 std::string text =
                     T("The disc image of Zero (Japan, SLPS-25074), or IMG_HD.BIN "
                       "in a folder holding the disc's files.");
+#endif
                 const char* path = mikupan_configuration.undub_disc_path;
                 if (path[0] != '\0')
                 {
@@ -1560,7 +1567,12 @@ Page SpecialPage(void)
                 }
                 return text;
             },
-            "Browse", [] { MikuPan_Undub_BrowseForDisc(); });
+#ifdef __vita__
+            "Search",
+#else
+            "Browse",
+#endif
+            [] { MikuPan_Undub_BrowseForDisc(); });
         disc.plain = true;
         disc.action_text = [] {
             const char* path = mikupan_configuration.undub_disc_path;

@@ -20,6 +20,9 @@
 #include <cctype>
 #include <cstdint>
 #include <cstring>
+#ifdef __vita__
+#include <filesystem>
+#endif
 #include <memory>
 #include <mutex>
 #include <string>
@@ -532,14 +535,75 @@ std::unique_ptr<UndubState> MakeState(const std::string& disc,
     return state;
 }
 
+#ifdef __vita__
+/// PS Vita has no file picker, so the Japanese disc goes in a fixed folder:
+/// IMG_HD.BIN and IMG_BD.BIN (and MOVIE/, MOVIE2/ for the movies), or one
+/// disc image. The first folder holding either is used.
+constexpr const char* kVitaUndubFolders[] = {
+    "ux0:data/MikuPan/undub",
+    "ux0:data/MikuPan/jp",
+};
+
+constexpr const char* kVitaNoDisc =
+    "Put the Japanese disc image, or its IMG_HD.BIN and IMG_BD.BIN, in "
+    "ux0:data/MikuPan/undub/ and search again.";
+
+/// The disc to use from the fixed folders, as the file picker would name
+/// it; empty when there is none.
+std::string FindVitaDisc()
+{
+    namespace fs = std::filesystem;
+
+    for (const char* folder : kVitaUndubFolders)
+    {
+        std::error_code ec;
+        if (!fs::is_directory(folder, ec))
+        {
+            continue;
+        }
+
+        const std::string hd = std::string(folder) + "/" + kHdName;
+        const std::string bd = std::string(folder) + "/" + kBdName;
+        if (fs::is_regular_file(hd, ec) && fs::is_regular_file(bd, ec))
+        {
+            return hd;
+        }
+
+        /// The first image by name, so the choice does not depend on the
+        /// order the memory card lists them in.
+        std::string image;
+        for (const fs::directory_entry& entry :
+             fs::directory_iterator(folder, ec))
+        {
+            const std::string name = entry.path().filename().string();
+            if (entry.is_regular_file(ec) && EndsWithNoCase(name, ".iso")
+                && (image.empty() || name < image))
+            {
+                image = name;
+            }
+        }
+
+        if (!image.empty())
+        {
+            return std::string(folder) + "/" + image;
+        }
+    }
+
+    return std::string();
+}
+#endif
+
 /// The file picker answers on a thread of its own.
 std::mutex g_browser_mutex;
+#ifndef __vita__
 bool g_browser_open = false;
+#endif
 bool g_browser_picked = false;
 std::string g_browser_path;
 /// Why the last disc picked cannot be used. Main thread only.
 std::string g_pick_problem;
 
+#ifndef __vita__
 void SDLCALL DiscBrowsed(void* userdata, const char* const* filelist,
                          int filter)
 {
@@ -555,6 +619,7 @@ void SDLCALL DiscBrowsed(void* userdata, const char* const* filelist,
         g_browser_path = filelist[0];
     }
 }
+#endif
 
 } // namespace
 
@@ -574,9 +639,25 @@ MIKUPAN_EXTERN_C void MikuPan_Undub_Activate(void)
         return;
     }
 
-    if (g_run.disc.empty())
+    std::string disc = g_run.disc;
+
+#ifdef __vita__
+    /// Switched on in mikupan.ini without a disc: take the one in the undub
+    /// folder. The setting is left as it is, so a disc moved there later is
+    /// found too.
+    if (disc.empty())
     {
+        disc = FindVitaDisc();
+    }
+#endif
+
+    if (disc.empty())
+    {
+#ifdef __vita__
+        g_run.problem = kVitaNoDisc;
+#else
         g_run.problem = "Select the Japanese disc to play the undub.";
+#endif
         return;
     }
 
@@ -592,7 +673,7 @@ MIKUPAN_EXTERN_C void MikuPan_Undub_Activate(void)
         }
     }
 
-    std::unique_ptr<UndubState> state = MakeState(g_run.disc, &g_run.problem);
+    std::unique_ptr<UndubState> state = MakeState(disc, &g_run.problem);
 
     if (state == nullptr)
     {
@@ -643,6 +724,21 @@ MIKUPAN_EXTERN_C bool MikuPan_Undub_GetAdpcmVolume(int file_no, unsigned short* 
 
 MIKUPAN_EXTERN_C void MikuPan_Undub_BrowseForDisc(void)
 {
+#ifdef __vita__
+    /// Searches the undub folder instead; MikuPan_Undub_ServiceBrowser()
+    /// checks and saves what it finds, as it does a pick.
+    const std::string found = FindVitaDisc();
+
+    if (found.empty())
+    {
+        g_pick_problem = kVitaNoDisc;
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(g_browser_mutex);
+    g_browser_picked = true;
+    g_browser_path = found;
+#else
     /// SDL reads these until the picker closes.
     static const SDL_DialogFileFilter filters[] = {
         {"Disc images", "iso"},
@@ -670,6 +766,7 @@ MIKUPAN_EXTERN_C void MikuPan_Undub_BrowseForDisc(void)
     SDL_ShowOpenFileDialog(DiscBrowsed, nullptr, MikuPan_GetUiWindow(), filters,
                            SDL_arraysize(filters),
                            start.empty() ? nullptr : start.c_str(), false);
+#endif
 }
 
 MIKUPAN_EXTERN_C void MikuPan_Undub_ServiceBrowser(void)

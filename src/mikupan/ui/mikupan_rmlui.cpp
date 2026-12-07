@@ -1342,7 +1342,7 @@ struct MikuPanRmlFontFace
 };
 
 static constexpr MikuPanRmlFontFace kRmlFontFaces[] = {
-    {"resources/fonts/CenturyOldStyle.ttf", "MikuPanRml"},
+    {"resources/fonts/C059-Roman.ttf", "MikuPanRml"},
     {"resources/fonts/URW Chancery L Medium Italic U.ttf", "MikuPanRmlZapf"},
 };
 

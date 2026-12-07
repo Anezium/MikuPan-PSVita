@@ -1,0 +1,16 @@
+C059-Roman.ttf
+  Unmodified TrueType file from ArtifexSoftware/urw-base35-fonts, tag
+  20200910 (c15105598aa7eb256b1ebfcecd3d078801521e73).
+  https://github.com/ArtifexSoftware/urw-base35-fonts/tree/20200910/fonts
+  See LICENSE and COPYING for the AGPLv3 and font embedding exception.
+
+URW Chancery L Medium Italic U.ttf
+  Existing FontForge TrueType conversion of URW Chancery L Medium Italic,
+  version 1.06, crediting Valek Filippov's Cyrillic additions in its name
+  table. The original conversion recipe is not recorded here.
+  A byte-for-byte copy can also be found at:
+  https://github.com/hpi-swa-teaching/Scamper-SWT15/tree/25456cde9bef76ffc34611a27ba1ef78c6868596/build-support/fonts
+  The upstream Cyrillized Type 1 font and licensing statement (README,
+  COPYING) are available in the gsfonts source archive:
+  https://deb.debian.org/debian/pool/main/g/gsfonts/gsfonts_8.11+urwcyr1.0.7~pre44.orig.tar.gz
+  See URW-Chancery-L-LICENSE and URW-Chancery-L-COPYING.

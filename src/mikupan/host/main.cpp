@@ -52,7 +52,7 @@ static bool HasUiResources()
         + "resources/fonts/";
 
     for (const char* name :
-         {"CenturyOldStyle.ttf", "URW Chancery L Medium Italic U.ttf"})
+         {"C059-Roman.ttf", "URW Chancery L Medium Italic U.ttf"})
     {
         SDL_IOStream* font = SDL_IOFromFile((fonts + name).c_str(), "rb");
         if (font == nullptr)

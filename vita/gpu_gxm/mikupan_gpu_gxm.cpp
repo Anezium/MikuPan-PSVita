@@ -17,6 +17,7 @@
 #include <SDL3/SDL_surface.h>
 #include <SDL3/SDL_timer.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,8 +86,11 @@ static unsigned int g_live_buffers = 0;
 
 static MikuPan_GPUUniformBlock g_uniforms = {};
 alignas(16) static MikuPan_LightData g_lights = {};
-/* Bumped whenever g_lights may have changed (see ActiveSpots). */
+/* Bumped whenever a g_lights field other than uMaterialAlpha may have
+ * changed (see ActiveSpots and UploadDrawUniforms). */
 static uint32_t g_lights_gen = 0;
+/* Bumped by every matrix setter (MikuPan_GPUSetMatrix4/3/ById). */
+static uint32_t g_matrices_gen = 0;
 alignas(16) static MikuPan_MaterialData g_material = {};
 
 /* MIKUPAN_SCREEN_COPY_REASON_COUNT (mikupan_renderer.h); slot 0 is "other". */
@@ -109,8 +113,12 @@ struct GxmPerfCounters
      * per-draw paths do no 64-bit division. */
     uint64_t swap_wait_ticks = 0;
     /* draw= is draw_prep + draw_gxm: CPU time in MikuPan_GPUDraw* before
-     * sceGxmDraw (dp=) and inside sceGxmDraw (dg=). */
+     * sceGxmDraw and inside sceGxmDraw (dg=). dp= is draw_prep minus
+     * draw_prep_scene, the BeginActiveScene call of PrepareDrawCommon
+     * (scene begin and pending clears, already in bs=), so it reads the
+     * draw state and uniform work alone. */
     uint64_t draw_prep_ticks = 0;
+    uint64_t draw_prep_scene_ticks = 0;
     uint64_t draw_gxm_ticks = 0;
     uint64_t end_scene_ticks = 0;
     /* sceGxmBeginScene: where a frame waits when the GPU falls behind and
@@ -210,7 +218,9 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
              (unsigned long long)g_perf.gpu_finishes,
              (double)g_perf.gpu_finish_ticks * tick_ms,
              (double)g_perf.buffer_upload_bytes * inv / 1024.0,
-             (double)g_perf.draw_prep_ticks * inv * tick_ms,
+             (double)(g_perf.draw_prep_ticks >= g_perf.draw_prep_scene_ticks
+                          ? g_perf.draw_prep_ticks - g_perf.draw_prep_scene_ticks
+                          : 0) * inv * tick_ms,
              (double)g_perf.draw_gxm_ticks * inv * tick_ms);
     for (int i = 0; i < kCopyReasonCount; ++i)
         g_perf.copy_reasons[i] = 0;
@@ -238,6 +248,7 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
     g_perf.spot_draws = 0;
     g_perf.swap_wait_ticks = 0;
     g_perf.draw_prep_ticks = 0;
+    g_perf.draw_prep_scene_ticks = 0;
     g_perf.draw_gxm_ticks = 0;
     g_perf.end_scene_ticks = 0;
     g_perf.begin_scene_ticks = 0;
@@ -500,13 +511,12 @@ struct GxmUniformParam
     const SceGxmProgramParameter *p = nullptr;
     /* Resource index * 2: the UniformImage shadow offset (see UniPut). */
     unsigned int shadow_base = 0;
-
-    GxmUniformParam &operator=(const SceGxmProgramParameter *param)
-    {
-        p = param;
-        shadow_base = param ? sceGxmProgramParameterGetResourceIndex(param) * 2U : 0U;
-        return *this;
-    }
+    /* Byte offset in the default uniform buffer where the parameter's floats
+     * sit as one plain contiguous F32 block, or -1. Set only after a probe
+     * write through sceGxmSetUniformDataF proved the layout (see
+     * ResolveUniformParam), so UniPut can memcpy there instead. */
+    int32_t direct_byte_offset = -1;
+    uint32_t direct_max_floats = 0;
 };
 
 struct VsParams
@@ -1299,6 +1309,8 @@ static uint8_t *g_uni_ring_base = nullptr;
 static size_t g_uni_ring_offset = 0;
 static uint32_t g_uni_ring_frame = 0xFFFFFFFFu;
 
+struct PackedSpots;
+
 struct UniformImage
 {
     bool inited = false;
@@ -1308,6 +1320,16 @@ struct UniformImage
     bool dirty = true;
     const void *gpu_copy = nullptr;
     uint32_t gpu_frame = 0;
+    /* Inputs the image's light, spot and matrix parameters last went out
+     * with. While they still match, those UniPut calls would all compare
+     * equal to the shadow, so UploadDrawUniforms skips them. gens_valid is
+     * false until the first full upload (and again after InitUniformImage). */
+    bool gens_valid = false;
+    uint32_t lights_gen = 0;
+    uint32_t matrices_gen = 0;
+    bool matrices_shadow_recv = false;
+    const PackedSpots *spots = nullptr;
+    uint32_t spots_gen = 0;
 };
 static UniformImage g_vs_uni[VS_COUNT];
 static UniformImage g_fs_uni[FS_COUNT];
@@ -1351,6 +1373,7 @@ static void InitUniformImage(UniformImage &u, const SceGxmProgram *prog)
     memset(u.shadow, 0xFF, (size_t)u.size * 2U);
     u.dirty = true;
     u.gpu_copy = nullptr;
+    u.gens_valid = false;
 }
 
 static void FreeUniformImage(UniformImage &u)
@@ -1358,6 +1381,33 @@ static void FreeUniformImage(UniformImage &u)
     free(u.image);
     free(u.shadow);
     u = UniformImage{};
+}
+
+/* 32-bit word views of float data. may_alias keeps the word loads legal for
+ * float storage; every pointer passed here is 4-byte aligned. */
+typedef uint32_t __attribute__((may_alias)) GxmAliasU32;
+
+/* Bitwise compare of n words: the same answer as memcmp over n * 4 bytes
+ * (so -0.0f differs from +0.0f and NaN payloads compare by bits), inlined
+ * instead of a libc call for the 4 to 16 floats of a uniform. */
+static inline bool WordsEqual(const void *a, const void *b, unsigned int n)
+{
+    const GxmAliasU32 *x = (const GxmAliasU32 *)a;
+    const GxmAliasU32 *y = (const GxmAliasU32 *)b;
+    for (unsigned int i = 0; i < n; ++i)
+    {
+        if (x[i] != y[i])
+            return false;
+    }
+    return true;
+}
+
+static inline void WordsCopy(void *dst, const void *src, unsigned int n)
+{
+    GxmAliasU32 *d = (GxmAliasU32 *)dst;
+    const GxmAliasU32 *s = (const GxmAliasU32 *)src;
+    for (unsigned int i = 0; i < n; ++i)
+        d[i] = s[i];
 }
 
 static inline void UniPut(UniformImage &u, const GxmUniformParam &prm,
@@ -1372,11 +1422,16 @@ static inline void UniPut(UniformImage &u, const GxmUniformParam &prm,
     if (base + count <= u.size / 2U)
     {
         float *sh = u.shadow + base;
-        if (memcmp(sh, data, (size_t)count * sizeof(float)) == 0)
+        if (WordsEqual(sh, data, count))
             return;
-        memcpy(sh, data, (size_t)count * sizeof(float));
+        WordsCopy(sh, data, count);
     }
-    sceGxmSetUniformDataF(u.image, p, 0, count, data);
+    /* A verified plain F32 block takes the bytes sceGxmSetUniformDataF would
+     * write; anything else (F16, padded rows, larger counts) keeps the call. */
+    if (prm.direct_byte_offset >= 0 && count <= prm.direct_max_floats)
+        WordsCopy(u.image + prm.direct_byte_offset, data, count);
+    else
+        sceGxmSetUniformDataF(u.image, p, 0, count, data);
     u.dirty = true;
 }
 
@@ -1987,9 +2042,20 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
     {
         UniformImage &vimg = *vu;
         const VsParams &vp = g_vs_params[vs];
+        /* Matrix and light parameters skip their UniPut calls while the
+         * image already holds what those calls would compare against: same
+         * matrix setter generation (and shadow_recv, which picks the shadow
+         * matrix put) or same light generation since the last full put. */
+        const bool mats_same = vimg.gens_valid && vimg.matrices_gen == g_matrices_gen &&
+                               vimg.matrices_shadow_recv == shadow_recv;
+        const bool lights_same = vimg.gens_valid && vimg.lights_gen == g_lights_gen;
         if (vs == VS_MESH_0x2 || vs == VS_MESH_0xA || vs == VS_MESH_0x12)
         {
-            if (vs == VS_MESH_0xA)
+            if (mats_same)
+            {
+                /* Nothing to put: see mats_same. */
+            }
+            else if (vs == VS_MESH_0xA)
             {
                 UniPut(vimg, vp.uMvp, 16, g_uniforms.viewProj);
                 UniPut(vimg, vp.uView, 16, g_uniforms.view);
@@ -2010,12 +2076,13 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
             }
 
             UniPut(vimg, vp.uFog, 4, g_uniforms.uFog);
-            UniPut(vimg, vp.uAmbient, 4, g_lights.uAmbient);
             const int n_par = g_lights.uParCount[0] > 3 ? 3 : (g_lights.uParCount[0] < 0 ? 0 : g_lights.uParCount[0]);
             const int n_pt = g_lights.uPointCount[0] > 3 ? 3 : (g_lights.uPointCount[0] < 0 ? 0 : g_lights.uPointCount[0]);
             float counts[4] = {(float)n_par, (float)n_pt, shadow_recv ? 1.0f : 0.0f, 0.0f};
             UniPut(vimg, vp.uLightCounts, 4, counts);
-            if (n_par > 0)
+            if (!lights_same)
+                UniPut(vimg, vp.uAmbient, 4, g_lights.uAmbient);
+            if (n_par > 0 && !lights_same)
             {
                 const unsigned int nc = (unsigned int)(n_par * 4);
                 UniPut(vimg, vp.uParDir, nc, &g_lights.uParDir[0][0]);
@@ -2023,7 +2090,7 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
                 UniPut(vimg, vp.uParSpecular, nc, &g_lights.uParSpecular[0][0]);
                 UniPut(vimg, vp.uParHalfway, nc, &g_lights.uParHalfway[0][0]);
             }
-            if (n_pt > 0)
+            if (n_pt > 0 && !lights_same)
             {
                 const unsigned int nc = (unsigned int)(n_pt * 4);
                 UniPut(vimg, vp.uPointPos, nc, &g_lights.uPointPos[0][0]);
@@ -2034,20 +2101,34 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
         }
         else if (vs == VS_BBOX)
         {
-            UniPut(vimg, vp.uModel, 16, g_uniforms.model);
-            UniPut(vimg, vp.uView, 16, g_uniforms.view);
-            UniPut(vimg, vp.uProjection, 16, g_uniforms.projection);
+            if (!mats_same)
+            {
+                UniPut(vimg, vp.uModel, 16, g_uniforms.model);
+                UniPut(vimg, vp.uView, 16, g_uniforms.view);
+                UniPut(vimg, vp.uProjection, 16, g_uniforms.projection);
+            }
             UniPut(vimg, vp.uColor, 4, g_uniforms.uColor);
         }
         else if (vs == VS_SHADOW_SIL)
         {
-            UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
+            if (!mats_same)
+                UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
         }
         else if (vs == VS_SHADOW_RECV)
         {
-            UniPut(vimg, vp.uModel, 16, g_uniforms.model);
-            UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
-            UniPut(vimg, vp.uShadowMatrix, 16, g_uniforms.uShadowMatrix);
+            if (!mats_same)
+            {
+                UniPut(vimg, vp.uModel, 16, g_uniforms.model);
+                UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
+                UniPut(vimg, vp.uShadowMatrix, 16, g_uniforms.uShadowMatrix);
+            }
+        }
+        if (!lights_same || !mats_same)
+        {
+            vimg.gens_valid = true;
+            vimg.lights_gen = g_lights_gen;
+            vimg.matrices_gen = g_matrices_gen;
+            vimg.matrices_shadow_recv = shadow_recv;
         }
         UniCommit(vimg, false);
     }
@@ -2066,6 +2147,11 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
         UniformImage &fimg = *fu;
         const FsParams &fp = g_fs_params[fs];
         float fa[4] = {g_state.fixed_alpha, 0.0f, 0.0f, 0.0f};
+        /* The packed spot data is a pure function of the spots pointer and,
+         * for the cached pack, its generation: while both match the last
+         * full put, every spot UniPut would compare equal. */
+        const uint32_t spots_gen = (&spots == &g_cached_spots) ? g_cached_spots_gen : 0U;
+        const bool spots_same = fimg.gens_valid && fimg.spots == &spots && fimg.spots_gen == spots_gen;
 
         if (fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_CUTOUT_FAST)
         {
@@ -2084,12 +2170,15 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
             UniPut(fimg, fp.uFog, 4, g_uniforms.uFog);
             UniPut(fimg, fp.uFogColor, 4, g_uniforms.uFogColor);
             UniPut(fimg, fp.uBwAlpha, 4, bwa);
-            UniPut(fimg, fp.uSpot0Pos, 4, spots.pos[0]);
-            UniPut(fimg, fp.uSpot0Dir, 4, spots.dir[0]);
-            UniPut(fimg, fp.uSpot0Diff, 4, spots.diff[0]);
-            UniPut(fimg, fp.uSpot0Spec, 4, spots.spec[0]);
-            UniPut(fimg, fp.uSpot0Pow, 4, spots.pow[0]);
-            UniPut(fimg, fp.uSpot0Int, 4, spots.intens[0]);
+            if (!spots_same)
+            {
+                UniPut(fimg, fp.uSpot0Pos, 4, spots.pos[0]);
+                UniPut(fimg, fp.uSpot0Dir, 4, spots.dir[0]);
+                UniPut(fimg, fp.uSpot0Diff, 4, spots.diff[0]);
+                UniPut(fimg, fp.uSpot0Spec, 4, spots.spec[0]);
+                UniPut(fimg, fp.uSpot0Pow, 4, spots.pow[0]);
+                UniPut(fimg, fp.uSpot0Int, 4, spots.intens[0]);
+            }
         }
         else if (fs == FS_MESH_OPAQUE_SPOT || fs == FS_MESH_CUTOUT_SPOT)
         {
@@ -2102,7 +2191,7 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
             UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
             float scnt[4] = {(float)spots.count, 0.0f, 0.0f, 0.0f};
             UniPut(fimg, fp.uSpotCount, 4, scnt);
-            if (spots.count > 0)
+            if (spots.count > 0 && !spots_same)
             {
                 const unsigned int nc = (unsigned int)(spots.count * 4);
                 UniPut(fimg, fp.uSpotPos, nc, &spots.pos[0][0]);
@@ -2131,7 +2220,7 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
 
             float scnt[4] = {(float)spots.count, 0.0f, 0.0f, 0.0f};
             UniPut(fimg, fp.uSpotCount, 4, scnt);
-            if (spots.count > 0)
+            if (spots.count > 0 && !spots_same)
             {
                 const unsigned int nc = (unsigned int)(spots.count * 4);
                 UniPut(fimg, fp.uSpotPos, nc, &spots.pos[0][0]);
@@ -2208,6 +2297,12 @@ static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
                                 g_uniforms.uPs2Feedback[2], g_uniforms.uPs2Feedback[3]);
             }
         }
+        if (!spots_same)
+        {
+            fimg.gens_valid = true;
+            fimg.spots = &spots;
+            fimg.spots_gen = spots_gen;
+        }
         UniCommit(fimg, true);
     }
 }
@@ -2216,7 +2311,18 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
 {
     if (!g_gxm_inited || !g_shaders_loaded || g_bound_vao == 0 || g_bound_vao >= kMaxVaos || !g_vaos[g_bound_vao].used)
         return false;
-    if (!BeginActiveScene())
+    bool scene_ok;
+    if (!g_in_scene || g_pending_clear_color || g_pending_clear_depth)
+    {
+        const uint64_t st0 = SDL_GetPerformanceCounter();
+        scene_ok = BeginActiveScene();
+        PerfAddTicks(g_perf.draw_prep_scene_ticks, st0, SDL_GetPerformanceCounter());
+    }
+    else
+    {
+        scene_ok = BeginActiveScene();
+    }
+    if (!scene_ok)
         return false;
 
     VaoEntry *vao = &g_vaos[g_bound_vao];
@@ -3726,8 +3832,11 @@ void MikuPan_GPUUpdateUniformCPUBuffer(unsigned int id, unsigned int size, const
         return;
     if (size == sizeof(MikuPan_LightData))
     {
+        /* Material alpha changes per model; it is uploaded on every draw that
+         * reads it, so only the other light fields drive the generation. */
+        if (memcmp(&g_lights, data, offsetof(MikuPan_LightData, uMaterialAlpha)) != 0)
+            ++g_lights_gen;
         memcpy(&g_lights, data, size);
-        ++g_lights_gen;
     }
     else if (size == sizeof(MikuPan_MaterialData))
         memcpy(&g_material, data, size);
@@ -4836,7 +4945,12 @@ void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_in
 }
 
 /* --- Uniforms & Shaders --------------------------------------------------- */
-MikuPan_GPUUniformBlock *MikuPan_GPUUniforms(void) { return &g_uniforms; }
+MikuPan_GPUUniformBlock *MikuPan_GPUUniforms(void)
+{
+    /* The caller may write the matrices through the pointer. */
+    ++g_matrices_gen;
+    return &g_uniforms;
+}
 MikuPan_LightData *MikuPan_GPULightData(void)
 {
     /* The caller may write through the pointer. */
@@ -4848,6 +4962,7 @@ MikuPan_MaterialData *MikuPan_GPUMaterialData(void) { return &g_material; }
 void MikuPan_GPUSetMatrix4(const char *name, const float *mat)
 {
     if (!name || !mat) return;
+    ++g_matrices_gen;
     /* First-character dispatch; every candidate is still confirmed with a full
      * strcmp, so match semantics are identical to the old strcmp chain. */
     switch (name[0])
@@ -4891,6 +5006,7 @@ void MikuPan_GPUSetMatrix4(const char *name, const float *mat)
 void MikuPan_GPUSetMatrix3(const char *name, const float *mat)
 {
     if (!name || !mat) return;
+    ++g_matrices_gen;
     float *dst = nullptr;
     if (strcmp(name, "normalMatrix") == 0) dst = g_uniforms.normalMatrix;
     else if (strcmp(name, "viewNormalMatrix") == 0) dst = g_uniforms.viewNormalMatrix;
@@ -4904,6 +5020,7 @@ void MikuPan_GPUSetMatrix3(const char *name, const float *mat)
 void MikuPan_GPUSetMatrixById(MikuPan_GPUMatrixId id, const float *mat)
 {
     if (!mat) return;
+    ++g_matrices_gen;
     float *dst = nullptr;
     switch (id)
     {
@@ -5100,6 +5217,82 @@ void MikuPan_GPUSetVec2(const char *name, float x, float y)
     else if (strcmp(name, "uRenderSize") == 0) { g_uniforms.uRenderSize[0] = x; g_uniforms.uRenderSize[1] = y; }
 }
 
+/* Counts from ResolveUniformParam, logged once by MikuPan_InitShaders. */
+struct UniformProbeStats
+{
+    int direct = 0;
+    int fallback = 0;
+};
+
+/* Finds a default-uniform parameter and checks once whether UniPut may write
+ * it with a plain copy. sceGxmSetUniformDataF writes a run of distinct
+ * floats into a scratch image filled with a guard pattern; the parameter
+ * goes direct only if exactly arraySize * componentCount words at resource
+ * index * 4 now hold those floats bit for bit and no other byte changed.
+ * F16 parameters, padded matrix rows or any layout this misses keep the
+ * sceGxmSetUniformDataF path. */
+static void ResolveUniformParam(GxmUniformParam &dst, const SceGxmProgram *prog,
+                                const char *name, UniformProbeStats *stats)
+{
+    dst = GxmUniformParam{};
+    if (!prog)
+        return;
+    const SceGxmProgramParameter *param = sceGxmProgramFindParameterByName(prog, name);
+    if (!param)
+        return;
+    dst.p = param;
+    const unsigned int res_index = sceGxmProgramParameterGetResourceIndex(param);
+    dst.shadow_base = res_index * 2U;
+
+    const uint32_t size = sceGxmProgramGetDefaultUniformBufferSize(prog);
+    const unsigned int floats = sceGxmProgramParameterGetArraySize(param) *
+                                sceGxmProgramParameterGetComponentCount(param);
+    const size_t offset = (size_t)res_index * 4U;
+    bool ok = sceGxmProgramParameterGetCategory(param) == SCE_GXM_PARAMETER_CATEGORY_UNIFORM &&
+              sceGxmProgramParameterGetType(param) == SCE_GXM_PARAMETER_TYPE_F32 &&
+              floats > 0 && floats <= 64 && size > 0 &&
+              offset + (size_t)floats * 4U <= size;
+    if (ok)
+    {
+        /* Guard bytes past the image catch a write beyond the buffer. */
+        const size_t scratch_bytes = (size_t)size + 64U;
+        uint8_t *scratch = (uint8_t *)malloc(scratch_bytes);
+        float sentinel[64];
+        for (unsigned int i = 0; i < floats; ++i)
+            sentinel[i] = 1.0f + 0.1234567f * (float)(i + 1);
+        if (!scratch)
+        {
+            ok = false;
+        }
+        else
+        {
+            memset(scratch, 0xA5, scratch_bytes);
+            sceGxmSetUniformDataF(scratch, param, 0, floats, sentinel);
+            ok = memcmp(scratch + offset, sentinel, (size_t)floats * 4U) == 0;
+            for (size_t b = 0; ok && b < scratch_bytes; ++b)
+            {
+                if (b >= offset && b < offset + (size_t)floats * 4U)
+                    continue;
+                if (scratch[b] != 0xA5)
+                    ok = false;
+            }
+            free(scratch);
+        }
+    }
+    if (ok)
+    {
+        dst.direct_byte_offset = (int32_t)offset;
+        dst.direct_max_floats = floats;
+    }
+    if (stats)
+    {
+        if (ok)
+            ++stats->direct;
+        else
+            ++stats->fallback;
+    }
+}
+
 /* --- mikupan_shader.h implementation -------------------------------------- */
 int MikuPan_InitShaders()
 {
@@ -5112,6 +5305,7 @@ int MikuPan_InitShaders()
         return 0;
 
     int ok = 1;
+    UniformProbeStats probe;
     for (int i = 0; i < VS_COUNT; ++i)
     {
         ok &= LoadGxpFile(kVsNames[i], &g_vs_progs[i]) ? 1 : 0;
@@ -5120,25 +5314,25 @@ int MikuPan_InitShaders()
         vp = VsParams{};
         if (p)
         {
-            vp.uModel = sceGxmProgramFindParameterByName(p, "uModel");
-            vp.uView = sceGxmProgramFindParameterByName(p, "uView");
-            vp.uProjection = sceGxmProgramFindParameterByName(p, "uProjection");
-            vp.uModelView = sceGxmProgramFindParameterByName(p, "uModelView");
-            vp.uMvp = sceGxmProgramFindParameterByName(p, "uMvp");
-            vp.uShadowMatrix = sceGxmProgramFindParameterByName(p, "uShadowMatrix");
-            vp.uNormalMat = sceGxmProgramFindParameterByName(p, "uNormalMat");
-            vp.uFog = sceGxmProgramFindParameterByName(p, "uFog");
-            vp.uColor = sceGxmProgramFindParameterByName(p, "uColor");
-            vp.uAmbient = sceGxmProgramFindParameterByName(p, "uAmbient");
-            vp.uLightCounts = sceGxmProgramFindParameterByName(p, "uLightCounts");
-            vp.uParDir = sceGxmProgramFindParameterByName(p, "uParDir");
-            vp.uParDiffuse = sceGxmProgramFindParameterByName(p, "uParDiffuse");
-            vp.uParSpecular = sceGxmProgramFindParameterByName(p, "uParSpecular");
-            vp.uParHalfway = sceGxmProgramFindParameterByName(p, "uParHalfway");
-            vp.uPointPos = sceGxmProgramFindParameterByName(p, "uPointPos");
-            vp.uPointDiffuse = sceGxmProgramFindParameterByName(p, "uPointDiffuse");
-            vp.uPointSpecular = sceGxmProgramFindParameterByName(p, "uPointSpecular");
-            vp.uPointPower = sceGxmProgramFindParameterByName(p, "uPointPower");
+            ResolveUniformParam(vp.uModel, p, "uModel", &probe);
+            ResolveUniformParam(vp.uView, p, "uView", &probe);
+            ResolveUniformParam(vp.uProjection, p, "uProjection", &probe);
+            ResolveUniformParam(vp.uModelView, p, "uModelView", &probe);
+            ResolveUniformParam(vp.uMvp, p, "uMvp", &probe);
+            ResolveUniformParam(vp.uShadowMatrix, p, "uShadowMatrix", &probe);
+            ResolveUniformParam(vp.uNormalMat, p, "uNormalMat", &probe);
+            ResolveUniformParam(vp.uFog, p, "uFog", &probe);
+            ResolveUniformParam(vp.uColor, p, "uColor", &probe);
+            ResolveUniformParam(vp.uAmbient, p, "uAmbient", &probe);
+            ResolveUniformParam(vp.uLightCounts, p, "uLightCounts", &probe);
+            ResolveUniformParam(vp.uParDir, p, "uParDir", &probe);
+            ResolveUniformParam(vp.uParDiffuse, p, "uParDiffuse", &probe);
+            ResolveUniformParam(vp.uParSpecular, p, "uParSpecular", &probe);
+            ResolveUniformParam(vp.uParHalfway, p, "uParHalfway", &probe);
+            ResolveUniformParam(vp.uPointPos, p, "uPointPos", &probe);
+            ResolveUniformParam(vp.uPointDiffuse, p, "uPointDiffuse", &probe);
+            ResolveUniformParam(vp.uPointSpecular, p, "uPointSpecular", &probe);
+            ResolveUniformParam(vp.uPointPower, p, "uPointPower", &probe);
         }
     }
     for (int i = 0; i < FS_COUNT; ++i)
@@ -5153,45 +5347,46 @@ int MikuPan_InitShaders()
             const SceGxmProgramParameter *pt1 = sceGxmProgramFindParameterByName(p, "uAuxTexture");
             fp.tex0_unit = pt0 ? (int)sceGxmProgramParameterGetResourceIndex(pt0) : -1;
             fp.tex1_unit = pt1 ? (int)sceGxmProgramParameterGetResourceIndex(pt1) : -1;
-            fp.uFog = sceGxmProgramFindParameterByName(p, "uFog");
-            fp.uFogColor = sceGxmProgramFindParameterByName(p, "uFogColor");
-            fp.uParams0 = sceGxmProgramFindParameterByName(p, "uParams0");
-            fp.uParams1 = sceGxmProgramFindParameterByName(p, "uParams1");
-            fp.uMaterialAlpha = sceGxmProgramFindParameterByName(p, "uMaterialAlpha");
-            fp.uBwAlpha = sceGxmProgramFindParameterByName(p, "uBwAlpha");
-            fp.uFlags0 = sceGxmProgramFindParameterByName(p, "uFlags0");
-            fp.uFlags1 = sceGxmProgramFindParameterByName(p, "uFlags1");
-            fp.uFlags2 = sceGxmProgramFindParameterByName(p, "uFlags2");
-            fp.uFlags3 = sceGxmProgramFindParameterByName(p, "uFlags3");
-            fp.uPadFlags = sceGxmProgramFindParameterByName(p, "uPadFlags");
-            fp.uFixedAlpha = sceGxmProgramFindParameterByName(p, "uFixedAlpha");
-            fp.uRenderSize = sceGxmProgramFindParameterByName(p, "uRenderSize");
-            fp.uTextureSize = sceGxmProgramFindParameterByName(p, "uTextureSize");
-            fp.uFramebufferUvOffset = sceGxmProgramFindParameterByName(p, "uFramebufferUvOffset");
-            fp.uFramebufferUvScale = sceGxmProgramFindParameterByName(p, "uFramebufferUvScale");
-            fp.uFramebufferContentUvMax = sceGxmProgramFindParameterByName(p, "uFramebufferContentUvMax");
-            fp.uPhotoNegativeContentRect = sceGxmProgramFindParameterByName(p, "uPhotoNegativeContentRect");
-            fp.uPhotoNegativeRect = sceGxmProgramFindParameterByName(p, "uPhotoNegativeRect");
-            fp.uPs2Feedback = sceGxmProgramFindParameterByName(p, "uPs2Feedback");
-            fp.uScreenNegative = sceGxmProgramFindParameterByName(p, "uScreenNegative");
-            fp.uSpotCount = sceGxmProgramFindParameterByName(p, "uSpotCount");
-            fp.uSpotPos = sceGxmProgramFindParameterByName(p, "uSpotPos");
-            fp.uSpotDir = sceGxmProgramFindParameterByName(p, "uSpotDir");
-            fp.uSpotDiff = sceGxmProgramFindParameterByName(p, "uSpotDiff");
-            fp.uSpotSpec = sceGxmProgramFindParameterByName(p, "uSpotSpec");
-            fp.uSpotPow = sceGxmProgramFindParameterByName(p, "uSpotPow");
-            fp.uSpotInt = sceGxmProgramFindParameterByName(p, "uSpotInt");
-            fp.uSpot0Pos = sceGxmProgramFindParameterByName(p, "uSpot0Pos");
-            fp.uSpot0Dir = sceGxmProgramFindParameterByName(p, "uSpot0Dir");
-            fp.uSpot0Diff = sceGxmProgramFindParameterByName(p, "uSpot0Diff");
-            fp.uSpot0Spec = sceGxmProgramFindParameterByName(p, "uSpot0Spec");
-            fp.uSpot0Pow = sceGxmProgramFindParameterByName(p, "uSpot0Pow");
-            fp.uSpot0Int = sceGxmProgramFindParameterByName(p, "uSpot0Int");
+            ResolveUniformParam(fp.uFog, p, "uFog", &probe);
+            ResolveUniformParam(fp.uFogColor, p, "uFogColor", &probe);
+            ResolveUniformParam(fp.uParams0, p, "uParams0", &probe);
+            ResolveUniformParam(fp.uParams1, p, "uParams1", &probe);
+            ResolveUniformParam(fp.uMaterialAlpha, p, "uMaterialAlpha", &probe);
+            ResolveUniformParam(fp.uBwAlpha, p, "uBwAlpha", &probe);
+            ResolveUniformParam(fp.uFlags0, p, "uFlags0", &probe);
+            ResolveUniformParam(fp.uFlags1, p, "uFlags1", &probe);
+            ResolveUniformParam(fp.uFlags2, p, "uFlags2", &probe);
+            ResolveUniformParam(fp.uFlags3, p, "uFlags3", &probe);
+            ResolveUniformParam(fp.uPadFlags, p, "uPadFlags", &probe);
+            ResolveUniformParam(fp.uFixedAlpha, p, "uFixedAlpha", &probe);
+            ResolveUniformParam(fp.uRenderSize, p, "uRenderSize", &probe);
+            ResolveUniformParam(fp.uTextureSize, p, "uTextureSize", &probe);
+            ResolveUniformParam(fp.uFramebufferUvOffset, p, "uFramebufferUvOffset", &probe);
+            ResolveUniformParam(fp.uFramebufferUvScale, p, "uFramebufferUvScale", &probe);
+            ResolveUniformParam(fp.uFramebufferContentUvMax, p, "uFramebufferContentUvMax", &probe);
+            ResolveUniformParam(fp.uPhotoNegativeContentRect, p, "uPhotoNegativeContentRect", &probe);
+            ResolveUniformParam(fp.uPhotoNegativeRect, p, "uPhotoNegativeRect", &probe);
+            ResolveUniformParam(fp.uPs2Feedback, p, "uPs2Feedback", &probe);
+            ResolveUniformParam(fp.uScreenNegative, p, "uScreenNegative", &probe);
+            ResolveUniformParam(fp.uSpotCount, p, "uSpotCount", &probe);
+            ResolveUniformParam(fp.uSpotPos, p, "uSpotPos", &probe);
+            ResolveUniformParam(fp.uSpotDir, p, "uSpotDir", &probe);
+            ResolveUniformParam(fp.uSpotDiff, p, "uSpotDiff", &probe);
+            ResolveUniformParam(fp.uSpotSpec, p, "uSpotSpec", &probe);
+            ResolveUniformParam(fp.uSpotPow, p, "uSpotPow", &probe);
+            ResolveUniformParam(fp.uSpotInt, p, "uSpotInt", &probe);
+            ResolveUniformParam(fp.uSpot0Pos, p, "uSpot0Pos", &probe);
+            ResolveUniformParam(fp.uSpot0Dir, p, "uSpot0Dir", &probe);
+            ResolveUniformParam(fp.uSpot0Diff, p, "uSpot0Diff", &probe);
+            ResolveUniformParam(fp.uSpot0Spec, p, "uSpot0Spec", &probe);
+            ResolveUniformParam(fp.uSpot0Pow, p, "uSpot0Pow", &probe);
+            ResolveUniformParam(fp.uSpot0Int, p, "uSpot0Int", &probe);
         }
     }
 
     g_shaders_loaded = (ok != 0);
     MikuPan_DiagLog("GXM: MikuPan_InitShaders ok=%d (%d VS + %d FS)", ok, (int)VS_COUNT, (int)FS_COUNT);
+    MikuPan_DiagLog("GXM: uniform params direct=%d fallback=%d", probe.direct, probe.fallback);
     return g_shaders_loaded ? 0 : -1;
 }
 

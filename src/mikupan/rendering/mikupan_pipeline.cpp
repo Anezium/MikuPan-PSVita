@@ -252,6 +252,13 @@ void MikuPan_InitPipeline()
         &curr_pipeline->buffers[0].attributes[2], 4, 2,
         (int) sizeof(MikuPanSpriteVertex),
         (u_int) offsetof(MikuPanSpriteVertex, position));
+#ifdef __vita__
+    /* 16-bit indices of MikuPan_RenderScreenCopyTriangles3DSTQIndexed. At
+     * 512 KiB the GXM backend streams it through the per-frame ring, like
+     * the vertex buffer above, so every upload gets fresh memory. */
+    curr_pipeline->ibo = MikuPan_GPUCreateBuffer(
+        512 * 1024, MIKUPAN_GPU_BUFFER_INDEX);
+#endif
     MikuPan_FinalizePipeline(UV4_COLOUR4_POSITION4);
 
     ///////// LIGHT DATA BUFFER /////////

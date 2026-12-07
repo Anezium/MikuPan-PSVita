@@ -10,6 +10,12 @@
 
 #include <cstring>
 
+#ifdef __vita__
+#include <psp2/motion.h>
+
+#include <cstdint>
+#endif
+
 MIKUPAN_NAMESPACE_BEGIN
 
 namespace
@@ -81,6 +87,34 @@ float s_motion_pitch = 0.0f;
 float s_look_yaw = 0.0f;
 float s_look_pitch = 0.0f;
 
+#ifdef __vita__
+/* The console's own motion sensor, read straight from SceMotion each frame
+ * rather than through SDL's gamepad sensors (the PS Vita pad reports none).
+ * SDL_INIT_SENSOR already starts and stops the sampling. */
+constexpr int kVitaRecords = 64;
+/* Frames with no new record before the counter is taken to have restarted,
+ * as it does across suspend and resume. */
+constexpr int kVitaStaleFrames = 30;
+constexpr int kVitaMaxErrorStreak = 10;
+
+bool s_vita_synced = false;
+bool s_vita_motion_unavailable = false; /* PS TV, or repeated read errors */
+bool s_vita_has_last = false;
+uint32_t s_vita_last_counter = 0;
+uint32_t s_vita_last_ts = 0; /* microseconds, wraps every 71.6 minutes */
+Uint64 s_vita_accum_ns = 0;  /* the sample clock handed to Sample(), never 0 */
+int s_vita_stale_frames = 0;
+int s_vita_error_streak = 0;
+bool s_vita_diag_logged = false;
+SceMotionSensorState s_vita_states[kVitaRecords];
+
+void VitaResetPoll(void)
+{
+    s_vita_has_last = false;
+    s_vita_stale_frames = 0;
+}
+#endif
+
 MikuPan_ConfigFinderGyro& Settings(void)
 {
     return mikupan_configuration.input.finder_gyro;
@@ -125,6 +159,19 @@ const char* PadName(void)
  * and when the setting changes; harmless to call again. */
 void SyncSensor(void)
 {
+#ifdef __vita__
+    /* The sensor belongs to the console, not to whichever pad SDL opened. */
+    s_vita_synced = true;
+    s_has_gyro = !s_vita_motion_unavailable;
+    const bool vita_want = s_has_gyro && Settings().enabled != 0;
+    if (vita_want != s_active)
+    {
+        ClearMotion();
+        VitaResetPoll();
+    }
+    s_active = vita_want;
+#else
+
     if (s_gamepad == nullptr)
     {
         s_has_gyro = false;
@@ -155,6 +202,7 @@ void SyncSensor(void)
     s_active = want;
     s_rate_hz = s_has_gyro ? SDL_GetGamepadSensorDataRate(s_gamepad, SDL_SENSOR_GYRO)
                            : 0.0f;
+#endif
 }
 
 /* One gyro sample: learn the bias when the pad is still and nobody is aiming,
@@ -257,6 +305,138 @@ void Sample(const float* w, Uint64 sample_ns)
         s_motion_pitch += pitch * dt;
     }
 }
+
+#ifdef __vita__
+/* Hand every SceMotion record that arrived since the last frame to Sample(),
+ * oldest first, on the sensor's own microsecond clock. */
+void VitaPollMotion(void)
+{
+    if (!s_vita_synced)
+    {
+        SyncSensor();
+    }
+    if (!s_active)
+    {
+        return;
+    }
+
+    SceMotionSensorState* states = s_vita_states;
+    const int rc = sceMotionGetSensorState(states, kVitaRecords);
+    if (rc < 0)
+    {
+        if (rc == static_cast<int>(SCE_MOTION_ERROR_NOT_SAMPLING))
+        {
+            sceMotionStartSampling();
+        }
+        ClearMotion();
+        VitaResetPoll();
+        if (++s_vita_error_streak >= kVitaMaxErrorStreak)
+        {
+            s_vita_motion_unavailable = true;
+            s_has_gyro = false;
+            s_active = false;
+            info_log("SceMotion read failed %d times (last 0x%08X); gyro aiming disabled",
+                     s_vita_error_streak, static_cast<unsigned int>(rc));
+        }
+        return;
+    }
+    s_vita_error_streak = 0;
+
+    if (!s_vita_has_last)
+    {
+        /* Start from the newest record alone, so no stale gap reads as a
+         * turn. */
+        int newest = 0;
+        for (int i = 1; i < kVitaRecords; i++)
+        {
+            if (static_cast<int32_t>(states[i].counter - states[newest].counter) > 0)
+            {
+                newest = i;
+            }
+        }
+        const SceMotionSensorState& rec = states[newest];
+        s_vita_last_counter = rec.counter;
+        s_vita_last_ts = rec.timestamp;
+        s_vita_accum_ns = 1000000ULL;
+        s_vita_has_last = true;
+        s_vita_stale_frames = 0;
+        const float w[3] = {rec.gyro.x, rec.gyro.y, rec.gyro.z};
+        Sample(w, s_vita_accum_ns);
+        return;
+    }
+
+    /* The records newer than the last one handled, sorted oldest first. */
+    int order[kVitaRecords];
+    int count = 0;
+    for (int i = 0; i < kVitaRecords; i++)
+    {
+        const int32_t ahead =
+            static_cast<int32_t>(states[i].counter - s_vita_last_counter);
+        if (ahead <= 0)
+        {
+            continue;
+        }
+        int j = count++;
+        while (j > 0
+               && static_cast<int32_t>(states[order[j - 1]].counter - s_vita_last_counter)
+                      > ahead)
+        {
+            order[j] = order[j - 1];
+            j--;
+        }
+        order[j] = i;
+    }
+
+    if (count == 0)
+    {
+        if (++s_vita_stale_frames >= kVitaStaleFrames)
+        {
+            ClearMotion();
+            VitaResetPoll();
+        }
+        return;
+    }
+
+    uint32_t first_dt_us = 0;
+    for (int n = 0; n < count; n++)
+    {
+        const SceMotionSensorState& rec = states[order[n]];
+        s_vita_stale_frames = 0;
+        const uint32_t dt_us = rec.timestamp - s_vita_last_ts;
+        s_vita_last_ts = rec.timestamp;
+        s_vita_last_counter = rec.counter;
+        if (n == 0)
+        {
+            first_dt_us = dt_us;
+        }
+
+        s_vita_accum_ns += static_cast<Uint64>(dt_us) * 1000ULL;
+        if (s_vita_accum_ns == 0)
+        {
+            s_vita_accum_ns = 1;
+        }
+
+        if (dt_us > 500 && dt_us < 50000)
+        {
+            const float hz = 1.0e6f / static_cast<float>(dt_us);
+            s_rate_hz = s_rate_hz > 0.0f ? s_rate_hz * 0.9f + hz * 0.1f : hz;
+        }
+
+        const float w[3] = {rec.gyro.x, rec.gyro.y, rec.gyro.z};
+        Sample(w, s_vita_accum_ns);
+    }
+
+    if (!s_vita_diag_logged && count >= 2)
+    {
+        s_vita_diag_logged = true;
+        const SceMotionSensorState& last = states[order[count - 1]];
+        info_log("SceMotion: %d records, dt %u us, %.1f Hz, gyro=(%.4f, %.4f, %.4f)",
+                 count, static_cast<unsigned int>(first_dt_us),
+                 static_cast<double>(s_rate_hz), static_cast<double>(last.gyro.x),
+                 static_cast<double>(last.gyro.y), static_cast<double>(last.gyro.z));
+    }
+}
+#endif
 }// namespace
 
 MIKUPAN_EXTERN_C {
@@ -265,10 +445,12 @@ void MikuPan_FinderGyroSetGamepad(SDL_Gamepad* gamepad)
 {
     /* ImGui holds every pad open, so the one being left would go on reporting
      * after the game has closed it. */
+#ifndef __vita__
     if (s_gamepad != nullptr && s_active)
     {
         SDL_SetGamepadSensorEnabled(s_gamepad, SDL_SENSOR_GYRO, false);
     }
+#endif
     s_gamepad = gamepad;
 
     if (gamepad != nullptr)
@@ -280,6 +462,12 @@ void MikuPan_FinderGyroSetGamepad(SDL_Gamepad* gamepad)
     {
         return;
     }
+
+#ifdef __vita__
+    info_log("PS Vita motion sensor %s; gyro aiming is %s",
+             s_has_gyro ? "found" : "unavailable", s_active ? "on" : "off");
+    return;
+#endif
 
     if (s_has_gyro)
     {
@@ -301,6 +489,10 @@ void MikuPan_FinderGyroProcessEvent(const SDL_Event* event)
 
     if (event->type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE)
     {
+#ifdef __vita__
+        /* Read from SceMotion in MikuPan_FinderGyroBeginFrame() instead. */
+        return;
+#endif
         if (event->gsensor.sensor == SDL_SENSOR_GYRO && s_gamepad != nullptr
             && event->gsensor.which == SDL_GetGamepadID(s_gamepad))
         {
@@ -317,11 +509,20 @@ void MikuPan_FinderGyroProcessEvent(const SDL_Event* event)
          * the next sample after it comes back is no continuation of this
          * one. */
         ClearMotion();
+#ifdef __vita__
+        VitaResetPoll();
+#endif
     }
 }
 
 void MikuPan_FinderGyroBeginFrame(void)
 {
+#ifdef __vita__
+    /* Before the request rotates, so these samples count toward the frame
+     * that asked for them. */
+    VitaPollMotion();
+#endif
+
     s_request_prev = s_request;
     s_request = false;
     s_suppressed = MikuPan_UiIsMenuOpen() || MikuPan_RmlOptionsIsOpen();
@@ -442,7 +643,7 @@ void MikuPan_SetFinderGyroTurnAxis(int axis)
 int MikuPan_FinderGyroSettingsAreDefault(void)
 {
     const MikuPan_ConfigFinderGyro& settings = Settings();
-    return settings.enabled == 1
+    return settings.enabled == MIKUPAN_FINDER_GYRO_ENABLED_DEFAULT
            && settings.sensitivity == MIKUPAN_FINDER_GYRO_SENSITIVITY_DEFAULT
            && settings.invert_x == 0 && settings.invert_y == 0
            && settings.turn_axis == MIKUPAN_FINDER_GYRO_TURN_YAW;
@@ -454,7 +655,7 @@ void MikuPan_FinderGyroResetSettings(void)
     MikuPan_SetFinderGyroInvertX(0);
     MikuPan_SetFinderGyroInvertY(0);
     MikuPan_SetFinderGyroTurnAxis(MIKUPAN_FINDER_GYRO_TURN_YAW);
-    MikuPan_SetFinderGyroEnabled(1);
+    MikuPan_SetFinderGyroEnabled(MIKUPAN_FINDER_GYRO_ENABLED_DEFAULT);
 }
 
 void MikuPan_FinderGyroRecalibrate(void)
@@ -470,7 +671,16 @@ void MikuPan_FinderGyroGetStatus(MikuPan_FinderGyroStatus* out)
         return;
     }
 
+#ifdef __vita__
+    if (!s_vita_synced)
+    {
+        SyncSensor();
+    }
+    /* The console is the pad. */
+    out->has_gamepad = 1;
+#else
     out->has_gamepad = s_gamepad != nullptr;
+#endif
     out->has_gyro = s_has_gyro;
     out->active = s_active;
     out->aiming = Aiming();

@@ -1,19 +1,20 @@
-# Fatal Frame / Project Zero — Native PS Vita Port
+# Project Zero — Native PS Vita Port
 
-**Fatal Frame** (known as **Project Zero** in Europe, *Zero* in Japan) is a 2001
+**Project Zero** (*Fatal Frame* in North America, *Zero* in Japan) is a 2001
 survival-horror game by Tecmo, originally released for the PlayStation 2.
 
-This project runs the game **natively on PS Vita hardware** — no emulation, no
-streaming — as a dedicated PS Vita SELF (`PZEROEU01`). Rendering goes through a
-custom, **direct `sceGxm` backend** written for the Vita GPU; there is no VitaGL
-or OpenGL translation layer in the rendering path.
+This project runs the European release (SLES-50821) **natively on PS Vita
+hardware**, with no emulation and no streaming, as a dedicated PS Vita SELF
+(title ID `PZEROEU01`). Rendering goes through a custom, **direct `sceGxm`
+backend** written for the Vita GPU; there is no VitaGL or OpenGL translation
+layer in the rendering path.
 
 The port is built on top of:
 
-- **[Mikompilation/MikuPan](https://github.com/Mikompilation/MikuPan)** — the
+- **[Mikompilation/MikuPan](https://github.com/Mikompilation/MikuPan)**, the
   native PC/Android port of the game that this repository forks for PS Vita
   (pinned as a submodule at `engine/MikuPan`).
-- **[Mikompilation/Himuro](https://github.com/Mikompilation/Himuro)** — the
+- **[Mikompilation/Himuro](https://github.com/Mikompilation/Himuro)**, the
   100% matching PS2 decompilation of the original game, which MikuPan ports.
   Every byte of the original executable matches.
 
@@ -22,17 +23,21 @@ gratitude to the Mikompilation team.**
 
 Further reading:
 
-- [docs/00-audit-mikupan.md](docs/00-audit-mikupan.md) — initial technical
+- [docs/00-audit-mikupan.md](docs/00-audit-mikupan.md): initial technical
   audit of MikuPan for PS Vita feasibility.
-- [docs/01-architecture.md](docs/01-architecture.md) — frozen PS Vita
+- [docs/01-architecture.md](docs/01-architecture.md): frozen PS Vita
   architecture and the spike roadmap.
-- [DECISIONS.md](DECISIONS.md) — architecture and spike decision log.
+- [DECISIONS.md](DECISIONS.md): architecture and spike decision log.
 
 ## Current Status
 
-**Work in progress / pre-release.** The game boots, runs and is fully playable
-in-engine on real hardware from the title screen through the in-game chapters,
-with real-hardware benchmarks measured on a PS Vita at **444 / 222 MHz**:
+**Work in progress / pre-release.** The game boots, runs and is playable from
+the title screen through the in-game chapters on real hardware at
+**444 / 222 MHz**.
+
+The figures below were measured with v26, before the 30 FPS mode existed: the
+game ran one logic tick per displayed frame, so it slowed down whenever the
+frame rate dropped below 60.
 
 | Scenario (`672×384` internal scene, `960×544` output) | Result |
 | --- | --- |
@@ -47,11 +52,26 @@ with real-hardware benchmarks measured on a PS Vita at **444 / 222 MHz**:
 | Battle Mode (570 draws/frame, ghost deform + aura) | **32.1 FPS** (`30.6 ms` CPU) |
 | Static `.bss` footprint | **44.14 MiB** (within the 45 MiB gate, `ATTRIBUTE2=12` extended memory) |
 
+### Frame Rate option
+
+`Options > Display > Frame Rate` chooses between:
+
+- **Uncapped (Variable Speed)**, the default: one game tick per displayed
+  frame, as above.
+- **30 FPS (Full Speed)**: in 3D gameplay the game runs two ticks per
+  displayed frame and draws only the second, so it keeps the PS2's speed at a
+  steady 30 FPS. Menus, the pause screen, FMVs and the title screen stay at
+  60 FPS. When a heavy fight cannot hold 30 FPS, the game falls back to
+  variable speed for a few seconds and then tries again.
+
+The 30 FPS mode has not been measured on hardware yet.
+
 ### Remaining work
 
+- Hardware validation of the 30 FPS mode (timing, input, gyro, photos,
+  Battle Mode fallback).
 - End-to-end save/load round-trip QA at save lanterns on `ux0:`.
 - Full playthrough QA pass over all chapters, puzzles, mirrors, and endings.
-- PAL/EU (`SLES-50821`) SELF build (US ships first).
 
 ## Installation
 
@@ -59,31 +79,48 @@ with real-hardware benchmarks measured on a PS Vita at **444 / 222 MHz**:
 > distributed with this project.** You must provide your own legally dumped
 > copy of the game.
 
-1. Install `MikuPanVita.vpk` on your console with VitaShell.
-2. Copy your legally dumped **NTSC-U** (*Fatal Frame*, SLUS-20388) game data
-   to `ux0:data/MikuPan/`:
-   - `IMG_HD.BIN` and `IMG_BD.BIN` from the disc;
-   - the optional `MOVIE/` folder (beside the two files) to play cutscenes;
-   - `IMG_TEX_EU.BIN` (EU) or `IMG_TEX.BIN` (US), pre-baked once by the
-     desktop MikuPan build from the same game data.
-3. Run the game. Files from older installs are moved automatically on first
-   launch. If a file already exists in the new folder, it is kept and the
-   old copy is left in place.
+1. Install `MikuPanVita.vpk` with VitaShell. The bubble is named
+   **Project Zero**.
+2. Copy the data of your own **Project Zero** disc (SLES-50821) to
+   `ux0:data/MikuPan/`:
+   - `IMG_HD.BIN` and `IMG_BD.BIN`;
+   - the `MOVIE/` to `MOVIE5/` folders, beside the two files, to play the
+     cutscenes;
+   - `IMG_TEX_EU.BIN`, the texture pack baked from the same `IMG_HD.BIN` and
+     `IMG_BD.BIN` (see below).
+3. Run the game. If something is missing or comes from another release, the
+   game says which file to copy and exits when you press X or START.
+
+The PS Vita cannot bake the texture pack itself. Bake it once on a PC, either
+by starting desktop MikuPan (EU build) with the same game data, or offline
+with [sgdstitch](engine/MikuPan/tools/sgdstitch/README.md):
+
+```sh
+sgdstitch bake IMG_HD.BIN IMG_BD.BIN \
+  --names engine/MikuPan/src/os/eeiop/cdvd/fnameee.h --out out/
+mv out/IMG_TEX.BIN out/IMG_TEX_EU.BIN
+```
 
 Where the game looks for its files:
 
 | File | Location |
 | --- | --- |
 | `IMG_HD.BIN` + `IMG_BD.BIN` | The first folder holding both: `ux0:data/MikuPan/`, then `ux0:data/MikuPan/game/`. Paths set in `mikupan.ini` (`iso_path`, `img_hd_path` / `img_bd_path`, `data_folder`) are checked first. |
-| `MOVIE/` | Beside the `IMG_HD.BIN` / `IMG_BD.BIN` that were found. |
-| `IMG_TEX_EU.BIN` (EU) or `IMG_TEX.BIN` (US) | `ux0:data/MikuPan/`, then `ux0:data/MikuPan/game/`. Undub packs use the same locations. |
+| `MOVIE/` to `MOVIE5/` | Beside the `IMG_HD.BIN` / `IMG_BD.BIN` that were found. |
+| `IMG_TEX_EU.BIN` | `ux0:data/MikuPan/`, then `ux0:data/MikuPan/game/`. The undub pack uses the same locations. |
 | `mikupan.ini` (settings) | `ux0:data/MikuPan/mikupan.ini` |
-| Saves | `ux0:data/MikuPan/BASLES-50821zero0/` (EU) or `ux0:data/MikuPan/BASLUS-20388zero0/` (US). `BESLES-50821zero0` is the EU PS2 save-transfer name. |
+| Saves | `ux0:data/MikuPan/BASLES-50821zero0/` |
 | Logs | `ux0:data/MikuPan/logs/boot.log`, plus `watchdog.txt` when `run_diag.flag` exists |
 
-Saves are written with atomic `.tmp` / `.bak` crash-safe writes, and PS2
-save transfer (memory card, PSU/MAX/XPS/SPS/CBS) is supported through the
-same codec as upstream MikuPan.
+Older installs kept the settings and saves in
+`ux0:data/Mikompilation/MikuPan/`. They are moved to `ux0:data/MikuPan/` on
+the first launch. A file that already exists in the new folder is kept, and
+the old copy is left in place.
+
+Saves are written with atomic `.tmp` / `.bak` crash-safe writes. The Vita
+build cannot read PS2 memory cards or save exports itself: import them with
+desktop MikuPan (EU build), which uses the same save codec, then copy its
+`BASLES-50821zero0/` folder to `ux0:data/MikuPan/`.
 
 Normal boots skip the self-tests (ILP32 contract tests, FFmpeg MPEG-2 probe,
 16 MiB storage read benchmark). Create an empty
@@ -93,27 +130,26 @@ Normal boots skip the self-tests (ILP32 contract tests, FFmpeg MPEG-2 probe,
 ### Japanese voices (undub)
 
 The undub plays the voices, sound effects and movies of the Japanese
-release, *Zero* (SLPS-25074), and Miku's original model, over your US or EU
-game data. You need your own dump of the Japanese disc.
+release, *Zero* (SLPS-25074), and Miku's original model, over your EU game
+data. You need your own dump of the Japanese disc.
 
 1. Make a slim copy and bake its texture pack offline with
    [sgdstitch](engine/MikuPan/tools/sgdstitch/README.md):
 
    ```sh
    python3 tools/make_undub_pack.py /path/to/Zero.iso /path/to/undub \
-     --bake /path/to/EU-or-US-game-data --sgdstitch /path/to/sgdstitch \
+     --bake /path/to/EU-game-data --sgdstitch /path/to/sgdstitch \
      --pack-out /path/to/packs
    ```
 
-   The Japanese and EU or US inputs can each be an ISO or a folder of
-   extracted files. The slim copy keeps only the archive entries the undub
-   reads (about 1.3 GiB, or 256 MiB with `--no-movies`). If `sgdstitch` is in
-   PATH, omit `--sgdstitch`. If you omit `--pack-out`, the pack goes next to
-   the slim folder. Both output locations must be outside the Git checkout.
-2. Copy the slim folder to `ux0:data/MikuPan/undub/` and the resulting
-   `IMG_TEX_UNDUB.BIN` (US) or `IMG_TEX_EU_UNDUB.BIN` (EU) to
-   `ux0:data/MikuPan/`. The pack matches that slim folder and the EU or US
-   game data it was baked from.
+   Both inputs can be an ISO or a folder of extracted files. The slim copy
+   keeps only the archive entries the undub reads (about 1.3 GiB, or 256 MiB
+   with `--no-movies`). If `sgdstitch` is in PATH, omit `--sgdstitch`. If you
+   omit `--pack-out`, the pack goes next to the slim folder. Both output
+   locations must be outside the Git checkout.
+2. Copy the slim folder to `ux0:data/MikuPan/undub/` and
+   `IMG_TEX_EU_UNDUB.BIN` to `ux0:data/MikuPan/`. The pack only matches that
+   slim folder and the EU game data it was baked from.
 3. On the Vita, open Options > Special, press **Search** under Japanese Disc,
    and restart the game. Setting `enabled = 1` in the `[undub]` section of
    `mikupan.ini` does the same.
@@ -121,15 +157,15 @@ game data. You need your own dump of the Japanese disc.
 To use the full Japanese disc instead, copy its ISO or its extracted archive
 and movie folders to `ux0:data/MikuPan/undub/`. Bake a matching pack by
 enabling the undub with that data in desktop MikuPan and starting the game
-once. Packs baked for the full disc and the slim folder are not interchangeable.
+once. Packs baked for the full disc and the slim folder are not
+interchangeable.
 
 If the pack is missing or stale, the game starts without the undub and
 Options > Special says why.
 
-English subtitles for the undub come with the EU build only: the US release
-has no subtitle track. The EU VPK carries the complete English subtitle bank
-(`resources/text/english_subtitles.po`); choose English in the game's
-language menu.
+The VPK carries the complete English subtitle bank
+(`resources/text/english_subtitles.po`) for the Japanese voices: choose
+English in the game's language menu.
 
 ## Controls
 
@@ -147,12 +183,15 @@ language menu.
 
 - **Direct `sceGxm` backend** (`vita/gpu_gxm/`): no VitaGL, no GL-to-GXM
   translation. All 30 shaders are offline-compiled `.gxp` **FP16** shaders.
+- **Full-speed 30 FPS mode**: two game ticks per displayed frame in 3D
+  gameplay, the first one run without GPU work, with display pacing on every
+  second vblank and an automatic fallback for scenes that cannot hold it.
 - **Hardware Morton-swizzled power-of-two textures** and **32×32 tiled
   render targets**, matching the Vita GPU's preferred memory layouts.
 - **HSR-friendly opaque/cutout shader split**: opaque geometry avoids
   `discard` so the hidden-surface-removal (double-speed depth-only) path
   stays effective.
-- **18 MiB bounded `MeshCache`** with retired GPU buffer block reuse — the
+- **18 MiB bounded `MeshCache`** with retired GPU buffer block reuse: the
   streaming mesh pool never grows past a fixed budget.
 - **64-bit `sceIoPread`-backed `SDL_IOStream`** for game data, with
   suspend/resume recovery (`scePower` callbacks re-open stalled I/O).
@@ -164,6 +203,8 @@ language menu.
 - **Native PS Vita gyroscope aiming** (`SceMotion`): optional 6-axis Camera
   Obscura motion aiming toggleable in `Options -> Controls -> Gyro Aim` with
   sensitivity, axis mode (Yaw/Roll), invert X/Y, and live auto-calibration.
+- **Self-contained VPK**: the RmlUi screens, translations, subtitles and fonts
+  ship in `app0:/resources`; only the game data goes on the memory card.
 
 ## Building from Source
 
@@ -186,21 +227,29 @@ environment, CMake 3.25+, Ninja, and Python 3.
 
    ```sh
    cmake -S vita -B build-vita -G Ninja -DCMAKE_BUILD_TYPE=Release \
-       -DMIKUPAN_PLATFORM=vita -DMIKUPAN_REGION=US -DMIKUPAN_GPU_BACKEND=gxm
+       -DMIKUPAN_PLATFORM=vita -DMIKUPAN_REGION=EU -DMIKUPAN_GPU_BACKEND=gxm
    cmake --build build-vita
    ```
 
-   The output is `build-vita/MikuPanVita.vpk`.
+   The output is `build-vita/MikuPanVita.vpk`. LiveArea art is not part of
+   the repository: point `-DMIKUPAN_VITA_LIVEAREA_DIR=<folder>` at a folder
+   holding `eu/icon0.png` and `eu/livearea/contents/{bg.png,startup.png,template.xml}`
+   (8-bit indexed PNGs), or the VPK gets the default bubble. Release builds
+   can turn the per-draw timers off with `-DMIKUPAN_VITA_PERF_PROFILE=OFF`.
 
 4. **Sanity-check the image** before installing:
 
    ```sh
-   python3 tools/check_vita_image.py --region US \
+   python3 tools/check_vita_image.py --region EU \
        --elf build-vita/MikuPanVita \
+       --engine-lib build-vita/libMikuPanEU.a \
        --velf build-vita/MikuPanVita.velf \
        --vpk build-vita/MikuPanVita.vpk \
        --toolchain-prefix "$VITASDK/bin/arm-vita-eabi-"
    ```
+
+The US build (`-DMIKUPAN_REGION=US`, *Fatal Frame*, SLUS-20388) still
+compiles and passes the same checks, but it is not released.
 
 ## Repository Layout
 
@@ -209,14 +258,14 @@ vita/               PS Vita port: sceGxm backend, platform layer, shaders,
                     Vita CMake build (MikuPanVita.vpk)
 engine/MikuPan/     Pinned PS Vita fork of Mikompilation/MikuPan (submodule)
 tools/              Build & QA tooling (FFmpeg cross-build, .gxp shader
-                    compiler, image checker, autotest harness)
+                    compiler, image checker, undub pack tool, autotest harness)
 docs/               Technical audit and frozen architecture documents
 DECISIONS.md        Architecture and spike decision log
 ```
 
 ## Credits & Acknowledgments
 
-- **Mikompilation team** — for **[MikuPan](https://github.com/Mikompilation/MikuPan)**
+- **Mikompilation team**, for **[MikuPan](https://github.com/Mikompilation/MikuPan)**
   and **[Himuro](https://github.com/Mikompilation/Himuro)**, the foundation of
   this entire port. Without their PS2 decompilation and native engine work,
   none of this would exist.
@@ -224,9 +273,11 @@ DECISIONS.md        Architecture and spike decision log
 - **[VitaSDK](https://vitasdk.org/)** and the **vitasdk** toolchain maintainers.
 - **[SDL3](https://github.com/libsdl-org/SDL)**, **[RmlUi](https://github.com/mikke89/RmlUi)**,
   **[FFmpeg](https://ffmpeg.org/)**, **[cglm](https://github.com/recp/cglm)** and
-  **[spdlog](https://github.com/gabime/spdlog)** — the libraries this port and
+  **[spdlog](https://github.com/gabime/spdlog)**, the libraries this port and
   MikuPan are built with.
-- **Tecmo / Koei Tecmo** — for creating *Fatal Frame / Project Zero* (2001).
+- **URW++** for the C059 Roman and URW Chancery L fonts (notices in
+  `engine/MikuPan/resources/fonts/`).
+- **Tecmo / Koei Tecmo**, for creating *Project Zero / Fatal Frame* (2001).
 
 ## License
 

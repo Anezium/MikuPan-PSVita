@@ -25,11 +25,6 @@
 
 MIKUPAN_NAMESPACE_BEGIN
 
-#ifdef __vita__
-extern bool mikupan_hidden_game_tick;
-void MikuPan_MeshCache_ReserveStreamVbo(MikuPan_MeshCacheEntry *entry, int idx, long long size);
-#endif
-
 typedef struct
 {
     int   indices  [MIKUPAN_MESH_BUFFER_CAPACITY];

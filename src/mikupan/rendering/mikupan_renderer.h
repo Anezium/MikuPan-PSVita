@@ -182,6 +182,11 @@ int MikuPan_IsGameCursorVisible(void);
 void MikuPan_Clear();
 void MikuPan_BeginRenderedTick(void);
 void MikuPan_RendererDiscardSkippedTick(void);
+#ifdef __vita__
+/// True while SDL_AppIterate runs the hidden tick of the 30 FPS mode
+/// (main.cpp): work whose only consumer is the GPU may be skipped.
+extern bool mikupan_hidden_game_tick;
+#endif
 /// The render resolution MikuPan_Clear() sized this frame's internal buffer
 /// for. MikuPan_GetRenderResolutionWidth()/Height() resolve the window size
 /// through SDL on every call (a few microseconds each on Vita), and the 2D

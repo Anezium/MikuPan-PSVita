@@ -21,10 +21,6 @@
 
 MIKUPAN_NAMESPACE_BEGIN
 
-#ifdef __vita__
-extern bool mikupan_hidden_game_tick;
-#endif
-
 typedef struct
 {
     int active;

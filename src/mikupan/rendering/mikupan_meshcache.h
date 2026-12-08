@@ -72,6 +72,9 @@ void MikuPan_MeshCache_Shutdown(void);
 
 unsigned int MikuPan_MeshCache_GetInsertCount(void);
 void MikuPan_MeshCache_ResetInsertCounter(void);
+#ifdef __vita__
+void MikuPan_MeshCache_ReserveStreamVbo(MikuPan_MeshCacheEntry *entry, int idx, long long size);
+#endif
 
 /// Returns the cached entry for (`pPUHead`, `kind`), or NULL on miss. Does not
 /// allocate. `kind` is a MikuPan_MeshCacheKind value.

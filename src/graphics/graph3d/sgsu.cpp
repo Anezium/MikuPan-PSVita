@@ -28,9 +28,6 @@
 
 MIKUPAN_NAMESPACE_BEGIN
 
-#ifdef __vita__
-extern bool mikupan_hidden_game_tick;
-#endif
 
 extern void DRAWTYPE2();
 extern void DRAWTYPE2W();

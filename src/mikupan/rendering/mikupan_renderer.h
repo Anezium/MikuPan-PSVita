@@ -292,6 +292,7 @@ void MikuPan_RenderUntexturedTriangles3D(float *buffer, int vertex_count,
                                        int depth_mode,
                                        MikuPan_GPUBlendMode blend_mode);
 #ifdef __vita__
+void MikuPan_RenderOpaqueFinderMaskTriangles(float *buffer, int vertex_count);
 /// Draws the "Show FPS" readout into the window. Call once per frame.
 void MikuPan_DrawFpsOverlay(void);
 #endif

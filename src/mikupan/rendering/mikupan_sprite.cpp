@@ -11,6 +11,10 @@
 #include "mikupan_profiler.h"
 #include "mikupan_shader.h"
 #include "main/glob.h"
+#ifdef __vita__
+#include "enums.h"
+#include "mikupan/mikupan_config.h"
+#endif
 #include <math.h>
 #include <string.h>
 
@@ -595,6 +599,20 @@ static void MikuPan_RenderSprite2DInternal(sceGsTex0 *tex, float *buffer,
 {
     float upload_buffer[4][12];
 
+#ifdef __vita__
+    // Both the fast blended and the discard sprite shaders leave color and
+    // depth unchanged for these fully faded finder HUD quads.
+    if (mikupan_configuration.renderer.frame_rate_mode == 1 &&
+        plyr_wrk.mode == PMODE_FINDER && shader == SPRITE_SHADER &&
+        MikuPan_GetShaderOverride() < 0 && (!depth_enabled || !depth_write) &&
+        (blend_mode == MIKUPAN_GPU_BLEND_NORMAL || blend_mode == MIKUPAN_GPU_BLEND_ADDITIVE) &&
+        buffer[7] == 0.0f && buffer[19] == 0.0f &&
+        buffer[31] == 0.0f && buffer[43] == 0.0f)
+    {
+        return;
+    }
+#endif
+
     MIKUPAN_PERF_SCOPE(PERF_SECT_SPRITE_RENDER);
 
     if (MikuPan_IsLate2DOverlayQueueActive()
@@ -771,10 +789,21 @@ static void MikuPan_RenderSprite2DGSAlphaInternal(
              * Pass 1: Cd + Cd * As
              * Pass 2: Cd - Cs * As
              */
-            MikuPan_RenderSprite2DInternal(
-                tex, buffer, depth_test, depth_write, depth_func,
-                SPRITE_ALPHA_AS_RGB_SHADER, MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD,
-                nearest_sampler);
+            {
+                int boost_shader = SPRITE_ALPHA_AS_RGB_SHADER;
+#ifdef __vita__
+                if (mikupan_configuration.renderer.frame_rate_mode == 1 &&
+                    plyr_wrk.mode == PMODE_FINDER && (!depth_test || !depth_write) &&
+                    MikuPan_IsScreenDitherTexture(tex))
+                {
+                    boost_shader = FINDER_DITHER_BOOST_SHADER;
+                }
+#endif
+                MikuPan_RenderSprite2DInternal(
+                    tex, buffer, depth_test, depth_write, depth_func,
+                    boost_shader, MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD,
+                    nearest_sampler);
+            }
             MikuPan_RenderSprite2DInternal(
                 tex, buffer, depth_test, depth_write, depth_func, SPRITE_SHADER,
                 MIKUPAN_GPU_BLEND_SUBTRACTIVE, nearest_sampler);
@@ -1200,6 +1229,7 @@ extern "C" void MikuPan_VitaGpuNoteScreenCopyReused(void);
 extern "C" void MikuPan_VitaGpuNoteScreenCopyPhaseReused(void);
 extern "C" void MikuPan_VitaGpuSetCopyReason(int reason);
 extern "C" void MikuPan_VitaGpuSceneNdcBoxToUv(const float ndc[4], float out[4]);
+extern "C" unsigned int MikuPan_VitaGpuPrefilterFinderBlur(unsigned int src_id);
 
 /*
  * Each screen-copy draw used to take its own copy of the live scene. On GXM a
@@ -1860,7 +1890,8 @@ static int MikuPan_UpdateScreenCopyTexture(sceGsTex0 *tex,
                                                   sample, reason);
 }
 
-void MikuPan_RenderUntexturedTriangles3D(float *buffer, int vertex_count, int depth_mode, MikuPan_GPUBlendMode blend_mode)
+static void MikuPan_RenderUntexturedTriangles3DInternal(float *buffer, int vertex_count, int depth_mode,
+                                                        MikuPan_GPUBlendMode blend_mode, bool opaque)
 {
     if (vertex_count <= 0)
     {
@@ -1874,6 +1905,8 @@ void MikuPan_RenderUntexturedTriangles3D(float *buffer, int vertex_count, int de
 
     MikuPan_BindVAO(pipeline->vao);
     MikuPan_ApplyParticleTriangleState(depth_mode, blend_mode);
+    if (opaque)
+        MikuPan_GPUSetBlendMode(0, MIKUPAN_GPU_BLEND_NORMAL);
     MikuPan_NormalizeUntexturedTriangleDepths(buffer, vertex_count);
 
     MikuPan_StreamUploadFull(
@@ -1888,6 +1921,20 @@ void MikuPan_RenderUntexturedTriangles3D(float *buffer, int vertex_count, int de
     MikuPan_PerfDrawCall();
     MikuPan_RestoreParticleTriangleState();
 }
+
+void MikuPan_RenderUntexturedTriangles3D(float *buffer, int vertex_count,
+                                        int depth_mode, MikuPan_GPUBlendMode blend_mode)
+{
+    MikuPan_RenderUntexturedTriangles3DInternal(buffer, vertex_count, depth_mode, blend_mode, false);
+}
+
+#ifdef __vita__
+void MikuPan_RenderOpaqueFinderMaskTriangles(float *buffer, int vertex_count)
+{
+    MikuPan_RenderUntexturedTriangles3DInternal(buffer, vertex_count, MIKUPAN_DEPTH_ALWAYS,
+                                               MIKUPAN_GPU_BLEND_NORMAL, true);
+}
+#endif
 
 void MikuPan_RenderSolidUntexturedTriangles3D(float *buffer, int vertex_count, int depth_mode)
 {
@@ -2701,24 +2748,55 @@ void MikuPan_RenderFinderViewportBlurTriangles3D(sceGsTex0 *tex,
 
     MikuPan_FlushTexturedSpriteBatch();
 
-    if (!MikuPan_UpdateScreenCopyTexture(tex, buffer, vertex_count,
-                                         MIKUPAN_SCREEN_COPY_SAMPLE_BLUR,
-                                         MIKUPAN_SCREEN_COPY_REASON_FINDER))
+    GLuint source_texture = 0;
+    int shader = FINDER_VIEWPORT_BLUR_SHADER;
+#ifdef __vita__
+    if (mikupan_configuration.renderer.frame_rate_mode == 1 &&
+        !mikupan_hidden_game_tick && !MikuPan_IsWireframeRendering() &&
+        blend_mode == MIKUPAN_GPU_BLEND_NORMAL &&
+        g_screen_copy_phase.active && !g_screen_copy_phase.valid)
     {
-        return;
+        const unsigned int scene = MikuPan_GetScreenCopySourceTexture(tex);
+        const bool current_copy = g_screen_copy_reuse.valid &&
+            g_screen_copy_reuse.src == scene &&
+            MikuPan_VitaGpuTextureWriteSerial(scene) == g_screen_copy_reuse.src_serial &&
+            MikuPan_VitaGpuTextureWriteSerial(g_screen_copy_texture) == g_screen_copy_reuse.dst_serial;
+        bool opaque = !current_copy;
+        for (int i = 0; i < vertex_count; ++i)
+            opaque &= buffer[i * 12 + 7] == 1.0f;
+        if (opaque)
+        {
+            source_texture = MikuPan_VitaGpuPrefilterFinderBlur(scene);
+            if (source_texture)
+                shader = FINDER_BLUR_COMPOSITE_SHADER;
+        }
+    }
+#endif
+    if (!source_texture)
+    {
+        if (!MikuPan_UpdateScreenCopyTexture(tex, buffer, vertex_count,
+                                             MIKUPAN_SCREEN_COPY_SAMPLE_BLUR,
+                                             MIKUPAN_SCREEN_COPY_REASON_FINDER))
+        {
+            return;
+        }
+        source_texture = g_screen_copy_texture;
     }
 
     MIKUPAN_PERF_SCOPE(PERF_SECT_SPRITE_RENDER);
-    MikuPan_SetCurrentShaderProgram(FINDER_VIEWPORT_BLUR_SHADER);
+    MikuPan_SetCurrentShaderProgram(shader);
     MikuPan_SetUniform1iToCurrentShader(0, "uTexture");
-    MikuPan_SetUniform2fToCurrentShader((float)g_screen_copy_w,
-                                        (float)g_screen_copy_h,
-                                        "uRenderSize");
+    if (shader == FINDER_VIEWPORT_BLUR_SHADER)
+    {
+        MikuPan_SetUniform2fToCurrentShader((float)g_screen_copy_w,
+                                            (float)g_screen_copy_h,
+                                            "uRenderSize");
+    }
     MikuPan_PipelineInfo *pipeline = MikuPan_GetPipelineInfo(UV4_COLOUR4_POSITION4);
 
     MikuPan_BindVAO(pipeline->vao);
     MikuPan_ActiveTextureCached(GL_TEXTURE0);
-    MikuPan_BindTexture2DCached(g_screen_copy_texture);
+    MikuPan_BindTexture2DCached(source_texture);
     MikuPan_ApplyHeatHazeTriangleState(
         depth_mode,
         MikuPan_ScreenCopyBlendForHeatHaze(buffer, vertex_count, blend_mode));

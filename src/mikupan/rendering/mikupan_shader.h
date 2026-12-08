@@ -26,6 +26,10 @@ enum ShaderPrograms
     FINDER_VIEWPORT_BLUR_SHADER,
     MESH_0x2_SKINNED_SHADER, ///< GPU-skinned mesh 0x2 (2-bone LBS in the VS)
     MESH_0xA_SKINNED_SHADER, ///< GPU-skinned mesh 0xA (2-bone LBS in the VS)
+#ifdef __vita__
+    FINDER_BLUR_COMPOSITE_SHADER,
+    FINDER_DITHER_BOOST_SHADER,
+#endif
     MAX_SHADER_PROGRAMS
 };
 

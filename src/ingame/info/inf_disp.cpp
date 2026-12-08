@@ -690,6 +690,15 @@ static void MikuPan_DrawFinderViewportMask(u_char alpha, float padding_pixels, i
 
     if (vertex > 0)
     {
+#ifdef __vita__
+        // Same pixels as source-alpha blending at alpha 1, without reading
+        // the destination or touching the scene depth. Fades keep blending.
+        if (mask_alpha == 1.0f && mikupan_configuration.renderer.frame_rate_mode == 1)
+        {
+            MikuPan_RenderOpaqueFinderMaskTriangles(vertices, vertex);
+            return;
+        }
+#endif
         MikuPan_RenderUntexturedTriangles3D(vertices, vertex,
                                             MIKUPAN_DEPTH_ALWAYS,
                                             MIKUPAN_GPU_BLEND_NORMAL);

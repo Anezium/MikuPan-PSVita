@@ -84,6 +84,7 @@ typedef struct
     int log_state;           /* emit periodic [AUTOTEST] state lines      */
     int log_interval_frames; /* state log period                           */
     int dq_selftest;         /* deterministic depth-query self test        */
+    int trace_done_after_frames; /* running frames before a trace checkpoint */
 } AutotestConfig;
 
 static AutotestConfig g_autotest_cfg;
@@ -93,6 +94,8 @@ static int g_autotest_delay_counter = 0;
 static int g_autotest_log_counter = 0;
 static int g_autotest_frames = 0;
 static int g_autotest_saw_warp_room = 0;
+static int g_autotest_running_frames = 0;
+static bool g_autotest_trace_done = false;
 /* dq_selftest state (16 bytes). g_autotest_dq_frames counts the frames
  * elapsed since the player landed and therefore drives the probe window.
  * g_autotest_dq_logged is set as soon as a result line was emitted, so the
@@ -184,6 +187,10 @@ static void AutotestParseLine(const char *key, const char *value)
     {
         cfg->dq_selftest = (number != 0);
     }
+    else if (strcmp(key, "trace_done_after_frames") == 0)
+    {
+        cfg->trace_done_after_frames = number > 0 ? number : 0;
+    }
     else
     {
         MikuPan_DiagLog("[AUTOTEST] unknown key '%s' ignored", key);
@@ -257,7 +264,9 @@ static void AutotestGiveCamera(void)
 
 static void AutotestLogState(void)
 {
-    MikuPan_DiagLog(
+    if (MikuPan_TraceFrame *trace = MikuPan_TraceCurrent())
+        trace->flags |= MIKUPAN_TRACE_STATE_LOG;
+    MikuPan_DiagLogDeferred(
         "[AUTOTEST] state frame=%d mode=%u msn=%u room=%u "
         "pos=(%d,%d,%d) finder=%d",
         (int) g_autotest_frames,
@@ -344,7 +353,7 @@ static void AutotestDepthQuerySelftest(void)
     {
         /* The window closed without two completed hardware results. */
         g_autotest_dq_logged = 1;
-        MikuPan_DiagLog("[AUTOTEST] dq_selftest pending vis=%d occ=%d "
+        MikuPan_DiagLogDeferred("[AUTOTEST] dq_selftest pending vis=%d occ=%d "
                         "after %d frames",
                         g_autotest_dq_vis, g_autotest_dq_occ,
                         g_autotest_dq_frames - AUTOTEST_DQ_SETTLE_FRAMES);
@@ -358,7 +367,7 @@ static void AutotestDepthQuerySelftest(void)
         g_autotest_dq_occ != AUTOTEST_DQ_PENDING)
     {
         g_autotest_dq_logged = 1;
-        MikuPan_DiagLog("[AUTOTEST] dq_selftest vis=%d occ=%d",
+        MikuPan_DiagLogDeferred("[AUTOTEST] dq_selftest vis=%d occ=%d",
                         g_autotest_dq_vis, g_autotest_dq_occ);
     }
 }
@@ -370,7 +379,7 @@ static void AutotestFrameUpdate(void)
     case AUTOTEST_WAIT_READY:
         if (AutotestGameStable())
         {
-            MikuPan_DiagLog("[AUTOTEST] game ready after %d frames (mode=%s)",
+            MikuPan_DiagLogDeferred("[AUTOTEST] game ready after %d frames (mode=%s)",
                             g_autotest_frames,
                             sys_wrk.game_mode == GAME_MODE_OUTGAME
                                 ? "title"
@@ -390,7 +399,7 @@ static void AutotestFrameUpdate(void)
                 {
                     AutotestGiveCamera();
                 }
-                MikuPan_DiagLog("[AUTOTEST] ready msn=%u room=%u frame=%d",
+                MikuPan_DiagLogDeferred("[AUTOTEST] ready msn=%u room=%u frame=%d",
                                 (unsigned) ingame_wrk.msn_no,
                                 (unsigned) map_wrk.now_room,
                                 g_autotest_frames);
@@ -406,7 +415,7 @@ static void AutotestFrameUpdate(void)
         }
 
         AutotestTriggerWarp();
-        MikuPan_DiagLog("[AUTOTEST] warp start msn=%d room=%d frame=%d",
+        MikuPan_DiagLogDeferred("[AUTOTEST] warp start msn=%d room=%d frame=%d",
                         g_autotest_cfg.warp_mission,
                         g_autotest_cfg.warp_room, g_autotest_frames);
         g_autotest_state = AUTOTEST_WAIT_LAND;
@@ -419,7 +428,7 @@ static void AutotestFrameUpdate(void)
             {
                 AutotestGiveCamera();
             }
-            MikuPan_DiagLog("[AUTOTEST] warp complete msn=%d room=%u frame=%d",
+            MikuPan_DiagLogDeferred("[AUTOTEST] warp complete msn=%d room=%u frame=%d",
                             g_autotest_cfg.warp_mission,
                             (unsigned) map_wrk.now_room,
                             g_autotest_frames);
@@ -442,6 +451,12 @@ static void AutotestFrameUpdate(void)
         {
             AutotestDepthQuerySelftest();
         }
+        if (g_autotest_cfg.trace_done_after_frames > 0 &&
+            ++g_autotest_running_frames == g_autotest_cfg.trace_done_after_frames)
+        {
+            g_autotest_trace_done = true;
+            g_autotest_cfg.trace_done_after_frames = 0;
+        }
     break;
     }
 }
@@ -456,6 +471,8 @@ void MikuPan_AutotestInit(void)
     g_autotest_log_counter = 0;
     g_autotest_frames = 0;
     g_autotest_saw_warp_room = 0;
+    g_autotest_running_frames = 0;
+    g_autotest_trace_done = false;
     g_autotest_dq_vis = AUTOTEST_DQ_PENDING;
     g_autotest_dq_occ = AUTOTEST_DQ_PENDING;
     g_autotest_dq_frames = 0;
@@ -533,6 +550,24 @@ void MikuPan_AutotestInit(void)
 int MikuPan_AutotestActive(void)
 {
     return g_autotest_active;
+}
+
+int MikuPan_AutotestWantsTrace(void)
+{
+    return g_autotest_active && g_autotest_cfg.trace_done_after_frames > 0;
+}
+
+int MikuPan_AutotestTakeTraceDone(void)
+{
+    const bool done = g_autotest_trace_done;
+    g_autotest_trace_done = false;
+    return done;
+}
+
+int MikuPan_VitaFinderUp(void)
+{
+    using namespace MIKUPAN_NAMESPACE;
+    return sys_wrk.game_mode == GAME_MODE_INGAME && plyr_wrk.mode == PMODE_FINDER;
 }
 
 void MikuPan_AutotestFrame(void)

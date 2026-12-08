@@ -127,6 +127,13 @@ Normal boots skip the self-tests (ILP32 contract tests, FFmpeg MPEG-2 probe,
 `ux0:data/MikuPan/run_diag.flag` to run them and log the results to
 `boot.log`.
 
+Frame tracing is off by default. Enable it with that same flag, with
+`frame_trace=1` in `ux0:data/MikuPan/config/startup.txt`, or with a positive
+`trace_done_after_frames` in `autotest.cfg`. On a tracing run, create
+`ux0:data/MikuPan/trace_dump.flag` to request an on-demand dump. On-demand
+dumps and autotest checkpoints use `logs/frametrace.bin`. Clean exits use
+`logs/frametrace-exit.bin`. Read either with `tools/parse_frametrace.py`.
+
 ### Japanese voices (undub)
 
 The undub plays the voices, sound effects and movies of the Japanese

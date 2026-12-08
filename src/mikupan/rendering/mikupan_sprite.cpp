@@ -1652,8 +1652,8 @@ static int MikuPan_ScreenCopyDrawIsInvisible(const float *buffer, int vertex_cou
     return 1;
 }
 
-/* Returns 0 when the draw must be skipped: no copy could be made, or the draw
- * is invisible (MikuPan_ScreenCopyDrawIsInvisible). For an indexed draw,
+/* Returns 0 when the draw must be skipped: this is a hidden tick, no copy
+ * could be made, or the draw is invisible. For an indexed draw,
  * buffer holds only the vertices the indices reference, so every per-vertex
  * test sees the same set of values as the expanded triangle list. */
 static int MikuPan_UpdateScreenCopyTextureIndexed(sceGsTex0 *tex,
@@ -1664,6 +1664,14 @@ static int MikuPan_UpdateScreenCopyTextureIndexed(sceGsTex0 *tex,
                                                   MikuPan_ScreenCopySample sample,
                                                   MikuPan_ScreenCopyReason reason)
 {
+#ifdef __vita__
+    // This scratch copy only feeds the calling draw, not a persistent capture.
+    if (mikupan_hidden_game_tick)
+    {
+        return 0;
+    }
+#endif
+
     int texture_w;
     int texture_h;
     int render_w;
@@ -2466,7 +2474,8 @@ static void MikuPan_RenderScreenCopyTriangles3DScreenPosMode(sceGsTex0 *tex,
     MikuPan_FlushTexturedSpriteBatch();
 
 #ifdef __vita__
-    if (MikuPan_TryCopyFreeScreenPosDraw(tex, buffer, vertex_count, depth_mode,
+    if (mikupan_hidden_game_tick ||
+        MikuPan_TryCopyFreeScreenPosDraw(tex, buffer, vertex_count, depth_mode,
                                          blend_mode, screen_pos_mode))
     {
         return;

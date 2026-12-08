@@ -51,6 +51,11 @@
 
 MIKUPAN_NAMESPACE_BEGIN
 
+#ifdef __vita__
+// Unlike backend draw suppression, this stays set during capture pass-through.
+bool mikupan_hidden_game_tick = false;
+#endif
+
 static int mikupan_game_initialized = 0;
 static int mikupan_missing_data_prompted = 0;
 static char mikupan_missing_data_file[256] = "";
@@ -286,6 +291,9 @@ SDL_AppResult SDL_AppIterate(void *appstate)
     uint64_t tick1 = 0;
     if (two)
     {
+#ifdef __vita__
+        mikupan_hidden_game_tick = true;
+#endif
         MikuPan_GPUSetSkipDraw(1);
         const uint64_t start = SDL_GetPerformanceCounter();
         MikuPan_FinderGyroBeginFrame();
@@ -293,6 +301,9 @@ SDL_AppResult SDL_AppIterate(void *appstate)
         MikuPan_RendererDiscardSkippedTick();
         tick1 = SDL_GetPerformanceCounter() - start;
         MikuPan_GPUSetSkipDraw(0);
+#ifdef __vita__
+        mikupan_hidden_game_tick = false;
+#endif
     }
 
 #ifdef __vita__

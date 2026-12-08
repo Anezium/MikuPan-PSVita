@@ -703,6 +703,22 @@ MIKUPAN_EXTERN_C bool MikuPan_Undub_IsActive(void)
     return GetState() != nullptr;
 }
 
+MIKUPAN_EXTERN_C bool MikuPan_Undub_IsJapaneseEntry(int file_no)
+{
+    const UndubState* state = GetState();
+    if (state == nullptr || file_no < 0 ||
+        static_cast<size_t>(file_no) >= state->hd.size() / 8u)
+    {
+        return false;
+    }
+
+    uint32_t entry[2];
+    std::memcpy(entry, &state->hd[static_cast<size_t>(file_no) * 8u], sizeof(entry));
+    const uint64_t offset = entry[0] * kSectorSize;
+    return offset >= kJpOffset && entry[1] != 0 &&
+           offset + entry[1] <= state->ArchiveSize();
+}
+
 MIKUPAN_EXTERN_C bool MikuPan_Undub_GetAdpcmVolume(int file_no, unsigned short* vol)
 {
     if (GetState() == nullptr || vol == nullptr)

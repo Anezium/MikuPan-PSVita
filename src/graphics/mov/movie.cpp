@@ -716,14 +716,14 @@ static int stepMovPlayback(void)
 
 #ifdef BUILD_EU_VERSION
     /// Subtitles and vibrations are timed in 60 Hz frames, and 50 Hz mode
-    /// plays 50 Hz movies. SetSubtitles() scales from 50 Hz by itself.
+    /// plays 50 Hz movies. SetMovieSubtitles() scales from 50 Hz by itself.
     if (sys_wrk.pal_disp_mode == 0 && g_movie_from_undub)
     {
-        SetSubtitles(0, movie_wrk.play_event_no, (g_vd.current_frame * 5) / 6);
+        SetMovieSubtitles(movie_wrk.play_event_no, (g_vd.current_frame * 5) / 6, true);
     }
     else
     {
-        SetSubtitles(0, movie_wrk.play_event_no, g_vd.current_frame);
+        SetMovieSubtitles(movie_wrk.play_event_no, g_vd.current_frame, g_movie_from_undub);
     }
     MakeMovMes();
 
@@ -1066,10 +1066,6 @@ void initMov(char *bsfilename)
         return;
     }
 
-#ifdef BUILD_EU_VERSION
-    g_movie_from_undub = MikuPan_Undub_IsUndubPath(resolvedPath);
-#endif
-
     const char *err = NULL;
     g_vd.mov = movvid_open(resolvedPath, &err);
 
@@ -1088,6 +1084,11 @@ void initMov(char *bsfilename)
         termMov();
         return;
     }
+
+#ifdef BUILD_EU_VERSION
+    // Use the source that actually opened, not whether the undub is enabled.
+    g_movie_from_undub = MikuPan_Undub_IsUndubPath(resolvedPath);
+#endif
 
     g_vd.fps = movvid_fps(g_vd.mov);
 
@@ -1187,6 +1188,9 @@ void initMov(char *bsfilename)
 
 static void termMov()
 {
+#ifdef BUILD_EU_VERSION
+    g_movie_from_undub = false;
+#endif
     if (g_vd.tex)
     {
         MikuPan_GPUReleaseTexture(g_vd.tex);

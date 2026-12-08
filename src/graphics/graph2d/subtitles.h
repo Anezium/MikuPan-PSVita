@@ -34,6 +34,7 @@ void SetSubtitlesNCnt(int type, int no);
 void SetSubtitlesNCntOne(int type, int no);
 void CallSubtitles();
 void SetSubtitles(int type, int no, u_int mframe);
+void SetMovieSubtitles(int no, u_int mframe, bool japanese_source);
 void CheckSubtitlesFlag();
 
 

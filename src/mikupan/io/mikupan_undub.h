@@ -38,6 +38,8 @@ void MikuPan_Undub_Activate(void);
 void MikuPan_Undub_Deactivate(const char *reason);
 /// Whether this run plays the Japanese data.
 bool MikuPan_Undub_IsActive(void);
+/// Whether this archive entry points into the mounted Japanese archive.
+bool MikuPan_Undub_IsJapaneseEntry(int file_no);
 /// GetAdpcmVol(): the Japanese volume of a stream while the undub is active.
 bool MikuPan_Undub_GetAdpcmVolume(int file_no, unsigned short *vol);
 

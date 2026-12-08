@@ -11,6 +11,7 @@
 #include "mikupan/rendering/mikupan_profiler.h"
 #include "graphics/graph3d/sgsu.h"
 #include "../gpu_null/mikupan_gpu_null.h"
+#include "../platform/power_cb.h"
 #include "../platform/vita_diag.h"
 #include "gxm_alloc.h"
 
@@ -285,10 +286,16 @@ static int g_vsync = 1;
 static bool g_skip_draw = false;
 static int g_present_interval = 1;
 static std::atomic<int> g_flips_pending{0};
-static std::atomic<bool> g_backoff_requested{false};
+static std::atomic<uint32_t> g_backoff_requested{0}, g_backoff_recovered{0};
 static std::atomic<unsigned int> g_late_flips{0};
+static constexpr int kBackoffStart = 180, kBackoffMax = 2880;
+static constexpr int kBackoffRecoveryFlips = 600;
 static int g_full_speed_backoff = 0;
+static int g_backoff_length = 0, g_backoff_next = kBackoffStart, g_backoff_room = -1;
+static uint32_t g_backoff_epoch = 1;
+static bool g_full_speed_enabled = false;
 static bool g_full_speed_retry = false;
+static bool g_gate_timeout_logged = false;
 static uint64_t g_frame_draw_start = 0;
 static uint64_t g_last_frame_draws = 0;
 static uint32_t g_frame_index = 0;
@@ -308,7 +315,8 @@ extern "C" void MikuPan_GxmLogHeaps(const char *tag)
     size_t cdram_largest, cdram_free, lpddr_largest, lpddr_free;
     g_cdram_heap.Stats(&cdram_largest, &cdram_free);
     g_lpddr_heap.Stats(&lpddr_largest, &lpddr_free);
-    MikuPan_DiagLog("gxm_heap[%s] cdram used=%.1f/%.1f peak=%.1f lfree=%.1f fb=%lu"
+    const auto log = strcmp(tag, "perf") == 0 ? MikuPan_DiagLogDeferred : MikuPan_DiagLog;
+    log("gxm_heap[%s] cdram used=%.1f/%.1f peak=%.1f lfree=%.1f fb=%lu"
                     " | lpddr used=%.1f/%.1f peak=%.1f lfree=%.1f fb=%lu (MiB)",
                     tag,
                     g_cdram_heap.used * to_mib, g_cdram_heap.capacity * to_mib,
@@ -462,16 +470,32 @@ struct GxmDisplayData
     void *address;
     int vsync;
     int interval;
+    uint32_t trace_tag;
+    uint32_t backoff_epoch;
 };
 
 /* Only the display queue thread updates the vcount and sampling window. */
 static uint16_t g_last_flip_vcount = 0;
 static bool g_have_flip_vcount = false;
-static bool g_vcount_window[30] = {};
+static bool g_have_trace_vcount = false;
+static uint32_t g_flip_resume_epoch = 0, g_flip_backoff_epoch = 0;
+static constexpr int kLateWindowFlips = 12;
+static constexpr int kLateThreshold = kLateWindowFlips * 2 / 3;
+static bool g_vcount_window[kLateWindowFlips] = {};
 static int g_vcount_samples = 0;
 static int g_vcount_slot = 0;
 static int g_vcount_late = 0;
 static bool g_vcount_reported = false;
+static int g_on_time_flips = 0;
+
+static void ResetVcountWindow()
+{
+    g_vcount_samples = 0;
+    g_vcount_slot = 0;
+    g_vcount_late = 0;
+    g_vcount_reported = false;
+    g_on_time_flips = 0;
+}
 
 extern "C" unsigned int MikuPan_GxmTakeLateFlips(void)
 {
@@ -481,6 +505,20 @@ extern "C" unsigned int MikuPan_GxmTakeLateFlips(void)
 static void GxmDisplayCallback(const void *callback_data)
 {
     const GxmDisplayData *dd = (const GxmDisplayData *)callback_data;
+    const uint64_t entry = dd->trace_tag ? SDL_GetPerformanceCounter() : 0;
+    const uint32_t resume_epoch = MikuPan_PowerGetResumeEpoch();
+    if (g_flip_resume_epoch != resume_epoch)
+    {
+        g_flip_resume_epoch = resume_epoch;
+        g_have_flip_vcount = false;
+        g_have_trace_vcount = false;
+        ResetVcountWindow();
+    }
+    if (g_flip_backoff_epoch != dd->backoff_epoch)
+    {
+        g_flip_backoff_epoch = dd->backoff_epoch;
+        ResetVcountWindow();
+    }
     SceDisplayFrameBuf fb;
     memset(&fb, 0, sizeof(fb));
     fb.size = sizeof(fb);
@@ -491,47 +529,158 @@ static void GxmDisplayCallback(const void *callback_data)
     fb.height = kDispH;
     if (dd->vsync && dd->interval > 1 && g_have_flip_vcount)
     {
-        const uint16_t target = g_last_flip_vcount + dd->interval - 1;
-        while ((int16_t)((uint16_t)sceDisplayGetVcount() - target) < 0)
+        while ((uint16_t)((uint16_t)sceDisplayGetVcount() - g_last_flip_vcount) <
+               (uint16_t)(dd->interval - 1))
         {
             if (sceDisplayWaitVblankStart() < 0)
                 break;
         }
     }
+    const uint64_t arm = dd->trace_tag ? SDL_GetPerformanceCounter() : 0;
     sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
     if (dd->vsync)
         sceDisplayWaitVblankStart();
     const uint16_t vcount = (uint16_t)sceDisplayGetVcount();
+    const uint16_t delta = (uint16_t)(vcount - g_last_flip_vcount);
     if (dd->interval == 2 && g_have_flip_vcount)
     {
-        constexpr int window_size = sizeof(g_vcount_window) / sizeof(g_vcount_window[0]);
-        const bool late = (uint16_t)(vcount - g_last_flip_vcount) >= 3;
+        if (delta != dd->interval)
+            g_on_time_flips = 0;
+        else if (g_on_time_flips < kBackoffRecoveryFlips && ++g_on_time_flips == kBackoffRecoveryFlips)
+            g_backoff_recovered.store(dd->backoff_epoch, std::memory_order_relaxed);
+
+        const bool late = delta > dd->interval;
         if (late)
             g_late_flips.fetch_add(1, std::memory_order_relaxed);
-        if (g_vcount_samples == window_size)
+        if (g_vcount_samples == kLateWindowFlips)
             g_vcount_late -= g_vcount_window[g_vcount_slot];
         else
             ++g_vcount_samples;
         g_vcount_window[g_vcount_slot] = late;
         g_vcount_late += late;
-        g_vcount_slot = (g_vcount_slot + 1) % window_size;
-        if (!g_vcount_reported && g_vcount_samples == window_size &&
-            g_vcount_late > window_size / 2)
+        g_vcount_slot = (g_vcount_slot + 1) % kLateWindowFlips;
+        if (!g_vcount_reported && g_vcount_samples == kLateWindowFlips && g_vcount_late >= kLateThreshold)
         {
             g_vcount_reported = true;
-            g_backoff_requested.store(true, std::memory_order_relaxed);
+            g_backoff_requested.store(dd->backoff_epoch, std::memory_order_release);
         }
     }
     else
     {
-        g_vcount_samples = 0;
-        g_vcount_slot = 0;
-        g_vcount_late = 0;
-        g_vcount_reported = false;
+        ResetVcountWindow();
     }
+    const bool delta_valid = g_have_trace_vcount;
+    g_have_trace_vcount = true;
     g_last_flip_vcount = vcount;
     g_have_flip_vcount = dd->vsync != 0;
+    if (dd->trace_tag)
+        MikuPan_TraceDisplay(dd->trace_tag, entry, arm, SDL_GetPerformanceCounter(),
+                             vcount, delta, delta_valid);
     g_flips_pending.fetch_sub(1, std::memory_order_release);
+}
+
+/* The notification is a fragment-completion token, not a GPU timestamp.
+ * Sample it independently of the display queue so vblank waiting cannot
+ * hide GPU readiness. The render and display threads never wait for it. */
+static constexpr unsigned int kTraceNotifSlot = 65;
+static volatile unsigned int *g_trace_notif_addr = nullptr;
+static uint32_t g_trace_notif_serial = 0;
+struct TraceGpuJob
+{
+    SceGxmNotification notif;
+    uint64_t submit;
+    uint32_t tag;
+};
+struct TraceScene
+{
+    SceGxmNotification notif = {};
+    uint64_t submit = 0;
+};
+static constexpr uint32_t kTraceGpuJobs = 32;
+static TraceGpuJob g_trace_gpu_jobs[kTraceGpuJobs];
+static std::atomic<uint32_t> g_trace_gpu_read{0}, g_trace_gpu_write{0};
+static std::atomic<bool> g_trace_gpu_stop{false};
+static uint64_t g_trace_gpu_timeout = 0;
+static SceUID g_trace_gpu_tid = -1, g_trace_gpu_wake = -1;
+
+static int TraceGpuThread(SceSize, void *)
+{
+    uint32_t read = 0;
+    for (;;)
+    {
+        const bool stop = g_trace_gpu_stop.load(std::memory_order_acquire);
+        const uint32_t write = g_trace_gpu_write.load(std::memory_order_acquire);
+        if (read == write)
+        {
+            if (stop)
+                return 0;
+            sceKernelWaitSema(g_trace_gpu_wake, 1, nullptr);
+            continue;
+        }
+        const TraceGpuJob &job = g_trace_gpu_jobs[read % kTraceGpuJobs];
+        /* GXM runs this context's jobs in order. A newer serial also
+         * proves completion, including across uint32_t wrap. */
+        if (uint32_t(*job.notif.address - job.notif.value) < 0x80000000u)
+            MikuPan_TraceGpu(job.tag, SDL_GetPerformanceCounter());
+        else if (!stop && SDL_GetPerformanceCounter() - job.submit < g_trace_gpu_timeout)
+        {
+            sceKernelDelayThread(500);
+            continue;
+        }
+        g_trace_gpu_read.store(++read, std::memory_order_release);
+    }
+}
+
+extern "C" void MikuPan_GxmStartTraceGpu(void)
+{
+    if (!g_gxm_inited)
+        return;
+    volatile unsigned int *region = sceGxmGetNotificationRegion();
+    if (!region)
+        return;
+    g_trace_gpu_read.store(0, std::memory_order_relaxed);
+    g_trace_gpu_write.store(0, std::memory_order_relaxed);
+    g_trace_gpu_stop.store(false, std::memory_order_relaxed);
+    g_trace_gpu_timeout = SDL_GetPerformanceFrequency();
+    g_trace_gpu_wake = sceKernelCreateSema("ffv_trace_gpu_wake", 0, 0, 1, nullptr);
+    if (g_trace_gpu_wake < 0)
+        return;
+    g_trace_gpu_tid = MikuPan_DiagStartWorker("ffv_trace_gpu", TraceGpuThread);
+    if (g_trace_gpu_tid < 0)
+    {
+        sceKernelDeleteSema(g_trace_gpu_wake);
+        g_trace_gpu_tid = g_trace_gpu_wake = -1;
+        return;
+    }
+    g_trace_notif_addr = region + kTraceNotifSlot;
+    g_trace_notif_serial = 0;
+    *g_trace_notif_addr = 0;
+}
+
+static void StopTraceGpu()
+{
+    if (g_trace_gpu_tid < 0)
+        return;
+    g_trace_gpu_stop.store(true, std::memory_order_release);
+    sceKernelSignalSema(g_trace_gpu_wake, 1);
+    sceKernelWaitThreadEnd(g_trace_gpu_tid, nullptr, nullptr);
+    sceKernelDeleteThread(g_trace_gpu_tid);
+    sceKernelDeleteSema(g_trace_gpu_wake);
+    g_trace_gpu_tid = g_trace_gpu_wake = -1;
+    g_trace_notif_addr = nullptr;
+}
+
+static bool ObserveTraceScene(const TraceScene &scene, uint32_t tag)
+{
+    if (!g_trace_notif_addr || !scene.notif.address)
+        return false;
+    const uint32_t write = g_trace_gpu_write.load(std::memory_order_relaxed);
+    if (write - g_trace_gpu_read.load(std::memory_order_acquire) >= kTraceGpuJobs)
+        return false;
+    g_trace_gpu_jobs[write % kTraceGpuJobs] = {scene.notif, scene.submit, tag};
+    g_trace_gpu_write.store(write + 1, std::memory_order_release);
+    sceKernelSignalSema(g_trace_gpu_wake, 1);
+    return true;
 }
 
 /* --- Shaders -------------------------------------------------------------- */
@@ -2647,6 +2796,7 @@ static constexpr int kCacheSlots = 128;
 static constexpr uint32_t kCacheMaxAge = 8;
 static constexpr uint32_t kPendingTimeoutFrames = 60;
 static constexpr unsigned int kNotifSlot = 64;
+static_assert(kNotifSlot != kTraceNotifSlot);
 static constexpr unsigned int kQuadBytes = 4U * 8U;            /* 4 verts, float2 clip xy */
 static constexpr int kDebugProbes = 2;                         /* probes echoed in first_batch */
 /* Control draws issued once, on the first batch that carries a probe of the
@@ -3251,11 +3401,23 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     g_skip_draw = false;
     g_present_interval = 1;
     g_flips_pending.store(0, std::memory_order_relaxed);
-    g_backoff_requested.store(false, std::memory_order_relaxed);
+    g_backoff_requested.store(0, std::memory_order_relaxed);
+    g_backoff_recovered.store(0, std::memory_order_relaxed);
     g_late_flips.store(0, std::memory_order_relaxed);
     g_full_speed_backoff = 0;
+    g_backoff_length = 0;
+    g_backoff_next = kBackoffStart;
+    g_backoff_room = -1;
+    g_backoff_epoch = 1;
+    g_full_speed_enabled = false;
     g_full_speed_retry = false;
+    g_gate_timeout_logged = false;
+    g_frame_begin_ticks = 0;
     g_have_flip_vcount = false;
+    g_have_trace_vcount = false;
+    g_flip_resume_epoch = MikuPan_PowerGetResumeEpoch();
+    g_flip_backoff_epoch = 0;
+    ResetVcountWindow();
     g_last_frame_draws = 0;
     MikuPan_DiagLog("GXM: init vcount=%d", sceDisplayGetVcount());
     g_uniforms.uParams0[2] = 1.0f; /* uBrightness */
@@ -3449,6 +3611,7 @@ void MikuPan_GPUShutdown(void)
     MikuPan_GPUFlushRenderPass();
     sceGxmFinish(g_ctx);
     sceGxmDisplayQueueFinish();
+    StopTraceGpu();
 
     for (int i = 0; i < kRingSlots; ++i)
         FlushDeferredFrees((uint32_t)i);
@@ -3575,11 +3738,34 @@ void MikuPan_GPUBeginFrame(void)
     dq::BeginFrame();
 }
 
-void MikuPan_GPUSetSkipDraw(int skip) { g_skip_draw = skip != 0; }
+void MikuPan_GPUSetSkipDraw(int skip)
+{
+    if (MikuPan_TraceFrame *trace = MikuPan_TraceCurrent())
+    {
+        /* The engine toggles skip-draw immediately around its hidden tick. */
+        if (skip)
+        {
+            trace->ticks = 2;
+            trace->tick1_begin = SDL_GetPerformanceCounter();
+        }
+        else
+            trace->tick1_end = SDL_GetPerformanceCounter();
+    }
+    g_skip_draw = skip != 0;
+}
 void MikuPan_GPUSetPresentInterval(int interval) { g_present_interval = interval == 2 ? 2 : 1; }
 
 void MikuPan_GPURecordGameTicks(int ticks, uint64_t tick1)
 {
+    if (MikuPan_TraceFrame *trace = MikuPan_TraceCurrent())
+    {
+        const uint64_t now = SDL_GetPerformanceCounter();
+        trace->ticks = ticks;
+        if (ticks == 2)
+            trace->tick2_end = now;
+        else
+            trace->tick1_end = now;
+    }
     g_stats.game_ticks += ticks;
     g_stats.skipped_ticks += ticks == 2;
     g_stats.tick1_counter += tick1;
@@ -3587,25 +3773,43 @@ void MikuPan_GPURecordGameTicks(int ticks, uint64_t tick1)
 
 int MikuPan_GPUFullSpeedInBackoff(int enabled, int room)
 {
-    const bool requested = g_backoff_requested.exchange(false, std::memory_order_relaxed);
+    // Acquire the request first so a preceding recovery wins over a later miss.
+    const uint32_t requested = g_backoff_requested.exchange(0, std::memory_order_acquire);
+    const uint32_t recovered = g_backoff_recovered.load(std::memory_order_relaxed);
+    const bool room_changed = room != g_backoff_room;
+    if (room_changed || g_full_speed_enabled != (enabled != 0))
+    {
+        g_backoff_room = room;
+        g_full_speed_enabled = enabled != 0;
+        ++g_backoff_epoch;
+    }
     if (g_full_speed_retry)
     {
-        MikuPan_DiagLog("full_speed backoff ended room=%d draws=%llu",
-                        room, (unsigned long long)g_last_frame_draws);
+        MikuPan_DiagLogDeferred("full_speed backoff ended room=%d draws=%llu length=%d",
+                                room, (unsigned long long)g_last_frame_draws, g_backoff_length);
         g_full_speed_retry = false;
     }
-    if (!enabled)
+    if (!enabled || room_changed)
     {
         if (g_full_speed_backoff > 0)
-            MikuPan_DiagLog("full_speed backoff cancelled room=%d draws=%llu",
-                            room, (unsigned long long)g_last_frame_draws);
+            MikuPan_DiagLogDeferred("full_speed backoff cancelled room=%d draws=%llu length=%d",
+                                    room, (unsigned long long)g_last_frame_draws, g_backoff_length);
         g_full_speed_backoff = 0;
+        g_backoff_next = kBackoffStart;
     }
-    else if (requested && g_full_speed_backoff == 0)
+    else if (g_full_speed_backoff == 0)
     {
-        g_full_speed_backoff = 180;
-        MikuPan_DiagLog("full_speed backoff=180 room=%d draws=%llu",
-                        room, (unsigned long long)g_last_frame_draws);
+        if (recovered == g_backoff_epoch)
+            g_backoff_next = kBackoffStart;
+        if (requested == g_backoff_epoch)
+        {
+            g_full_speed_backoff = g_backoff_length = g_backoff_next;
+            g_backoff_next = g_backoff_length < kBackoffMax ? g_backoff_length * 2 : kBackoffMax;
+            // In-flight callbacks from the failed attempt cannot recover this retry.
+            ++g_backoff_epoch;
+            MikuPan_DiagLogDeferred("full_speed backoff=%d room=%d draws=%llu",
+                                    g_backoff_length, room, (unsigned long long)g_last_frame_draws);
+        }
     }
     return g_full_speed_backoff > 0;
 }
@@ -3613,11 +3817,13 @@ int MikuPan_GPUFullSpeedInBackoff(int enabled, int room)
 /* Late depth queries (queued after the scene was resolved): reopen the scene
  * target once, draw them against its depth, then put the previous target
  * state back so the frame boundary looks the same as before. */
-static void SubmitLateDepthQueries()
+static void FlushRenderPassWithTrace(TraceScene *trace);
+
+static void SubmitLateDepthQueries(TraceScene *trace)
 {
     if (!dq::HasWork() || !g_scene_color_id || !g_scene_depth_id)
         return;
-    MikuPan_GPUFlushRenderPass();
+    FlushRenderPassWithTrace(nullptr);
     const MikuPan_GPUTarget saved_target = g_target;
     const unsigned int saved_color = g_target_color_id;
     const unsigned int saved_depth = g_target_depth_id;
@@ -3631,7 +3837,7 @@ static void SubmitLateDepthQueries()
     MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE, 0);
     if (BeginActiveScene())
         dq::Submit();
-    MikuPan_GPUFlushRenderPass();
+    FlushRenderPassWithTrace(trace);
 
     g_target = saved_target;
     g_target_color_id = saved_color;
@@ -3646,9 +3852,11 @@ static void SubmitLateDepthQueries()
 
 void MikuPan_GPUEndFrame(void)
 {
+    MikuPan_TraceFrame *trace = MikuPan_TraceCurrent();
+    TraceScene scene;
     if (g_gxm_inited && g_ctx)
     {
-        SubmitLateDepthQueries();
+        SubmitLateDepthQueries(trace ? &scene : nullptr);
         /* Callers re-queue every frame with fresh positions, as on desktop. */
         if (dq::g_dq)
             dq::g_dq->request_count = 0;
@@ -3658,7 +3866,7 @@ void MikuPan_GPUEndFrame(void)
             MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_WINDOW, 0);
             BeginActiveScene();
         }
-        MikuPan_GPUFlushRenderPass();
+        FlushRenderPassWithTrace(trace ? &scene : nullptr);
         sceGxmPadHeartbeat(&g_disp_surfaces[g_back_idx], g_disp_syncs[g_back_idx]);
     }
 
@@ -3674,15 +3882,49 @@ void MikuPan_GPUEndFrame(void)
     {
         const uint64_t st0 = SDL_GetPerformanceCounter();
         GxmDisplayData dd = {g_disp_ptrs[g_back_idx],
-                             g_vsync || g_present_interval == 2, g_present_interval};
-        g_flips_pending.fetch_add(1, std::memory_order_relaxed);
+                             g_vsync || g_present_interval == 2, g_present_interval,
+                             trace ? trace->tag : 0, g_backoff_epoch};
+        if (trace)
+        {
+            trace->interval = dd.interval;
+            if (dd.vsync)
+                trace->flags |= MIKUPAN_TRACE_VSYNC;
+            if (g_full_speed_backoff > 0)
+                trace->flags |= MIKUPAN_TRACE_BACKOFF;
+            if (MikuPan_VitaFinderUp())
+                trace->flags |= MIKUPAN_TRACE_FINDER;
+            if (!trace->ticks)
+            {
+                trace->ticks = 1;
+                trace->flags |= MIKUPAN_TRACE_UI_ONLY;
+            }
+            trace->scene_submit = scene.submit;
+            if (ObserveTraceScene(scene, trace->tag))
+                trace->flags |= MIKUPAN_TRACE_GPU_NOTIFICATION;
+        }
+        const int pending = g_flips_pending.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (trace)
+        {
+            trace->queue_depth = pending;
+            trace->submit = SDL_GetPerformanceCounter();
+        }
         const int rc = sceGxmDisplayQueueAddEntry(g_disp_syncs[g_front_idx], g_disp_syncs[g_back_idx], &dd);
+        bool gate_timeout = false;
         if (rc == 0)
         {
             if (dd.interval == 2)
             {
+                const uint64_t start = SDL_GetPerformanceCounter();
+                const uint64_t budget = SDL_GetPerformanceFrequency() / 10;
                 while (g_flips_pending.load(std::memory_order_acquire) > 1)
+                {
+                    if (SDL_GetPerformanceCounter() - start >= budget)
+                    {
+                        gate_timeout = true;
+                        break;
+                    }
                     sceKernelDelayThread(500);
+                }
             }
             else if (g_full_speed_backoff > 0)
             {
@@ -3697,7 +3939,20 @@ void MikuPan_GPUEndFrame(void)
             g_flips_pending.fetch_sub(1, std::memory_order_relaxed);
             MikuPan_DiagLog("GXM: display queue add failed: 0x%08x", (unsigned)rc);
         }
-        PerfAddTicks(g_perf.swap_wait_ticks, st0, SDL_GetPerformanceCounter());
+        const uint64_t gate_end = SDL_GetPerformanceCounter();
+        if (trace)
+        {
+            trace->gate_end = gate_end;
+            trace->queued = rc == 0;
+            if (gate_timeout)
+                trace->flags |= MIKUPAN_TRACE_GATE_TIMEOUT;
+        }
+        if (gate_timeout && !g_gate_timeout_logged)
+        {
+            g_gate_timeout_logged = true;
+            MikuPan_DiagLogDeferred("GXM: latency gate timed out after 100 ms");
+        }
+        PerfAddTicks(g_perf.swap_wait_ticks, st0, gate_end);
         g_last_frame_draws = g_stats.draw_arrays_calls + g_stats.draw_elements_calls - g_frame_draw_start;
         if (g_uni_ring_frame == g_frame_index && g_uni_ring_offset > g_perf.uni_hwm)
             g_perf.uni_hwm = g_uni_ring_offset;
@@ -3705,7 +3960,7 @@ void MikuPan_GPUEndFrame(void)
     }
 }
 
-void MikuPan_GPUFlushRenderPass(void)
+static void FlushRenderPassWithTrace(TraceScene *trace)
 {
     if (g_skip_draw)
         return;
@@ -3713,7 +3968,19 @@ void MikuPan_GPUFlushRenderPass(void)
     {
         const uint64_t et0 = SDL_GetPerformanceCounter();
         /* A depth-query batch drawn in this scene completes with it. */
-        sceGxmEndScene(g_ctx, nullptr, dq::g_armed ? &dq::g_arm_notif : nullptr);
+        SceGxmNotification marker;
+        const SceGxmNotification *notif = dq::g_armed ? &dq::g_arm_notif : nullptr;
+        if (trace && !notif && g_trace_notif_addr)
+        {
+            marker = {g_trace_notif_addr, ++g_trace_notif_serial};
+            notif = &marker;
+        }
+        const int rc = sceGxmEndScene(g_ctx, nullptr, notif);
+        if (trace)
+        {
+            trace->submit = et0;
+            trace->notif = rc == 0 && notif ? *notif : SceGxmNotification{};
+        }
         dq::g_armed = false;
         InvalidateDrawCache();
         PerfAddTicks(g_perf.end_scene_ticks, et0, SDL_GetPerformanceCounter());
@@ -3721,10 +3988,25 @@ void MikuPan_GPUFlushRenderPass(void)
     }
 }
 
+void MikuPan_GPUFlushRenderPass(void)
+{
+    FlushRenderPassWithTrace(nullptr);
+}
+
 void MikuPan_GPUBeginRenderPass(void)
 {
     if (!g_skip_draw)
+    {
+        /* The first explicit pass is the engine's rendered-tick boundary.
+         * RecordGameTicks closes it after game work and finder input. */
+        if (MikuPan_TraceFrame *trace = MikuPan_TraceCurrent())
+        {
+            uint64_t &begin = trace->ticks == 2 ? trace->tick2_begin : trace->tick1_begin;
+            if (!begin && (trace->ticks != 2 || trace->tick1_end))
+                begin = SDL_GetPerformanceCounter();
+        }
         BeginActiveScene();
+    }
 }
 
 void MikuPan_GPUResolveSceneForSampling(void)
@@ -3734,6 +4016,12 @@ void MikuPan_GPUResolveSceneForSampling(void)
 
 void MikuPan_GPUResolveSceneForPresent(void)
 {
+    if (MikuPan_TraceFrame *trace = MikuPan_TraceCurrent())
+    {
+        /* Texture setup can present without running a game tick. */
+        if (!trace->ticks && trace->tick1_begin && !trace->tick1_end)
+            trace->tick1_end = SDL_GetPerformanceCounter();
+    }
     /* The 3D scene is complete here. MikuPan_EndFrame no longer flushes
      * before this call, so the scene pass is normally still open and the
      * probes join it: BeginActiveScene returns at once and dq::Submit sets and

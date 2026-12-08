@@ -1661,14 +1661,13 @@ std::string GyroHelp(void)
 {
     MikuPan_FinderGyroStatus status;
     MikuPan_FinderGyroGetStatus(&status);
-    const char* state = "Its drift is learned whenever it lies still.";
 #ifdef __vita__
-    if (status.active != 0 && status.calibration < 1.0f)
-    {
-        state = "Lay the console flat and keep it still.";
-    }
+    const char* state = status.active != 0 && status.calibration < 1.0f
+                            ? "Lay the console flat and keep it still."
+                            : "Drift is learned whenever the console is still.";
     return T("Aim the Camera Obscura by moving the console.") + " " + T(state);
 #else
+    const char* state = "Its drift is learned whenever it lies still.";
     if (status.has_gamepad == 0)
     {
         state = "No controller is connected.";

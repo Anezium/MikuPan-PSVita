@@ -1,0 +1,161 @@
+// Standalone host fixtures for the real EU subtitle dispatcher and cue tables.
+// Run with tools/test_jp_subtitle_timing.sh.
+#include "common.h"
+#include "typedefs.h"
+#include "graphics/graph2d/message.h"
+#include "graphics/graph2d/subtitles.h"
+#include "ingame/menu/ig_menu.h"
+#include "main/glob.h"
+#include "mikupan/io/mikupan_undub.h"
+#include "mikupan/mikupan_textoverride.h"
+#include "mikupan/rendering/mikupan_renderer.h"
+#include "os/eeiop/adpcm/ea_ctrl.h"
+#include "sce/libdma.h"
+#include "sce/libgraph.h"
+
+#include <array>
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+namespace
+{
+int japanese_entry = -1;
+std::array<u_char, 271> text_bank;
+std::vector<int> drawn;
+
+template <typename Draw>
+void Expect(int expected, Draw draw)
+{
+    drawn.clear();
+    draw();
+    if (expected < 0 ? !drawn.empty() : drawn != std::vector<int>{expected})
+    {
+        std::fprintf(stderr, "Expected message %d, saw", expected);
+        for (int id : drawn)
+        {
+            std::fprintf(stderr, " %d", id);
+        }
+        std::fputc('\n', stderr);
+        std::exit(1);
+    }
+}
+
+void ExpectVoice(int type, int key, unsigned tick, int expected)
+{
+    subtitles_sys.cnt = tick * 2;
+    Expect(expected, [=] { SetSubtitlesNCntOne(type, key); });
+}
+
+void ExpectTape(unsigned tick, int expected)
+{
+    subtitles_sys.cnt = tick * 2;
+    Expect(expected, [] { SetSubtitlesNCnt(1, 63); });
+}
+}
+
+// Stub media provenance and the display sink only. The dispatcher, clocks,
+// selector lists, lifecycle and both timing banks are the production code.
+SYS_WRK sys_wrk{};
+INGAME_WRK ingame_wrk{};
+PLYR_WRK plyr_wrk{};
+ADPCM_MAP adpcm_map{};
+u_short *key_now[32]{};
+Q_WORDDATA *mpbuf = nullptr;
+int nmdpkt = 0;
+int nmdpri = 0;
+
+bool MikuPan_Undub_IsJapaneseEntry(int file_no)
+{
+    return file_no >= 0 && file_no == japanese_entry;
+}
+
+int MikuPan_EnglishSubtitlesReady(void) { return 1; }
+int64_t GetIngameMSGAddr(u_char type, int msg_no)
+{
+    assert(type == 53);
+    return reinterpret_cast<int64_t>(&text_bank.at(msg_no));
+}
+void CopyStrDToStr(DISP_STR *out, STR_DAT *) { *out = {}; }
+int SetMessageMov(int, int, DISP_STR *str)
+{
+    drawn.push_back(static_cast<int>(str->str - text_bank.data()));
+    return 0;
+}
+void MesPacketEnd() {}
+void MikuPan_BeginLate2DOverlayQueue() {}
+void MikuPan_EndLate2DOverlayQueue() {}
+sceDmaChan *sceDmaGetChan(int) { return nullptr; }
+void sceDmaSend(sceDmaChan *, void *) {}
+int sceDmaSync(sceDmaChan *, int, int) { return 0; }
+int sceGsSyncPath(int, u_short) { return 0; }
+
+int main()
+{
+    sys_wrk.language = 1;
+    sys_wrk.pal_disp_mode = 1;
+    ingame_wrk.mode = 1;
+    InitSubtitlesSys();
+
+    // Red Tape 3. In/out are inclusive/exclusive on both tracks.
+    adpcm_map.tape.para.file_no = 1907;
+    ExpectTape(479, -1);
+    ExpectTape(480, 179);
+    ExpectTape(539, 179);
+    ExpectTape(540, -1);
+    japanese_entry = 1907;
+    ExpectTape(0, 175);
+    ExpectTape(212, 175);
+    ExpectTape(213, -1);
+    ExpectTape(222, 176); // A below-threshold proposal is still in the JP bank.
+    ExpectTape(639, -1);
+    ExpectTape(640, 179);
+    ExpectTape(696, 179);
+    ExpectTape(697, -1);
+    adpcm_map.tape.para.file_no = 1908;
+    ExpectTape(480, 179); // Another entry is playing, even with undub mounted.
+
+    // Mafuyu uses the entry in the playback request, not table index 0.
+    adpcm_map.event.para.file_no = 1880;
+    ExpectVoice(2, 0, 0, -1);
+    japanese_entry = 1880;
+    ExpectVoice(2, 0, 0, 199);
+    Expect(199, [] { CallSubtitles(); }); // Voice source persists across ticks.
+    ExpectVoice(2, 0, 335, -1);
+    assert(!subtitles_sys.flg); // The last JP out tick stops the track.
+
+    // Auto ghost, ghost death and priest take the archive entry as selector.
+    ExpectVoice(3, 2039, 0, -1);
+    japanese_entry = 2039;
+    ExpectVoice(3, 2039, 0, 229);
+    ExpectVoice(3, 2039, 28, -1);
+    japanese_entry = 2060;
+    ExpectVoice(3, 2060, 0, 216);
+    japanese_entry = -1;
+    ExpectVoice(3, 2060, 25, 216);
+    ExpectVoice(4, 1861, 0, -1);
+    japanese_entry = 1861;
+    ExpectVoice(4, 1861, 0, 237);
+    ExpectVoice(5, 1986, 0, -1);
+    japanese_entry = 1986;
+    ExpectVoice(5, 1986, 0, 253);
+    ExpectVoice(5, 1986, 133, -1);
+
+    // SCN2050, EU fallback, alternate intro, localized staff roll, realtime.
+    Expect(-1, [] { SetMovieSubtitles(40, 26, false); });
+    Expect(58, [] { SetMovieSubtitles(40, 50, false); });
+    Expect(58, [] { SetMovieSubtitles(40, 26, true); });
+    Expect(60, [] { SetMovieSubtitles(40, 721, true); });
+    Expect(-1, [] { SetMovieSubtitles(40, 722, true); });
+    Expect(1, [] { SetMovieSubtitles(98, 0, true); });
+    Expect(-1, [] { SetMovieSubtitles(96, 48, false); });
+    Expect(-1, [] { SetSubtitles(0, 18, 994); });
+    Expect(36, [] { SetSubtitles(0, 18, 995); });
+    sys_wrk.pal_disp_mode = 0;
+    Expect(-1, [] { SetMovieSubtitles(40, 41, false); });
+    Expect(58, [] { SetMovieSubtitles(40, 42, false); });
+    Expect(58, [] { SetMovieSubtitles(40, 41, true); });
+
+    std::puts("Japanese subtitle timing tests passed");
+}

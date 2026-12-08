@@ -1016,6 +1016,27 @@ void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUH
         MikuPan_PerfEnd(PERF_SECT_SC_VAO, _t);
     }
 
+#ifdef __vita__
+    const bool hidden_tick = mikupan_hidden_game_tick;
+    if (hidden_tick)
+    {
+        // LoadUncoverCtrl watches cache inserts. Keep LRU and byte accounting
+        // and initialize the static buffers on a miss, without a pose upload.
+        if (cache_on && !is_skin)
+        {
+            const long long bytes = (long long)v->vnum * pipeline->buffers[0].attributes[0].stride;
+            if (bytes > cache_entry->buf_bytes[0])
+            {
+                MikuPan_MeshCache_ReserveStreamVbo(cache_entry, 0, bytes);
+            }
+        }
+        if (!need_static_upload)
+        {
+            return;
+        }
+    }
+#endif
+
     if (is_skin)
     {
         const void *bind_data = MikuPan_SkinBindData();
@@ -1044,9 +1065,13 @@ void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUH
             MikuPan_PerfSetUploadContext(old_context);
         }
     }
+#ifdef __vita__
+    else if (!hidden_tick)
+#else
     else
+#endif
     {
-            if (cache_on)
+        if (cache_on)
         {
             int old_context = MikuPan_PerfSetUploadContext(MIKUPAN_PERF_UPLOAD_MESH0X2_CPU_STREAM);
             MikuPan_MeshCache_StreamVbo(cache_entry, 0,
@@ -1124,6 +1149,13 @@ void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUH
     {
         index_count = cache_entry->index_count;
     }
+
+#ifdef __vita__
+    if (hidden_tick)
+    {
+        return;
+    }
+#endif
 
     MikuPan_PerfRecordMesh0x2Packet(mesh_type, is_skin, cache_on, cache_hit,
         need_static_upload, GET_NUM_MESH(pPUHead), v->vnum, index_count,

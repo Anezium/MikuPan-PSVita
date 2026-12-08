@@ -18,6 +18,8 @@
  *                             Type-14 film once the test room is loaded
  *   log_state=<0|1>           periodic [AUTOTEST] state lines in boot.log
  *   log_interval_frames=<N>  state log period (default 60 frames)
+ *   trace_done_after_frames=<N> enable frame tracing and dump a checkpoint
+ *                             after N running frames (default 0, off)
  *   dq_selftest=<0|1>         deterministic hardware depth-query self test
  *                             (default 0). Once the player has landed and
  *                             the warp settled, two probe points are
@@ -58,6 +60,11 @@ void MikuPan_AutotestFrame(void);
 
 /* Non-zero when an autotest config was loaded this session. */
 int MikuPan_AutotestActive(void);
+
+/* Query the checkpoint opt-in before entering the frame loop. */
+int MikuPan_AutotestWantsTrace(void);
+/* Completion is a one-shot trace checkpoint, not a game exit. */
+int MikuPan_AutotestTakeTraceDone(void);
 
 #ifdef __cplusplus
 }

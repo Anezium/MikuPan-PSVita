@@ -1,5 +1,8 @@
 #pragma once
 #include <stdint.h>
+#ifdef __vita__
+#include <psp2common/kernel/threadmgr.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,6 +17,8 @@ typedef struct MikuPan_StartupConfig {
     int enable_audio;
     int max_frames;
     int presenter_flips;
+    int perf_log_period;
+    int frame_trace;
     char data_dir[256];
     char census_path[256];
 } MikuPan_StartupConfig;
@@ -23,10 +28,59 @@ void MikuPan_VitaMigrateUserData(const char *old_root, const char *new_root);
 void MikuPan_DiagShutdown(void);
 void MikuPan_DiagMarker(const char *marker);
 void MikuPan_DiagLog(const char *fmt, ...);
+#ifdef __vita__
+SceUID MikuPan_DiagStartWorker(const char *name, SceKernelThreadEntry entry);
+#endif
+/* Frame-thread-only producer. Publish staged lines after the frame. */
+void MikuPan_DiagStartDeferred(void);
+void MikuPan_DiagPublishDeferred(void);
+void MikuPan_DiagStopDeferred(void);
+void MikuPan_DiagLogDeferred(const char *fmt, ...);
+void MikuPan_DiagMarkerDeferred(const char *marker);
+void MikuPan_DiagHeartbeat(void);
 void MikuPan_DiagSetWatchdogArmed(int armed);
 void MikuPan_DiagLogMemoryAndClocks(const char *tag);
 void MikuPan_DiagLoadStartupConfig(MikuPan_StartupConfig *cfg, int argc, char **argv);
 const char *MikuPan_DiagDataRoot(void);
+
+enum {
+    MIKUPAN_TRACE_BACKOFF = 1u << 0,
+    MIKUPAN_TRACE_FINDER = 1u << 1,
+    MIKUPAN_TRACE_VSYNC = 1u << 2,
+    MIKUPAN_TRACE_UI_ONLY = 1u << 3,
+    MIKUPAN_TRACE_GPU_NOTIFICATION = 1u << 4,
+    MIKUPAN_TRACE_GPU_DISPLAY_BOUND = 1u << 5,
+    MIKUPAN_TRACE_DISPLAY_VALID = 1u << 6,
+    MIKUPAN_TRACE_DELTA_VALID = 1u << 7,
+    MIKUPAN_TRACE_PERF_LOG = 1u << 8,
+    MIKUPAN_TRACE_STATE_LOG = 1u << 9,
+    MIKUPAN_TRACE_GATE_TIMEOUT = 1u << 10,
+    MIKUPAN_TRACE_FLAG_POLL = 1u << 11,
+    MIKUPAN_TRACE_SYNC_DIAG = 1u << 12,
+};
+
+/* Main-thread fields only. Other producers publish to separate tagged lanes. */
+typedef struct MikuPan_TraceFrame {
+    uint64_t frame_begin, tick1_begin, tick1_end, tick2_begin, tick2_end;
+    uint64_t scene_submit, submit, gate_end, diag_begin, diag_end;
+    uint32_t tag;
+    uint16_t flags, queue_depth;
+    uint8_t ticks, interval, queued;
+} MikuPan_TraceFrame;
+
+int MikuPan_TraceInit(uint64_t frequency);
+void MikuPan_TraceShutdown(void);
+void MikuPan_TraceBegin(uint32_t frame, uint64_t now);
+MikuPan_TraceFrame *MikuPan_TraceCurrent(void);
+void MikuPan_TraceGpu(uint32_t tag, uint64_t observed);
+void MikuPan_TraceDisplay(uint32_t tag, uint64_t entry, uint64_t arm, uint64_t exit,
+                          uint16_t vcount, uint16_t delta, int delta_valid);
+void MikuPan_TraceDiagnostics(uint64_t begin, uint64_t end);
+int MikuPan_TraceDump(const char *path);
+int MikuPan_TraceDumpRequested(void);
+void MikuPan_TraceFinishDumpRequest(int dumped);
+
+int MikuPan_VitaFinderUp(void);
 
 #ifdef __cplusplus
 }

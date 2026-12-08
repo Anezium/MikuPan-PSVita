@@ -16,9 +16,13 @@
 
 #ifdef __vita__
 #include "mikupan/bake/mikupan_bake_format.h"
+#include "mikupan/io/mikupan_disc_image.h"
 #include "mikupan/io/mikupan_file.h"
+#include "mikupan/io/mikupan_undub_data.h"
 #include "mikupan/io/mikupan_vita_paths.h"
 #include "mikupan/mikupan_config.h"
+#include "mikupan/rendering/mikupan_baked_texture.h"
+#include <cctype>
 #include <filesystem>
 #include <memory>
 #include <psp2/io/devctl.h>
@@ -174,15 +178,9 @@ static std::string FindBootPack(const char *name)
     return std::filesystem::is_regular_file(path, ec) ? path : std::string();
 }
 
-static bool HasMatchingTexturePack(const BootRegion &region, int entry_count)
+static bool HasMatchingBaseTexturePack(const BootRegion &region, int entry_count)
 {
     using namespace MIKUPAN_NAMESPACE::MikuPanBake;
-
-    // The undub can use its own virtual archive and pack with no base pack.
-    // Leave selection and fallback to the engine in that case.
-    if (MIKUPAN_NAMESPACE::mikupan_configuration.undub_enabled &&
-        !FindBootPack(region.undub_pack).empty())
-        return true;
 
     const std::string path = FindBootPack(region.pack);
     const BootStream pack(path.empty() ? nullptr : SDL_IOFromFile(path.c_str(), "rb"), SDL_CloseIO);
@@ -215,6 +213,97 @@ static bool HasMatchingTexturePack(const BootRegion &region, int entry_count)
     return ReadBootData(index.get(), 0, entries.data(), index_size) &&
            ReadBootData(pack.get(), header.source_hd_offset, baked_entries.data(), index_size) &&
            memcmp(entries.data(), baked_entries.data(), index_size) == 0;
+}
+
+// Recognizes only undub/ or jp/, with extracted archives or .iso images.
+static bool HasVitaJapaneseDisc()
+{
+    namespace fs = std::filesystem;
+    using namespace MIKUPAN_NAMESPACE;
+    const auto extension_lower = [](const fs::path &path) {
+        std::string extension = path.extension().string();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char ch) { return std::tolower(ch); });
+        return extension;
+    };
+    const fs::path configured = fs::path(mikupan_configuration.undub_disc_path).lexically_normal();
+    const auto reject = [&](const char *reason) {
+        if (!configured.empty())
+            MikuPan_DiagLog("Vita undub disc path rejected: %s (%s)", configured.c_str(), reason);
+        return false;
+    };
+    for (const fs::path folder : {fs::path(MIKUPAN_VITA_DATA_ROOT "/undub"),
+                                  fs::path(MIKUPAN_VITA_DATA_ROOT "/jp")})
+    {
+        std::error_code ec;
+        const auto hd_path = folder / "IMG_HD.BIN";
+        const auto bd_path = folder / "IMG_BD.BIN";
+        bool extracted = fs::is_regular_file(hd_path, ec) && fs::is_regular_file(bd_path, ec);
+        std::string chosen;
+        if (!configured.empty())
+        {
+            if (configured.parent_path() != folder)
+                continue;
+            const auto extension = extension_lower(configured);
+            if (extension == ".iso" && fs::is_regular_file(configured, ec))
+            {
+                chosen = configured.string();
+                extracted = false;
+            }
+            else if (extension != ".bin" || !extracted)
+            {
+                if (extension == ".iso")
+                    return reject("ISO is not a readable regular file");
+                if (extension == ".bin")
+                    return reject("expected extracted IMG_HD.BIN and IMG_BD.BIN");
+                return reject("expected an ISO image or extracted BIN archives");
+            }
+        }
+        else if (!extracted)
+        {
+            for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+            {
+                if (extension_lower(it->path()) == ".iso" && it->is_regular_file(ec))
+                {
+                    std::string name = it->path().string();
+                    if (chosen.empty() || name < chosen)
+                        chosen = std::move(name);
+                }
+            }
+            if (chosen.empty())
+                continue;
+        }
+        std::string problem;
+        const auto disc = extracted ? nullptr : MikuPan_DiscImageIndex(chosen.c_str(), &problem);
+        const auto open = [&](const fs::path &path) -> BootStream {
+            return BootStream(extracted ? SDL_IOFromFile(path.c_str(), "rb")
+                          : disc ? MikuPan_DiscIndexOpenFile(*disc, path.filename().string())
+                                 : nullptr, SDL_CloseIO);
+        };
+        const auto hd = open(hd_path);
+        const auto bd = open(bd_path);
+        const int64_t bd_size = bd ? SDL_GetIOSize(bd.get()) : -1;
+        BootArchiveEntry entries[MIKUPAN_UNDUB_JP_FILE_COUNT];
+        // Match the disc identity and archive bounds used by the undub loader.
+        // An arbitrary ISO or a stale pack alone is not enough.
+        const bool valid = hd && bd_size > 0 && bd_size % 2048 == 0 &&
+                           SDL_GetIOSize(hd.get()) == int64_t(sizeof(entries)) &&
+                           ReadBootData(hd.get(), 0, entries, sizeof(entries)) &&
+                           std::all_of(std::begin(mikupan_undub_files), std::end(mikupan_undub_files),
+                                       [&](const auto &file) {
+                                           const auto &entry = entries[file.jp_file_no];
+                                           return entry.size > 0 && entry.Offset() + entry.size <= uint64_t(bd_size);
+                                       });
+        return valid || reject(problem.empty() ? "missing or invalid Japanese disc archives" : problem.c_str());
+    }
+    return reject("path must be directly inside undub/ or jp/");
+}
+
+static bool HasMatchingTexturePack(const BootRegion &region, int entry_count)
+{
+    return HasMatchingBaseTexturePack(region, entry_count) ||
+           (MIKUPAN_NAMESPACE::mikupan_configuration.undub_enabled &&
+            !FindBootPack(region.undub_pack).empty() && HasVitaJapaneseDisc());
 }
 #endif
 
@@ -349,11 +438,17 @@ static void SetVitaStartupPath(char (&path)[N], const char *fallback)
 extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frames);
 extern "C" void MikuPan_GxmLogHeaps(const char *tag);
 extern "C" unsigned int MikuPan_GxmTakeLateFlips(void);
+extern "C" void MikuPan_GxmStartTraceGpu(void);
 #endif
 extern "C" void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames);
 
 static uint64_t g_win_verts_prev = 0;
 static uint64_t g_win_copies_prev = 0;
+
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+static constexpr char kTracePath[] = "ux0:data/MikuPan/logs/frametrace.bin";
+static constexpr char kTraceExitPath[] = "ux0:data/MikuPan/logs/frametrace-exit.bin";
+#endif
 
 int main(int argc, char **argv)
 {
@@ -462,6 +557,7 @@ int main(int argc, char **argv)
 
     BootDataProblem boot_problem = !has_data ? BootDataProblem::MissingGame
         : found_region != engine.region ? BootDataProblem::WrongRegion : BootDataProblem::None;
+    bool late_texture_failure = false;
 #ifdef __vita__
     if (boot_problem == BootDataProblem::None)
     {
@@ -503,31 +599,46 @@ int main(int argc, char **argv)
             std::vector<uint32_t> wall_us;
 #ifdef MIKUPAN_USE_GXM_BACKEND
             const bool run_forever = (cfg.max_frames <= 0);
-            if (!run_forever)
-            {
-                work_us.reserve((size_t)cfg.max_frames);
-                wall_us.reserve((size_t)cfg.max_frames);
-            }
+            const int sample_capacity = run_forever ? 7200 : std::min(cfg.max_frames, 7200);
 #else
             const bool run_forever = false;
-            work_us.reserve((size_t)(cfg.max_frames > 0 ? cfg.max_frames : 1));
-            wall_us.reserve((size_t)(cfg.max_frames > 0 ? cfg.max_frames : 1));
+            const int sample_capacity = std::clamp(cfg.max_frames, 1, 7200);
 #endif
+            work_us.reserve(sample_capacity);
+            wall_us.reserve(sample_capacity);
             const uint64_t perf_freq = SDL_GetPerformanceFrequency();
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+            const bool trace_enabled = cfg.frame_trace || MikuPan_AutotestWantsTrace();
+            const bool trace_ok = trace_enabled && MikuPan_TraceInit(perf_freq);
+            if (trace_ok)
+                MikuPan_GxmStartTraceGpu();
+            else if (trace_enabled)
+                MikuPan_DiagLog("frametrace allocation failed");
+#endif
+            MikuPan_DiagStartDeferred();
             uint32_t seen_resume_epoch = MikuPan_PowerGetResumeEpoch();
             uint64_t win_start_ticks = SDL_GetPerformanceCounter();
             uint64_t win_work_us = 0;
             uint64_t win_draws_prev = 0;
             MikuPan_NullGpuStats win_stats_prev = {};
             int win_frames = 0;
+#ifdef __vita__
+            bool saw_bake_failure = false;
+#endif
 
             for (int f = 0; run_forever || f < cfg.max_frames; ++f)
             {
                 if (f == 0)
                     MikuPan_DiagMarker("frame");
-                else if ((f % 300) == 0)
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+                if (trace_ok)
+                    MikuPan_TraceBegin((uint32_t)f, SDL_GetPerformanceCounter());
+#endif
+                if (f != 0 && cfg.perf_log_period > 0 && (f % cfg.perf_log_period) == 0)
                 {
                     const uint64_t now = SDL_GetPerformanceCounter();
+                    if (MikuPan_TraceFrame *trace = MikuPan_TraceCurrent())
+                        trace->flags |= MIKUPAN_TRACE_PERF_LOG;
                     const double dt_s = (perf_freq > 0 && now > win_start_ticks)
                                             ? (double)(now - win_start_ticks) / (double)perf_freq
                                             : 1.0;
@@ -560,22 +671,23 @@ int main(int argc, char **argv)
                     char sect[640] = "";
                     MikuPan_GxmConsumePerfDetail(detail, sizeof(detail), win_frames);
                     MikuPan_VitaSectionStatsConsume(sect, sizeof(sect), win_frames);
-                    MikuPan_DiagLog("perf frame=%d fps=%.1f work_avg=%.2f ms draws/f=%.1f verts/f=%.0f copies/f=%.1f | %s %s",
+                    MikuPan_DiagLogDeferred("perf frame=%d fps=%.1f work_avg=%.2f ms draws/f=%.1f verts/f=%.0f copies/f=%.1f | %s %s",
                                     f, fps, avg_work_ms, draws_pf, verts_pf, copies_pf, detail, frame_rate_detail);
                     if (sect[0] != '\0')
                     {
-                        MikuPan_DiagLog("%s", sect);
+                        MikuPan_DiagLogDeferred("%s", sect);
                     }
                     MikuPan_GxmLogHeaps("perf");
 #else
-                    MikuPan_DiagLog("perf frame=%d fps=%.1f work_avg=%.2f ms draws/f=%.1f %s",
+                    MikuPan_DiagLogDeferred("perf frame=%d fps=%.1f work_avg=%.2f ms draws/f=%.1f %s",
                                     f, fps, avg_work_ms, draws_pf, frame_rate_detail);
 #endif
                     g_win_verts_prev = st->total_vertices;
                     g_win_copies_prev = st->copy_tex_calls;
                     char mk[32];
                     snprintf(mk, sizeof(mk), "frame_%d", f);
-                    MikuPan_DiagMarker(mk);
+                    MikuPan_DiagMarkerDeferred(mk);
+                    MikuPan_TraceDiagnostics(now, SDL_GetPerformanceCounter());
                     win_start_ticks = now;
                     win_work_us = 0;
                     win_draws_prev = tot_draws;
@@ -627,9 +739,42 @@ int main(int argc, char **argv)
                 {
                     MikuPan_DiagMarker("swap");
                 }
+                MikuPan_DiagPublishDeferred();
+                if (f % 60 == 0)
+                    MikuPan_DiagHeartbeat();
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+                // Check at a frame boundary, outside the measured work/wall
+                // window. Steady frames never write the trace to storage.
+                const bool trace_done = MikuPan_AutotestTakeTraceDone() != 0;
+                const bool dump_flag = trace_ok && MikuPan_TraceDumpRequested();
+                if (trace_done || dump_flag)
+                {
+                    const bool dumped = trace_ok && MikuPan_TraceDump(kTracePath);
+                    if (dump_flag)
+                        MikuPan_TraceFinishDumpRequest(dumped);
+                    if (trace_done)
+                        MikuPan_DiagLog("[AUTOTEST] done frame=%d trace=%d", f, dumped ? 1 : 0);
+                    else if (!dumped)
+                        MikuPan_DiagLog("frametrace on-demand dump failed");
+                }
+#endif
+#ifdef __vita__
+                // FAILED can only be reached before game initialization.
+                // Give the engine's undub-to-base fallback another iteration.
+                const bool bake_failed = MIKUPAN_NAMESPACE::MikuPan_BakedTexture_GetState() ==
+                                         MIKUPAN_NAMESPACE::MIKUPAN_BAKE_FAILED;
+                if (bake_failed && saw_bake_failure)
+                {
+                    late_texture_failure = true;
+                    boot_problem = BootDataProblem::TexturePack;
+                    break;
+                }
+                saw_bake_failure = bake_failed;
+#endif
                 if (rc != SDL_APP_CONTINUE)
                     break;
             }
+            MikuPan_DiagStopDeferred();
             LogTimingSummary("work_all", work_us, 0);
             LogTimingSummary("wall_all", wall_us, 0);
             if (work_us.size() > 240)
@@ -638,10 +783,24 @@ int main(int argc, char **argv)
                 LogTimingSummary("wall_3d_steady", wall_us, 240);
             }
             MikuPan_DiagLogMemoryAndClocks("after_engine_run");
-            engine.quit(state, rc);
+            engine.quit(state, late_texture_failure ? SDL_APP_SUCCESS : rc);
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+            // The engine's existing shutdown drains the last display entries
+            // and joins the GPU observer before the final trace read.
+            if (trace_ok && !MikuPan_TraceDump(kTraceExitPath))
+                MikuPan_DiagLog("frametrace exit dump failed");
+            MikuPan_TraceShutdown();
+#endif
         }
     }
-    else
+
+    if (late_texture_failure && !presenter_ok)
+    {
+        MikuPan_DiagMarker("gpu_init");
+        presenter_ok = MikuPan_BootPresenterInit();
+        MikuPan_DiagLog("BootPresenterInit -> %d", presenter_ok);
+    }
+    if (boot_problem != BootDataProblem::None)
     {
         const BootMessage message(boot_problem, required, found);
         for (int i = 0; i < message.count; ++i)

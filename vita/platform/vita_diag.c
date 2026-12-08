@@ -1,25 +1,240 @@
 #include "vita_diag.h"
 
+#include <stdatomic.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #ifdef __vita__
+#include <SDL3/SDL_timer.h>
 #include "mikupan/io/mikupan_vita_paths.h"
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/error.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 #endif
 
-static char g_last_marker[64] = "boot";
-static volatile uint32_t g_marker_seq = 0;
-static volatile int g_watchdog_running = 0;
-static volatile int g_watchdog_armed = 1;
+static _Atomic char g_last_marker[64] = {'b', 'o', 'o', 't'};
+static _Atomic uint32_t g_marker_version;
+static _Atomic uint32_t g_marker_seq = 0;
+static _Atomic int g_watchdog_running = 0;
+static _Atomic int g_watchdog_armed = 1;
 static FILE *g_log_file = NULL;
+
+enum { TRACE_CAPACITY = 16384 };
+typedef struct {
+    MikuPan_TraceFrame cpu;
+    struct {
+        uint64_t entry, arm, exit;
+        uint16_t vcount, delta;
+        uint8_t delta_valid;
+        _Atomic uint32_t tag;
+    } display;
+    struct { uint64_t observed; _Atomic uint32_t tag; } gpu;
+    struct { uint64_t begin, end; _Atomic uint32_t tag; } io;
+} TraceSlot;
+
+/* File format v1, little-endian. Offset checks keep the Vita and host
+ * layouts in step with tools/parse_frametrace.py. */
+typedef struct {
+    char magic[8];
+    uint32_t version, header_size, record_size, capacity;
+    uint64_t frequency;
+    uint32_t count, dropped_lines;
+} TraceHeader;
+
+typedef struct {
+    uint64_t frame_begin, tick1_begin, tick1_end, tick2_begin, tick2_end;
+    uint64_t scene_submit, submit, gate_end, gpu;
+    uint64_t display_entry, display_arm, display_exit;
+    uint64_t diag_begin, diag_end, io_begin, io_end;
+    uint32_t frame;
+    uint16_t flags, queue_depth, vcount, vcount_delta;
+    uint8_t ticks, interval;
+    uint16_t reserved;
+} TraceRecord;
+
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "trace publication must not lock");
+_Static_assert(sizeof(TraceHeader) == 40 && sizeof(TraceRecord) == 144, "trace ABI");
+
+static TraceSlot *g_trace_slots;
+static uint64_t g_trace_frequency;
+static uint32_t g_trace_tag;
+static _Atomic uint32_t g_deferred_dropped;
+
+static TraceSlot *TraceAt(uint32_t tag)
+{
+    return &g_trace_slots[(tag - 1) & (TRACE_CAPACITY - 1)];
+}
+
+int MikuPan_TraceInit(uint64_t frequency)
+{
+    /* A static ring would exceed the executable's BSS gate. Allocate its
+     * full capacity before frames start. No producer allocates or resizes it. */
+    g_trace_slots = calloc(TRACE_CAPACITY, sizeof(*g_trace_slots));
+    if (!g_trace_slots)
+        return 0;
+    for (unsigned int i = 0; i < TRACE_CAPACITY; ++i)
+    {
+        atomic_init(&g_trace_slots[i].display.tag, 0);
+        atomic_init(&g_trace_slots[i].gpu.tag, 0);
+        atomic_init(&g_trace_slots[i].io.tag, 0);
+    }
+    g_trace_frequency = frequency;
+    g_trace_tag = 0;
+    return 1;
+}
+
+void MikuPan_TraceShutdown(void)
+{
+    /* Call only after the backend and deferred logger have joined. */
+    free(g_trace_slots);
+    g_trace_slots = NULL;
+    g_trace_tag = 0;
+}
+
+void MikuPan_TraceBegin(uint32_t frame, uint64_t now)
+{
+    if (!g_trace_slots)
+        return;
+    g_trace_tag = frame + 1;
+    MikuPan_TraceFrame *cpu = &TraceAt(g_trace_tag)->cpu;
+    *cpu = (MikuPan_TraceFrame){.frame_begin = now, .tag = g_trace_tag};
+}
+
+MikuPan_TraceFrame *MikuPan_TraceCurrent(void)
+{
+    return g_trace_tag ? &TraceAt(g_trace_tag)->cpu : NULL;
+}
+
+/* Each lane has one ordered writer. The main thread never clears an async
+ * lane and only reads it after acquiring the matching publication tag.
+ * During a dump the main thread cannot submit a newer frame that would
+ * alias any retained slot, so a matching payload remains immutable. */
+void MikuPan_TraceGpu(uint32_t tag, uint64_t observed)
+{
+    if (!tag)
+        return;
+    TraceSlot *slot = TraceAt(tag);
+    slot->gpu.observed = observed;
+    atomic_store_explicit(&slot->gpu.tag, tag, memory_order_release);
+}
+
+void MikuPan_TraceDisplay(uint32_t tag, uint64_t entry, uint64_t arm, uint64_t exit,
+                          uint16_t vcount, uint16_t delta, int delta_valid)
+{
+    if (!tag)
+        return;
+    TraceSlot *slot = TraceAt(tag);
+    slot->display.entry = entry;
+    slot->display.arm = arm;
+    slot->display.exit = exit;
+    slot->display.vcount = vcount;
+    slot->display.delta = delta;
+    slot->display.delta_valid = delta_valid != 0;
+    atomic_store_explicit(&slot->display.tag, tag, memory_order_release);
+}
+
+#ifdef __vita__
+static void TraceDiagIo(uint32_t tag, uint64_t begin, uint64_t end)
+{
+    if (!tag)
+        return;
+    TraceSlot *slot = TraceAt(tag);
+    slot->io.begin = begin;
+    slot->io.end = end;
+    atomic_store_explicit(&slot->io.tag, tag, memory_order_release);
+}
+#endif
+
+void MikuPan_TraceDiagnostics(uint64_t begin, uint64_t end)
+{
+    MikuPan_TraceFrame *cpu = MikuPan_TraceCurrent();
+    if (!cpu)
+        return;
+    if (!cpu->diag_begin || begin < cpu->diag_begin)
+        cpu->diag_begin = begin;
+    if (end > cpu->diag_end)
+        cpu->diag_end = end;
+}
+
+static TraceRecord TraceRead(const TraceSlot *slot)
+{
+    const MikuPan_TraceFrame *p = &slot->cpu;
+    const uint32_t tag = p->tag;
+    TraceRecord r = {
+        .frame_begin = p->frame_begin, .tick1_begin = p->tick1_begin, .tick1_end = p->tick1_end,
+        .tick2_begin = p->tick2_begin, .tick2_end = p->tick2_end, .scene_submit = p->scene_submit,
+        .submit = p->submit, .gate_end = p->gate_end, .diag_begin = p->diag_begin, .diag_end = p->diag_end,
+        .frame = tag - 1, .flags = p->flags, .queue_depth = p->queue_depth,
+        .ticks = p->ticks, .interval = p->interval,
+    };
+    if (atomic_load_explicit(&slot->gpu.tag, memory_order_acquire) == tag)
+        r.gpu = slot->gpu.observed;
+    if (atomic_load_explicit(&slot->display.tag, memory_order_acquire) == tag)
+    {
+        r.display_entry = slot->display.entry;
+        r.display_arm = slot->display.arm;
+        r.display_exit = slot->display.exit;
+        r.vcount = slot->display.vcount;
+        r.vcount_delta = slot->display.delta;
+        r.flags |= MIKUPAN_TRACE_DISPLAY_VALID;
+        if (slot->display.delta_valid)
+            r.flags |= MIKUPAN_TRACE_DELTA_VALID;
+        if (!r.gpu && !(r.flags & MIKUPAN_TRACE_GPU_NOTIFICATION))
+        {
+            r.gpu = r.display_entry;
+            r.flags |= MIKUPAN_TRACE_GPU_DISPLAY_BOUND;
+        }
+    }
+    if (atomic_load_explicit(&slot->io.tag, memory_order_acquire) == tag)
+    {
+        r.io_begin = slot->io.begin;
+        r.io_end = slot->io.end;
+    }
+    return r;
+}
+
+int MikuPan_TraceDump(const char *path)
+{
+    if (!g_trace_slots)
+        return 0;
+    const uint32_t span = g_trace_tag < TRACE_CAPACITY ? g_trace_tag : TRACE_CAPACITY;
+    TraceHeader header = {
+        .magic = {'F', 'F', 'V', 'T', 'R', 'A', 'C', 'E'}, .version = 1, .header_size = sizeof(TraceHeader),
+        .record_size = sizeof(TraceRecord), .capacity = TRACE_CAPACITY,
+        .frequency = g_trace_frequency,
+        .dropped_lines = atomic_load_explicit(&g_deferred_dropped, memory_order_relaxed),
+    };
+    for (uint32_t i = span; i; --i)
+        header.count += TraceAt(g_trace_tag - i + 1)->cpu.queued != 0;
+    FILE *file = fopen(path, "wb");
+    if (!file)
+        return 0;
+    enum { TRACE_BUFFER_SIZE = 64 * 1024 };
+    char *buffer = malloc(TRACE_BUFFER_SIZE);
+    if (buffer)
+        setvbuf(file, buffer, _IOFBF, TRACE_BUFFER_SIZE);
+    int ok = fwrite(&header, sizeof(header), 1, file) == 1;
+    for (uint32_t i = span; i && ok; --i)
+    {
+        const TraceSlot *slot = TraceAt(g_trace_tag - i + 1);
+        if (slot->cpu.queued)
+        {
+            const TraceRecord r = TraceRead(slot);
+            ok = fwrite(&r, sizeof(r), 1, file) == 1;
+        }
+    }
+    ok = fclose(file) == 0 && ok;
+    free(buffer);
+    return ok;
+}
 
 #ifdef __vita__
 static SceUID g_watchdog_tid = -1;
@@ -28,18 +243,124 @@ static const char *kVitaLogsDir = "ux0:data/MikuPan/logs";
 static const char *kVitaBootLog = "ux0:data/MikuPan/logs/boot.log";
 static const char *kVitaWatchdogLog = "ux0:data/MikuPan/logs/watchdog.txt";
 static const char *kVitaStartupTxt = "ux0:data/MikuPan/config/startup.txt";
-/* Its presence turns on the boot self-tests (ILP32 contract tests, FFmpeg
- * MPEG-2 probe, 16 MiB storage read benchmark) that normal boots skip. */
+/* Its presence turns on frame tracing and the boot self-tests (ILP32 contract
+ * tests, FFmpeg MPEG-2 probe, 16 MiB storage read benchmark). */
 static const char *kVitaDiagFlag = "ux0:data/MikuPan/run_diag.flag";
+static const char *kTraceDumpFlag = "ux0:data/MikuPan/trace_dump.flag";
+static _Atomic int g_trace_dump_requested;
+static SceKernelLwMutexWork g_boot_log_mutex;
+static int g_boot_log_mutex_ready;
+
+static SceUID OpenBootLog(void)
+{
+    if (g_boot_log_mutex_ready && sceKernelLockLwMutex(&g_boot_log_mutex, 1, NULL) < 0)
+        return -1;
+    SceUID fd = sceIoOpen(kVitaBootLog, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0777);
+    if (fd < 0 && g_boot_log_mutex_ready)
+        sceKernelUnlockLwMutex(&g_boot_log_mutex, 1);
+    return fd;
+}
+
+static void CloseBootLog(SceUID fd)
+{
+    sceIoClose(fd);
+    if (g_boot_log_mutex_ready)
+        sceKernelUnlockLwMutex(&g_boot_log_mutex, 1);
+}
+
+enum { DEFERRED_CAPACITY = 64 };
+typedef struct {
+    uint32_t tag;
+    uint16_t size;
+    char text[800];
+} DeferredLine;
+static DeferredLine g_deferred[DEFERRED_CAPACITY];
+static uint32_t g_deferred_staged;
+static _Atomic uint32_t g_deferred_published, g_deferred_read;
+static _Atomic int g_deferred_stop;
+static _Atomic SceUID g_frame_diag_tid = -1;
+static SceUID g_deferred_tid = -1, g_deferred_wake = -1;
+
+static int WriteDeferredLine(SceUID fd, const DeferredLine *line)
+{
+    unsigned int pos = 0;
+    while (fd >= 0 && pos < line->size)
+    {
+        const int n = sceIoWrite(fd, line->text + pos, line->size - pos);
+        if (n <= 0)
+            break;
+        pos += n;
+    }
+    return pos == line->size;
+}
+
+static int DeferredLogThread(SceSize args, void *argp)
+{
+    (void)args;
+    (void)argp;
+    uint32_t read = 0;
+    const int poll_trace = g_trace_slots != NULL;
+    enum { TRACE_POLL_MS = 5000 };
+    uint64_t next_poll = 0;
+    for (;;)
+    {
+        const int stop = atomic_load_explicit(&g_deferred_stop, memory_order_acquire);
+        const uint32_t end = atomic_load_explicit(&g_deferred_published, memory_order_acquire);
+        SceUInt timeout = 0;
+        if (poll_trace && !stop)
+        {
+            const uint64_t now = SDL_GetTicks();
+            if (now >= next_poll)
+            {
+                if (!atomic_load_explicit(&g_trace_dump_requested, memory_order_acquire))
+                {
+                    SceIoStat st;
+                    if (sceIoGetstat(kTraceDumpFlag, &st) >= 0)
+                        atomic_store_explicit(&g_trace_dump_requested, 1, memory_order_release);
+                }
+                next_poll = now + TRACE_POLL_MS;
+            }
+            timeout = (SceUInt)(next_poll - now) * 1000;
+        }
+        if (read == end)
+        {
+            if (stop)
+                break;
+            sceKernelWaitSema(g_deferred_wake, 1, poll_trace ? &timeout : NULL);
+            continue;
+        }
+        /* Publish once per frame, so all of its lines share one open/close.
+         * Reopen each batch to preserve the suspend/resume behavior. */
+        const uint32_t tag = g_deferred[read % DEFERRED_CAPACITY].tag;
+        const uint64_t begin = tag ? SDL_GetPerformanceCounter() : 0;
+        SceUID fd = OpenBootLog();
+        do
+        {
+            const DeferredLine *line = &g_deferred[read % DEFERRED_CAPACITY];
+            fwrite(line->text, 1, line->size, stderr);
+            if (!WriteDeferredLine(fd, line))
+                atomic_fetch_add_explicit(&g_deferred_dropped, 1, memory_order_relaxed);
+            ++read;
+        } while (read != end && g_deferred[read % DEFERRED_CAPACITY].tag == tag);
+        fflush(stderr);
+        if (fd >= 0)
+            CloseBootLog(fd);
+        if (tag)
+            TraceDiagIo(tag, begin, SDL_GetPerformanceCounter());
+        atomic_store_explicit(&g_deferred_read, read, memory_order_release);
+    }
+    return 0;
+}
 
 static int WatchdogThread(SceSize args, void *argp)
 {
     (void)args;
     (void)argp;
-    uint32_t prev_seq = g_marker_seq;
+    uint32_t prev_seq = atomic_load_explicit(&g_marker_seq, memory_order_relaxed);
     int stagnant_s = 0;
     int stall_reported = 0;
     int elapsed_s = 0;
+    char marker[64] = "boot";
 
     while (g_watchdog_running)
     {
@@ -48,7 +369,16 @@ static int WatchdogThread(SceSize args, void *argp)
         if (fd >= 0)
         {
             char line[192];
-            uint32_t cur_seq = g_marker_seq;
+            char candidate[sizeof(marker)];
+            const uint32_t version = atomic_load(&g_marker_version);
+            if (!(version & 1))
+            {
+                for (size_t i = 0; i < sizeof(candidate); ++i)
+                    candidate[i] = atomic_load(&g_last_marker[i]);
+                if (atomic_load(&g_marker_version) == version)
+                    memcpy(marker, candidate, sizeof(marker));
+            }
+            uint32_t cur_seq = atomic_load_explicit(&g_marker_seq, memory_order_acquire);
             if (cur_seq != prev_seq)
             {
                 prev_seq = cur_seq;
@@ -61,13 +391,13 @@ static int WatchdogThread(SceSize args, void *argp)
             }
 
             int n = snprintf(line, sizeof(line), "t=%d last_marker=%s armed=%d\n",
-                             elapsed_s, g_last_marker, (int)g_watchdog_armed);
+                             elapsed_s, marker, (int)g_watchdog_armed);
             if (n > 0)
                 sceIoWrite(fd, line, (SceSize)n);
 
             if (g_watchdog_armed && stagnant_s >= 10 && !stall_reported)
             {
-                n = snprintf(line, sizeof(line), "stall after %s\n", g_last_marker);
+                n = snprintf(line, sizeof(line), "stall after %s\n", marker);
                 if (n > 0)
                     sceIoWrite(fd, line, (SceSize)n);
                 stall_reported = 1;
@@ -104,6 +434,8 @@ void MikuPan_DiagInit(void)
                            SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
     if (bfd >= 0)
         sceIoClose(bfd);
+    g_boot_log_mutex_ready =
+        sceKernelCreateLwMutex(&g_boot_log_mutex, "ffv_boot_log", 0, 0, NULL) >= 0;
 
     MikuPan_VitaMigrateUserData(MIKUPAN_VITA_LEGACY_ROOT, kVitaRoot);
     sceIoMkdir(MIKUPAN_VITA_DATA_ROOT "/config", 0777);
@@ -150,6 +482,7 @@ void MikuPan_DiagInit(void)
 
 void MikuPan_DiagShutdown(void)
 {
+    MikuPan_DiagStopDeferred();
 #ifdef __vita__
     g_watchdog_running = 0;
     if (g_watchdog_tid >= 0)
@@ -166,6 +499,11 @@ void MikuPan_DiagShutdown(void)
         g_log_file = NULL;
     }
 #ifdef __vita__
+    if (g_boot_log_mutex_ready)
+    {
+        sceKernelDeleteLwMutex(&g_boot_log_mutex);
+        g_boot_log_mutex_ready = 0;
+    }
     sceIoSync("ux0:", 0);
 #endif
 }
@@ -175,13 +513,111 @@ void MikuPan_DiagSetWatchdogArmed(int armed)
     g_watchdog_armed = armed ? 1 : 0;
 }
 
-void MikuPan_DiagLog(const char *fmt, ...)
+#ifdef __vita__
+SceUID MikuPan_DiagStartWorker(const char *name, SceKernelThreadEntry entry)
 {
-    char buf[768];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
-    va_end(ap);
+    int priority = 0x10000110;
+    SceUID tid = sceKernelCreateThread(name, entry, priority, 0x10000, 0, 0, NULL);
+    if (tid == (SceUID)SCE_KERNEL_ERROR_ILLEGAL_PRIORITY)
+    {
+        /* The power callback and watchdog already use this priority. */
+        priority = 0x10000100;
+        tid = sceKernelCreateThread(name, entry, priority, 0x10000, 0, 0, NULL);
+    }
+    if (tid < 0)
+    {
+        MikuPan_DiagLog("%s create failed priority=0x%08x rc=0x%08x",
+                        name, (unsigned)priority, (unsigned)tid);
+        return tid;
+    }
+    const int rc = sceKernelStartThread(tid, 0, NULL);
+    if (rc < 0)
+    {
+        sceKernelDeleteThread(tid);
+        MikuPan_DiagLog("%s start failed priority=0x%08x rc=0x%08x",
+                        name, (unsigned)priority, (unsigned)rc);
+        return rc;
+    }
+    MikuPan_DiagLog("%s started priority=0x%08x", name, (unsigned)priority);
+    return tid;
+}
+#endif
+
+void MikuPan_DiagStartDeferred(void)
+{
+#ifdef __vita__
+    atomic_store_explicit(&g_frame_diag_tid, sceKernelGetThreadId(), memory_order_relaxed);
+    g_deferred_staged = 0;
+    atomic_store(&g_deferred_published, 0);
+    atomic_store(&g_deferred_read, 0);
+    atomic_store(&g_deferred_stop, 0);
+    atomic_store(&g_trace_dump_requested, 0);
+    /* A synchronous append must never race a second boot.log handle. */
+    if (g_boot_log_mutex_ready)
+        g_deferred_wake = sceKernelCreateSema("ffv_diag_wake", 0, 0, 1, NULL);
+    if (g_deferred_wake >= 0)
+    {
+        g_deferred_tid = MikuPan_DiagStartWorker("ffv_diag_writer", DeferredLogThread);
+        if (g_deferred_tid >= 0)
+            return;
+        sceKernelDeleteSema(g_deferred_wake);
+        g_deferred_tid = g_deferred_wake = -1;
+    }
+    MikuPan_DiagLog("deferred diagnostics unavailable");
+#endif
+}
+
+void MikuPan_DiagPublishDeferred(void)
+{
+#ifdef __vita__
+    if (g_deferred_tid >= 0 &&
+        atomic_load_explicit(&g_deferred_published, memory_order_relaxed) != g_deferred_staged)
+    {
+        atomic_store_explicit(&g_deferred_published, g_deferred_staged, memory_order_release);
+        sceKernelSignalSema(g_deferred_wake, 1);
+    }
+#endif
+}
+
+void MikuPan_DiagStopDeferred(void)
+{
+#ifdef __vita__
+    atomic_store_explicit(&g_frame_diag_tid, -1, memory_order_relaxed);
+    if (g_deferred_tid >= 0)
+    {
+        MikuPan_DiagPublishDeferred();
+        atomic_store_explicit(&g_deferred_stop, 1, memory_order_release);
+        sceKernelSignalSema(g_deferred_wake, 1);
+        sceKernelWaitThreadEnd(g_deferred_tid, NULL, NULL);
+        sceKernelDeleteThread(g_deferred_tid);
+        sceKernelDeleteSema(g_deferred_wake);
+        g_deferred_tid = g_deferred_wake = -1;
+    }
+#endif
+}
+
+int MikuPan_TraceDumpRequested(void)
+{
+#ifdef __vita__
+    return atomic_load_explicit(&g_trace_dump_requested, memory_order_acquire);
+#else
+    return 0;
+#endif
+}
+
+void MikuPan_TraceFinishDumpRequest(int dumped)
+{
+#ifdef __vita__
+    if (dumped)
+        sceIoRemove(kTraceDumpFlag);
+    atomic_store_explicit(&g_trace_dump_requested, 0, memory_order_release);
+#else
+    (void)dumped;
+#endif
+}
+
+static void DiagLogSync(const char *buf)
+{
 
     fprintf(stderr, "[FFV] %s\n", buf);
     fflush(stderr);
@@ -193,12 +629,11 @@ void MikuPan_DiagLog(const char *fmt, ...)
         {
             if (n >= (int)sizeof(line))
                 n = (int)sizeof(line) - 1;
-            SceUID fd = sceIoOpen(kVitaBootLog,
-                                  SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0777);
+            SceUID fd = OpenBootLog();
             if (fd >= 0)
             {
                 sceIoWrite(fd, line, (SceSize)n);
-                sceIoClose(fd);
+                CloseBootLog(fd);
             }
         }
     }
@@ -211,17 +646,102 @@ void MikuPan_DiagLog(const char *fmt, ...)
 #endif
 }
 
+void MikuPan_DiagLog(const char *fmt, ...)
+{
+#ifdef __vita__
+    const SceUID frame_tid = atomic_load_explicit(&g_frame_diag_tid, memory_order_relaxed);
+    MikuPan_TraceFrame *trace = frame_tid >= 0 && sceKernelGetThreadId() == frame_tid
+        ? MikuPan_TraceCurrent() : NULL;
+    const uint64_t begin = trace ? SDL_GetPerformanceCounter() : 0;
+#endif
+    char buf[768];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    DiagLogSync(buf);
+#ifdef __vita__
+    if (trace)
+    {
+        trace->flags |= MIKUPAN_TRACE_SYNC_DIAG;
+        MikuPan_TraceDiagnostics(begin, SDL_GetPerformanceCounter());
+    }
+#endif
+}
+
+void MikuPan_DiagLogDeferred(const char *fmt, ...)
+{
+#ifdef __vita__
+    const int defer = g_deferred_tid >= 0;
+    const uint32_t read = atomic_load_explicit(&g_deferred_read, memory_order_acquire);
+    if (defer && g_deferred_staged - read >= DEFERRED_CAPACITY)
+    {
+        atomic_fetch_add_explicit(&g_deferred_dropped, 1, memory_order_relaxed);
+        return;
+    }
+    MikuPan_TraceFrame *cpu = MikuPan_TraceCurrent();
+    const uint64_t begin = cpu ? SDL_GetPerformanceCounter() : 0;
+#endif
+    char buf[768];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+#ifdef __vita__
+    if (defer)
+    {
+        DeferredLine *line = &g_deferred[g_deferred_staged % DEFERRED_CAPACITY];
+        line->tag = cpu ? cpu->tag : 0;
+        line->size = (uint16_t)snprintf(line->text, sizeof(line->text), "[FFV] %s\n", buf);
+        ++g_deferred_staged;
+    }
+    else
+    {
+        DiagLogSync(buf);
+        if (cpu)
+            cpu->flags |= MIKUPAN_TRACE_SYNC_DIAG;
+    }
+    if (cpu)
+        MikuPan_TraceDiagnostics(begin, SDL_GetPerformanceCounter());
+#else
+    DiagLogSync(buf);
+#endif
+}
+
+void MikuPan_DiagHeartbeat(void)
+{
+    atomic_fetch_add_explicit(&g_marker_seq, 1, memory_order_release);
+}
+
+static void SetMarker(const char *marker)
+{
+    char buf[sizeof(g_last_marker)] = {0};
+    snprintf(buf, sizeof(buf), "%s", marker);
+    atomic_fetch_add(&g_marker_version, 1);
+    for (size_t i = 0; i < sizeof(buf); ++i)
+        atomic_store(&g_last_marker[i], buf[i]);
+    atomic_fetch_add(&g_marker_version, 1);
+    MikuPan_DiagHeartbeat();
+}
+
 void MikuPan_DiagMarker(const char *marker)
 {
     if (!marker)
         return;
-    snprintf(g_last_marker, sizeof(g_last_marker), "%s", marker);
-    ++g_marker_seq;
+    SetMarker(marker);
     MikuPan_DiagLog("marker=%s", marker);
 #ifdef __vita__
     if (g_log_file)
         fflush(g_log_file);
 #endif
+}
+
+void MikuPan_DiagMarkerDeferred(const char *marker)
+{
+    if (!marker)
+        return;
+    SetMarker(marker);
+    MikuPan_DiagLogDeferred("marker=%s", marker);
 }
 
 void MikuPan_DiagLogMemoryAndClocks(const char *tag)
@@ -278,11 +798,22 @@ static void ParseKeyValueLine(MikuPan_StartupConfig *cfg, char *line)
         cfg->max_frames = atoi(v);
     else if (strcmp(k, "presenter_flips") == 0)
         cfg->presenter_flips = atoi(v);
+    else if (strcmp(k, "frame_trace") == 0)
+        cfg->frame_trace = strcmp(v, "1") == 0;
+    else if (strcmp(k, "perf_log_period") == 0)
+    {
+        char *end;
+        errno = 0;
+        const long period = strtol(v, &end, 10);
+        if (end != v && *end == '\0' && !errno && period >= 0 && period <= INT_MAX)
+            cfg->perf_log_period = (int)period;
+    }
 }
 
 void MikuPan_DiagLoadStartupConfig(MikuPan_StartupConfig *cfg, int argc, char **argv)
 {
     memset(cfg, 0, sizeof(*cfg));
+    cfg->perf_log_period = 300;
 #ifdef __vita__
     cfg->use_gxm_presenter = 1;
     cfg->presenter_flips = 300;
@@ -340,6 +871,7 @@ void MikuPan_DiagLoadStartupConfig(MikuPan_StartupConfig *cfg, int argc, char **
             }
         }
     }
+    cfg->frame_trace |= run_diag;
 #endif
 
     for (int i = 1; i < argc; ++i)

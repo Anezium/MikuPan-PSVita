@@ -279,8 +279,14 @@ enum MikuPanSaveLoadString
 static const char* MikuPan_RmlSaveLoadTr(MikuPanSaveLoadString id)
 {
     static const char* const kStrings[kSaveLoadStrCount] = {
-        "SAVE FILE", "LOAD FILE", "Back: Y / Esc",
+        "SAVE FILE", "LOAD FILE",
+#ifdef __vita__
+        "Back: Triangle",
+        "Move: D-Pad / Stick&#160;&#160;&#160; Select: Cross",
+#else
+        "Back: Y / Esc",
         "Move: D-Pad / Stick&#160;&#160;&#160; Select: A / Enter",
+#endif
         "Yes", "No", "OK", "Save Complete.",
         "Create a new save file?", "Replace this save?", "Load this save?",
         "Create a new save", "No save files found.", "Create a new save file",

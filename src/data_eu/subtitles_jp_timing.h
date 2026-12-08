@@ -5,12 +5,12 @@
 
 inline constexpr std::array<SubtitleTimingWindow, 217> kJapaneseSubtitleWindows{{
     {0, 119}, // subtitles0010, msg 1, confidence 0.912
-    {119, 245}, // subtitles0010, msg 2, confidence 0.871
+    {127, 245}, // subtitles0010, msg 2, confidence 0.876
     {503, 563}, // subtitles0010, msg 3, confidence 0.856
     {563, 598}, // subtitles0010, msg 4, confidence 0.79
     {737, 917}, // subtitles0010, msg 5, confidence 0.868
     {1000, 1056}, // subtitles0010, msg 6, confidence 0.79
-    {1072, 1129}, // subtitles0010, msg 7, confidence 0.79
+    {1080, 1130}, // subtitles0010, msg 7, confidence 0.925
     {1256, 1438}, // subtitles0010, msg 16, confidence 0.79
     {1576, 1669}, // subtitles0010, msg 8, confidence 0.848
     {2123, 2223}, // subtitles0010, msg 9, confidence 0.87
@@ -19,35 +19,35 @@ inline constexpr std::array<SubtitleTimingWindow, 217> kJapaneseSubtitleWindows{
     {2576, 2715}, // subtitles0010, msg 12, confidence 0.889
     {2879, 3044}, // subtitles0010, msg 13, confidence 0.829
     {3260, 3344}, // subtitles0010, msg 14, confidence 0.839
-    {3344, 3402}, // subtitles0010, msg 15, confidence 0.79
+    {3360, 3403}, // subtitles0010, msg 15, confidence 0.865
     {332, 361}, // subtitles0031, msg 19, confidence 0.706
     {15, 109}, // subtitles1000, msg 20, confidence 0.933
     {253, 412}, // subtitles1000, msg 21, confidence 0.901
     {502, 682}, // subtitles1000, msg 22, confidence 0.92
-    {957, 1019}, // subtitles1000, msg 23, confidence 0.446
+    {998, 1039}, // subtitles1000, msg 23, confidence 0.646
     {76, 155}, // subtitles1031, msg 28, confidence 0.454
-    {155, 187}, // subtitles1031, msg 29, confidence 0.386
-    {187, 215}, // subtitles1031, msg 30, confidence 0.443
+    {179, 203}, // subtitles1031, msg 29, confidence 0.434
+    {203, 240}, // subtitles1031, msg 30, confidence 0.434
     {62, 98}, // subtitles1240, msg 41, confidence 0.614
     {120, 182}, // subtitles1240, msg 42, confidence 0.594
     {1407, 1450}, // subtitles1240, msg 43, confidence 0.637
     {337, 380}, // subtitles2010, msg 50, confidence 0.653
-    {400, 450}, // subtitles2010, msg 51, confidence 0.256
-    {490, 560}, // subtitles2010, msg 52, confidence 0.27
+    {409, 462}, // subtitles2010, msg 51, confidence 0.325
+    {498, 576}, // subtitles2010, msg 52, confidence 0.417
     {590, 644}, // subtitles2010, msg 53, confidence 0.689
     {1482, 1527}, // subtitles2010, msg 54, confidence 0.751
-    {1527, 1567}, // subtitles2010, msg 55, confidence 0.652
+    {1536, 1573}, // subtitles2010, msg 55, confidence 0.759
     {26, 171}, // subtitles2050, msg 58, confidence 0.84
     {369, 494}, // subtitles2050, msg 59, confidence 0.84
     {563, 722}, // subtitles2050, msg 60, confidence 0.917
-    {97, 164}, // subtitles2061, msg 61, confidence 0.365
-    {712, 768}, // subtitles2061, msg 62, confidence 0.397
+    {141, 168}, // subtitles2061, msg 61, confidence 0.695
+    {747, 767}, // subtitles2061, msg 62, confidence 0.717
     {976, 1053}, // subtitles2061, msg 63, confidence 0.79
     {58, 108}, // subtitles2071, msg 64, confidence 0.449
     {108, 199}, // subtitles2071, msg 65, confidence 0.461
     {587, 616}, // subtitles2091, msg 67, confidence 0.631
-    {1280, 1330}, // subtitles2091, msg 68, confidence 0.201
-    {1330, 1394}, // subtitles2091, msg 69, confidence 0.622
+    {1286, 1343}, // subtitles2091, msg 68, confidence 0.448
+    {1343, 1385}, // subtitles2091, msg 69, confidence 0.492
     {200, 291}, // subtitles2131, msg 73, confidence 0.777
     {245, 325}, // subtitles2171, msg 78, confidence 0.79
     {394, 449}, // subtitles2171, msg 79, confidence 0.851
@@ -58,34 +58,34 @@ inline constexpr std::array<SubtitleTimingWindow, 217> kJapaneseSubtitleWindows{
     {162, 222}, // subtitles4010, msg 87, confidence 0.813
     {238, 281}, // subtitles4010, msg 88, confidence 0.875
     {201, 241}, // subtitles4031, msg 90, confidence 0.45
-    {696, 785}, // subtitles4080, msg 92, confidence 0.691
+    {692, 772}, // subtitles4080, msg 92, confidence 0.7
     {768, 798}, // subtitles4090, msg 93, confidence 0.669
     {899, 940}, // subtitles4090, msg 94, confidence 0.641
     {180, 240}, // subtitles4110, msg 95, confidence 0.718
     {960, 986}, // subtitles4110, msg 96, confidence 0.661
-    {986, 1089}, // subtitles4110, msg 97, confidence 0.548
-    {1132, 1226}, // subtitles4120, msg 98, confidence 0.729
+    {1003, 1089}, // subtitles4110, msg 97, confidence 0.647
+    {1189, 1226}, // subtitles4120, msg 98, confidence 0.786
     {841, 960}, // subtitles5010, msg 99, confidence 0.811
     {1637, 1703}, // subtitles5010, msg 100, confidence 0.72
     {2709, 2813}, // subtitles5010, msg 101, confidence 0.803
     {3707, 3750}, // subtitles5010, msg 102, confidence 0.79
-    {3780, 3850}, // subtitles5010, msg 103, confidence 0.13
-    {3900, 3940}, // subtitles5010, msg 104, confidence 0.177
-    {3950, 4050}, // subtitles5010, msg 105, confidence 0.149
-    {4173, 4243}, // subtitles5010, msg 106, confidence 0.647
+    {3782, 3843}, // subtitles5010, msg 103, confidence 0.733
+    {3902, 3944}, // subtitles5010, msg 104, confidence 0.674
+    {3945, 4044}, // subtitles5010, msg 105, confidence 0.79
+    {4125, 4236}, // subtitles5010, msg 106, confidence 0.679
     {4458, 4485}, // subtitles5010, msg 107, confidence 0.726
     {4555, 4593}, // subtitles5010, msg 108, confidence 0.627
-    {4629, 4678}, // subtitles5010, msg 109, confidence 0.716
+    {4638, 4673}, // subtitles5010, msg 109, confidence 0.782
     {4691, 4740}, // subtitles5010, msg 110, confidence 0.786
     {4774, 4846}, // subtitles5010, msg 111, confidence 0.79
-    {5142, 5187}, // subtitles5010, msg 112, confidence 0.678
+    {5058, 5218}, // subtitles5010, msg 112, confidence 0.679
     {5384, 5410}, // subtitles5010, msg 113, confidence 0.863
     {5464, 5627}, // subtitles5010, msg 114, confidence 0.903
     {5671, 5706}, // subtitles5010, msg 115, confidence 0.921
     {5769, 5876}, // subtitles5010, msg 116, confidence 0.904
     {5927, 6005}, // subtitles5010, msg 117, confidence 0.895
     {6055, 6167}, // subtitles5010, msg 118, confidence 0.9
-    {6228, 6299}, // subtitles5010, msg 119, confidence 0.79
+    {6238, 6380}, // subtitles5010, msg 119, confidence 0.81
     {6382, 6574}, // subtitles5010, msg 120, confidence 0.951
     {6658, 6836}, // subtitles5010, msg 121, confidence 0.918
     {6900, 7073}, // subtitles5010, msg 122, confidence 0.93
@@ -100,32 +100,32 @@ inline constexpr std::array<SubtitleTimingWindow, 217> kJapaneseSubtitleWindows{
     {8317, 8390}, // subtitles5010, msg 131, confidence 0.788
     {8676, 8698}, // subtitles5010, msg 132, confidence 0.807
     {8698, 8743}, // subtitles5010, msg 133, confidence 0.79
-    {8889, 8995}, // subtitles5010, msg 134, confidence 0.87
-    {9037, 9063}, // subtitles5010, msg 135, confidence 0.711
-    {9063, 9174}, // subtitles5010, msg 136, confidence 0.761
+    {8888, 8969}, // subtitles5010, msg 134, confidence 0.833
+    {8969, 9003}, // subtitles5010, msg 135, confidence 0.802
+    {9045, 9175}, // subtitles5010, msg 136, confidence 0.79
     {9378, 9585}, // subtitles5010, msg 137, confidence 0.925
     {841, 960}, // subtitles5020, msg 138, confidence 0.81
     {1628, 1702}, // subtitles5020, msg 139, confidence 0.804
     {2724, 2812}, // subtitles5020, msg 140, confidence 0.856
-    {3693, 3743}, // subtitles5020, msg 141, confidence 0.594
+    {3593, 3746}, // subtitles5020, msg 141, confidence 0.821
     {3765, 3830}, // subtitles5020, msg 142, confidence 0.79
-    {3876, 3910}, // subtitles5020, msg 143, confidence 0.711
+    {3838, 3929}, // subtitles5020, msg 143, confidence 0.79
     {3934, 4041}, // subtitles5020, msg 144, confidence 0.861
     {4110, 4234}, // subtitles5020, msg 145, confidence 0.821
     {4455, 4485}, // subtitles5020, msg 146, confidence 0.701
     {5716, 5761}, // subtitles5020, msg 147, confidence 0.707
-    {5761, 5857}, // subtitles5020, msg 148, confidence 0.752
-    {6049, 6091}, // subtitles5020, msg 149, confidence 0.502
+    {5783, 5841}, // subtitles5020, msg 148, confidence 0.776
+    {6061, 6092}, // subtitles5020, msg 149, confidence 0.697
     {6118, 6240}, // subtitles5020, msg 150, confidence 0.833
     {6390, 6583}, // subtitles5020, msg 151, confidence 0.865
     {6627, 6683}, // subtitles5020, msg 152, confidence 0.896
     {6909, 7065}, // subtitles5020, msg 153, confidence 0.899
-    {7065, 7128}, // subtitles5020, msg 154, confidence 0.778
+    {7066, 7129}, // subtitles5020, msg 154, confidence 0.787
     {7491, 7697}, // subtitles5020, msg 155, confidence 0.954
-    {80, 178}, // subtitles_tape_r1, msg 165, confidence 0.787
-    {208, 346}, // subtitles_tape_r1, msg 166, confidence 0.943
-    {378, 537}, // subtitles_tape_r1, msg 167, confidence 0.876
-    {556, 777}, // subtitles_tape_r1, msg 168, confidence 0.79
+    {0, 133}, // subtitles_tape_r1, msg 165, confidence 0.822
+    {138, 295}, // subtitles_tape_r1, msg 166, confidence 0.914
+    {295, 539}, // subtitles_tape_r1, msg 167, confidence 0.906
+    {554, 677}, // subtitles_tape_r1, msg 168, confidence 0.9
     {811, 956}, // subtitles_tape_r1, msg 169, confidence 0.88
     {994, 1170}, // subtitles_tape_r1, msg 170, confidence 0.955
     {65, 173}, // subtitles_tape_b1, msg 187, confidence 0.835
@@ -147,9 +147,9 @@ inline constexpr std::array<SubtitleTimingWindow, 217> kJapaneseSubtitleWindows{
     {164, 382}, // subtitles_tape_r2, msg 172, confidence 0.885
     {382, 569}, // subtitles_tape_r2, msg 173, confidence 0.878
     {613, 787}, // subtitles_tape_r2, msg 174, confidence 0.964
-    {42, 122}, // subtitles_tape_r3, msg 175, confidence 0.73
-    {149, 251}, // subtitles_tape_r3, msg 176, confidence 0.825
-    {292, 472}, // subtitles_tape_r3, msg 177, confidence 0.903
+    {0, 213}, // subtitles_tape_r3, msg 175, confidence 0.804
+    {222, 298}, // subtitles_tape_r3, msg 176, confidence 0.79
+    {298, 460}, // subtitles_tape_r3, msg 177, confidence 0.928
     {510, 601}, // subtitles_tape_r3, msg 178, confidence 0.896
     {640, 697}, // subtitles_tape_r3, msg 179, confidence 0.889
     {38, 160}, // subtitles_tape_r4, msg 180, confidence 0.926
@@ -157,7 +157,7 @@ inline constexpr std::array<SubtitleTimingWindow, 217> kJapaneseSubtitleWindows{
     {365, 502}, // subtitles_tape_r4, msg 182, confidence 0.871
     {553, 645}, // subtitles_tape_r4, msg 183, confidence 0.949
     {674, 755}, // subtitles_tape_r4, msg 184, confidence 0.79
-    {794, 998}, // subtitles_tape_r4, msg 185, confidence 0.79
+    {855, 1082}, // subtitles_tape_r4, msg 185, confidence 0.841
     {1086, 1205}, // subtitles_tape_r4, msg 186, confidence 0.893
     {41, 115}, // subtitles_tape_b2, msg 193, confidence 0.897
     {152, 346}, // subtitles_tape_b2, msg 194, confidence 0.89
@@ -172,15 +172,15 @@ inline constexpr std::array<SubtitleTimingWindow, 217> kJapaneseSubtitleWindows{
     {142, 301}, // subtitles_mafuyu_2, msg 203, confidence 0.953
     {332, 486}, // subtitles_mafuyu_2, msg 204, confidence 0.784
     {486, 487}, // subtitles_mafuyu_2, msg 205, confidence 0.309
-    {0, 169}, // subtitles_ag00_sakka00, msg 214, confidence 0.655
-    {0, 124}, // subtitles_ag05_sakka05, msg 213, confidence 0.79
-    {0, 152}, // subtitles_ag06_sakka06, msg 211, confidence 0.79
-    {0, 37}, // subtitles_ag07_sakka07, msg 218, confidence 0.488
+    {0, 218}, // subtitles_ag00_sakka00, msg 214, confidence 0.774
+    {2, 166}, // subtitles_ag05_sakka05, msg 213, confidence 0.844
+    {0, 212}, // subtitles_ag06_sakka06, msg 211, confidence 0.956
+    {0, 37}, // subtitles_ag07_sakka07, msg 218, confidence 0.79
     {0, 253}, // subtitles_ag08_josyu00, msg 220, confidence 0.921
     {0, 82}, // subtitles_ag09_josyu01, msg 221, confidence 0.533
     {0, 28}, // subtitles_ag10_josyu02, msg 217, confidence 0.526
     {0, 167}, // subtitles_ag11_josyu03, msg 215, confidence 0.979
-    {0, 137}, // subtitles_ag13_josyu05, msg 222, confidence 0.731
+    {71, 150}, // subtitles_ag13_josyu05, msg 222, confidence 0.733
     {0, 106}, // subtitles_ag17_josyu09, msg 223, confidence 0.922
     {0, 130}, // subtitles_ag23_hen00, msg 209, confidence 0.912
     {29, 151}, // subtitles_ag25_hen02, msg 219, confidence 0.914
@@ -188,8 +188,8 @@ inline constexpr std::array<SubtitleTimingWindow, 217> kJapaneseSubtitleWindows{
     {0, 164}, // subtitles_ag28_hen05, msg 206, confidence 0.884
     {0, 203}, // subtitles_ag29_hen06, msg 207, confidence 0.801
     {50, 212}, // subtitles_ag01_minzoku01, msg 226, confidence 0.945
-    {0, 26}, // subtitles_ag06_minzoku06, msg 228, confidence 0.79
-    {70, 171}, // subtitles_ag08_minzoku08, msg 232, confidence 0.79
+    {0, 55}, // subtitles_ag06_minzoku06, msg 228, confidence 0.844
+    {0, 167}, // subtitles_ag08_minzoku08, msg 232, confidence 0.92
     {0, 125}, // subtitles_ag09_minzoku09, msg 235, confidence 0.946
     {0, 125}, // subtitles_ag11_minzoku11, msg 233, confidence 0.918
     {0, 53}, // subtitles_ag43_haha01, msg 210, confidence 0.982
@@ -203,12 +203,12 @@ inline constexpr std::array<SubtitleTimingWindow, 217> kJapaneseSubtitleWindows{
     {0, 88}, // subtitles_ag07_kokirie07, msg 236, confidence 0.942
     {0, 82}, // subtitles_ag74_kokirie09, msg 212, confidence 0.906
     {0, 181}, // subtitles_gd_editor, msg 237, confidence 0.964
-    {0, 205}, // subtitles_gd_assistant, msg 238, confidence 0.923
+    {0, 205}, // subtitles_gd_assistant, msg 238, confidence 0.865
     {0, 115}, // subtitles_gd_novelist, msg 239, confidence 0.918
     {0, 118}, // subtitles_gd_folk, msg 244, confidence 0.949
     {0, 136}, // subtitles_gd_lostchl1, msg 240, confidence 0.977
     {0, 118}, // subtitles_gd_lostchl2, msg 241, confidence 0.972
-    {0, 92}, // subtitles_gd_lostchl3, msg 242, confidence 0.708
+    {0, 95}, // subtitles_gd_lostchl3, msg 242, confidence 0.912
     {0, 76}, // subtitles_gd_mega, msg 245, confidence 0.977
     {0, 194}, // subtitles_gd_priest4, msg 250, confidence 0.942
     {0, 107}, // subtitles_gd_folkwf, msg 243, confidence 0.896
@@ -216,7 +216,7 @@ inline constexpr std::array<SubtitleTimingWindow, 217> kJapaneseSubtitleWindows{
     {0, 175}, // subtitles_gd_priest2, msg 248, confidence 0.98
     {0, 233}, // subtitles_gd_priest3, msg 249, confidence 0.964
     {0, 120}, // subtitles_gd_master, msg 246, confidence 0.841
-    {0, 124}, // subtitles_master_00, msg 251, confidence 0.762
+    {0, 184}, // subtitles_master_00, msg 251, confidence 0.81
     {0, 173}, // subtitles_priest_01, msg 252, confidence 0.964
     {0, 133}, // subtitles_priest_02, msg 253, confidence 0.873
     {0, 287}, // subtitles_priest_03, msg 254, confidence 0.899

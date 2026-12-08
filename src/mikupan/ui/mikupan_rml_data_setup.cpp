@@ -2,6 +2,9 @@
 #include "mikupan/ui/mikupan_rml_data_setup.h"
 
 #include "mikupan/io/mikupan_file.h"
+#ifdef __vita__
+#include "mikupan/mikupan_i18n.h"
+#endif
 #include "mikupan/ui/mikupan_ui.h"
 
 #include "RmlUi/Core.h"
@@ -35,6 +38,15 @@ constexpr std::array<const char*, kRowCount> kRowHelp = {
     "beside it.",
     "Leave MikuPan.",
 };
+
+const char* DataSetupText(const char* msgid)
+{
+#ifdef __vita__
+    return MikuPan_Translate(msgid);
+#else
+    return msgid;
+#endif
+}
 
 class RowListener final : public Rml::EventListener
 {
@@ -176,7 +188,7 @@ void SyncValues(bool has_problem)
     {
         const std::string path = MikuPan_GetDataSourcePath(source);
         const std::string shown =
-            path.empty() ? "Browse..." : GetShownName(path);
+            path.empty() ? DataSetupText("Browse...") : GetShownName(path);
 
         if (shown != g_data_setup.shown_values[source])
         {
@@ -192,10 +204,10 @@ void SyncValues(bool has_problem)
 
 void SyncStatus(const std::string& problem)
 {
-    const std::string status =
+    const std::string status = DataSetupText(
         problem.empty()
             ? "MikuPan plays Fatal Frame (NTSC-U) and Project Zero (PAL)."
-            : problem;
+            : problem.c_str());
 
     if (status != g_data_setup.shown_status)
     {
@@ -220,7 +232,8 @@ void SyncSelection()
                                          row == g_data_setup.selected);
     }
 
-    g_data_setup.message->SetInnerRML(kRowHelp[g_data_setup.selected]);
+    g_data_setup.message->SetInnerRML(
+        Rml::StringUtilities::EncodeRml(DataSetupText(kRowHelp[g_data_setup.selected])));
     g_data_setup.shown_selected = g_data_setup.selected;
 }
 
@@ -309,6 +322,22 @@ void MikuPan_RmlDataSetupShow(void)
 
     if (!g_data_setup.visible)
     {
+#ifdef __vita__
+        static constexpr const char* kLabels[][2] = {
+            {"data-setup-heading", "Game Data Required"},
+            {"data-setup-disc-label", "Disc Image"},
+            {"data-setup-or-label", "or"},
+            {"data-setup-exit-label", "Exit"},
+        };
+        for (const auto& [id, msgid] : kLabels)
+        {
+            if (Rml::Element* label = GetElement(id))
+            {
+                label->SetInnerRML(Rml::StringUtilities::EncodeRml(DataSetupText(msgid)));
+            }
+        }
+        g_data_setup.shown_selected = -1;
+#endif
         g_data_setup.root->SetClass("hidden", false);
         g_data_setup.document->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
         g_data_setup.visible = true;

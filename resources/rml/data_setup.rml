@@ -32,7 +32,7 @@
                     <span class="data-setup-board-line bottom right"></span>
                 </div>
                 <button id="data-setup-hit-0" class="data-setup-hit"></button>
-                <span class="data-setup-label">Disc Image</span>
+                <span id="data-setup-disc-label" class="data-setup-label">Disc Image</span>
                 <span id="data-setup-value-0" class="data-setup-value"></span>
             </div>
 
@@ -78,7 +78,7 @@
 
             <div id="data-setup-row-3" class="data-setup-row action">
                 <button id="data-setup-hit-3" class="data-setup-hit"></button>
-                <span class="data-setup-action">Exit</span>
+                <span id="data-setup-exit-label" class="data-setup-action">Exit</span>
             </div>
         </div>
 

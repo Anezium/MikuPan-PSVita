@@ -2,6 +2,7 @@
 msgid ""
 msgstr ""
 "Language: fr\n"
+"Content-Type: text/plain; charset=UTF-8\n"
 
 # --- mikupan_rml_title.cpp ---
 msgid "New Game"
@@ -1238,10 +1239,8 @@ msgstr "Activé (par défaut) : stick gauche / WASD déplace, stick droit / sour
 msgid "D-Pad quick film swap"
 msgstr "Changement rapide de pellicule (croix)"
 
-msgid "Use D-Pad Up / Down in finder mode to switch film.
-D-Pad finder aim is disabled while enabled."
-msgstr "Utilisez Haut / Bas de la croix en mode viseur pour changer de pellicule.
-La visée à la croix est désactivée lorsque activé."
+msgid "Use D-Pad Up / Down in finder mode to switch film.\nD-Pad finder aim is disabled while enabled."
+msgstr "Utilisez Haut / Bas de la croix en mode viseur pour changer de pellicule.\nLa visée à la croix est désactivée quand cette option est active."
 
 msgid "Mirror Stone HUD icon"
 msgstr "Icône HUD de la Pierre Miroir"
@@ -1637,3 +1636,142 @@ msgstr "Réinitialiser le gyroscope"
 
 msgid "Gyro aiming back to its defaults."
 msgstr "Rétablir la visée gyroscopique par défaut."
+
+# --- Vita options ---
+msgid "Frame Rate"
+msgstr "Images/s"
+
+msgid "Uncapped (Variable Speed)"
+msgstr "Sans limite (vitesse var.)"
+
+msgid "30 FPS (Full Speed)"
+msgstr "30 FPS (vitesse 1×)"
+
+msgid "30 FPS runs the game at its original speed. Uncapped draws more frames but slows down in heavy scenes. Heavy fights may fall back to variable speed."
+msgstr "À 30 FPS, le jeu tourne à sa vitesse d’origine. Sans limite, il affiche plus d’images, mais ralentit dans les scènes chargées. Les combats intenses peuvent repasser en vitesse variable."
+
+msgid "Show FPS"
+msgstr "Afficher les FPS"
+
+msgid "Show the frame rate in the top-left corner."
+msgstr "Affiche le nombre d’images par seconde en haut à gauche."
+
+msgid "D-Pad"
+msgstr "Croix dir."
+
+msgid "Left Stick"
+msgstr "Stick gauche"
+
+msgid "Reverse this stick axis."
+msgstr "Inverse cet axe du stick."
+
+msgid "Aim the Camera Obscura by moving the console."
+msgstr "Visez avec la Camera Obscura en bougeant la console."
+
+msgid "Lay the console flat and keep it still."
+msgstr "Posez la console à plat et ne la bougez pas."
+
+msgid "Drift is learned whenever the console is still."
+msgstr "La dérive est mesurée lorsque la console reste immobile."
+
+msgid "1.00x turns the view as far as the console turns."
+msgstr "À 1,00×, la vue tourne autant que la console."
+
+msgid "Yaw: point the console left and right. Roll: tip it sideways like a wheel."
+msgstr "Lacet : tournez la console à gauche ou à droite. Roulis : inclinez-la comme un volant."
+
+msgid "Forget the learned drift. Lay the console flat and keep it still to learn it again."
+msgstr "Efface la dérive mesurée. Posez la console à plat sans la bouger pour la recalibrer."
+
+msgid "Restore all controls."
+msgstr "Rétablit les commandes par défaut."
+
+msgid "L"
+msgstr "L"
+
+msgid "R"
+msgstr "R"
+
+msgid "L2 (external controller)"
+msgstr "L2 (manette externe)"
+
+msgid "R2 (external controller)"
+msgstr "R2 (manette externe)"
+
+msgid "L3 (external controller)"
+msgstr "L3 (manette externe)"
+
+msgid "R3 (external controller)"
+msgstr "R3 (manette externe)"
+
+msgid "Esc"
+msgstr "Échap"
+
+# --- Vita undub ---
+msgid "Search"
+msgstr "Chercher"
+
+msgid "Searches ux0:data/MikuPan/undub/ for the disc image of Zero (Japan, SLPS-25074), or for its IMG_HD.BIN and IMG_BD.BIN."
+msgstr "Cherche dans ux0:data/MikuPan/undub/ l’image disque de Zero (Japon, SLPS-25074) ou ses fichiers IMG_HD.BIN et IMG_BD.BIN."
+
+msgid "Put the Japanese disc image, or its IMG_HD.BIN and IMG_BD.BIN, in ux0:data/MikuPan/undub/ and search again."
+msgstr "Placez l’image du disque japonais, ou ses fichiers IMG_HD.BIN et IMG_BD.BIN, dans ux0:data/MikuPan/undub/ et relancez la recherche."
+
+msgid "IMG_TEX_EU_UNDUB.BIN is missing or was baked from other data. Bake it with desktop MikuPan from the same game data and Japanese disc, and copy it to ux0:data/MikuPan/. The undub is off."
+msgstr "IMG_TEX_EU_UNDUB.BIN est absent ou a été généré à partir d’autres données. Générez-le avec la version ordinateur de MikuPan à partir des mêmes données du jeu et du même disque japonais, puis copiez-le dans ux0:data/MikuPan/. L’undub est désactivé."
+
+msgid "IMG_TEX_UNDUB.BIN is missing or was baked from other data. Bake it with desktop MikuPan from the same game data and Japanese disc, and copy it to ux0:data/MikuPan/. The undub is off."
+msgstr "IMG_TEX_UNDUB.BIN est absent ou a été généré à partir d’autres données. Générez-le avec la version ordinateur de MikuPan à partir des mêmes données du jeu et du même disque japonais, puis copiez-le dans ux0:data/MikuPan/. L’undub est désactivé."
+
+# --- Vita Save/Load footer ---
+msgid "Back: Triangle"
+msgstr "Retour : Triangle"
+
+msgid "Move: D-Pad / Stick&#160;&#160;&#160; Select: Cross"
+msgstr "Déplacer : Croix dir. / Stick&#160;&#160;&#160; Valider : Croix"
+
+# --- Vita data setup ---
+msgid "Game Data Required"
+msgstr "Données du jeu requises"
+
+msgid "or"
+msgstr "ou"
+
+msgid "Browse..."
+msgstr "Parcourir…"
+
+msgid "MikuPan plays Fatal Frame (NTSC-U) and Project Zero (PAL)."
+msgstr "MikuPan prend en charge Fatal Frame (NTSC-U) et Project Zero (PAL)."
+
+msgid "Use a disc image of the game. It is read as it is, so nothing is copied, and the cutscenes come with it."
+msgstr "Utilisez une image disque du jeu. Elle est lue directement, sans copie, et contient les cinématiques."
+
+msgid "Use IMG_HD.BIN from the disc. If IMG_BD.BIN sits beside it, that one is found too."
+msgstr "Utilisez le fichier IMG_HD.BIN du disque. Si IMG_BD.BIN est dans le même dossier, il sera détecté aussi."
+
+msgid "Use IMG_BD.BIN from the disc. Cutscenes play if the MOVIE folders sit beside it."
+msgstr "Utilisez le fichier IMG_BD.BIN du disque. Les cinématiques sont lues si les dossiers MOVIE se trouvent au même endroit."
+
+msgid "Leave MikuPan."
+msgstr "Quittez MikuPan."
+
+msgid "Place the game data in ux0:data/MikuPan/."
+msgstr "Placez les données du jeu dans ux0:data/MikuPan/."
+
+msgid "The saved disc image could not be read. Select it again."
+msgstr "Impossible de lire l’image disque enregistrée. Sélectionnez-la de nouveau."
+
+msgid "The game data that was found is not Fatal Frame (NTSC-U) or Project Zero (PAL)."
+msgstr "Les données trouvées ne proviennent ni de Fatal Frame (NTSC-U), ni de Project Zero (PAL)."
+
+msgid "IMG_HD.BIN and IMG_BD.BIN do not belong together, or one is incomplete."
+msgstr "Les fichiers IMG_HD.BIN et IMG_BD.BIN ne vont pas ensemble, ou l’un d’eux est incomplet."
+
+msgid "That IMG_HD.BIN is not from Fatal Frame (NTSC-U) or Project Zero (PAL)."
+msgstr "Ce fichier IMG_HD.BIN ne provient ni de Fatal Frame (NTSC-U), ni de Project Zero (PAL)."
+
+msgid "That file could not be read."
+msgstr "Impossible de lire ce fichier."
+
+msgid "That file is not IMG_BD.BIN."
+msgstr "Ce fichier n’est pas IMG_BD.BIN."

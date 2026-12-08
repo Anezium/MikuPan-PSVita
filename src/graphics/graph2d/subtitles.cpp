@@ -4,6 +4,8 @@
 #include "common.h"
 #include "typedefs.h"
 #include "subtitles.h"
+#include "subtitles_timing.h"
+#include "mikupan/io/mikupan_undub.h"
 #include "mikupan/mikupan_textoverride.h"
 
 #include "sce/libdma.h"
@@ -14,6 +16,7 @@
 #include "ingame/menu/ig_menu.h"
 #include "graphics/graph2d/tim2.h"
 #include "mikupan/rendering/mikupan_renderer.h"
+#include "os/eeiop/adpcm/ea_ctrl.h"
 
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -124,7 +127,6 @@ typedef struct {
 #include "data/subtitles_ag14_mayoigo14.h"
 #include "data/subtitles_ag06_minzoku06.h"
 #include "data/subtitles_ag00_mayoigo00.h"
-#include "data/subtitles_ag05_kokirie05.h"
 #include "data/subtitles_ag21_mayoigo21.h"
 #include "data/subtitles_ag08_minzoku08.h"
 #include "data/subtitles_ag11_minzoku11.h"
@@ -278,7 +280,7 @@ SUBTITLES *subtitles_aghost_list[] = {
     subtitles_ag05_sakka05,
     subtitles_ag00_sakka00,
     subtitles_ag11_josyu03,
-    subtitles_ag70_kokirie05,
+    subtitles_ag70_kokirie05, // 2060: AVJW070_KOKIRIE05_STR (also used by a second apparition).
     subtitles_ag10_josyu02,
     subtitles_ag07_sakka07,
     subtitles_ag25_hen02,
@@ -293,7 +295,6 @@ SUBTITLES *subtitles_aghost_list[] = {
     subtitles_ag14_mayoigo14,
     subtitles_ag06_minzoku06,
     subtitles_ag00_mayoigo00,
-    subtitles_ag05_kokirie05,
     subtitles_ag21_mayoigo21,
     subtitles_ag08_minzoku08,
     subtitles_ag11_minzoku11,
@@ -332,6 +333,8 @@ SUBTITLES *subtitles_priest_list[] = {
 
 #include "data/subtitles_dat.h" // static SUBTITLES_DAT subtitles_dat[/*6*/] = {...};
 SUBTITLES_SYS subtitles_sys = {0};
+static int subtitles_voice_source = kEuSubtitleSource;
+static void SetSubtitlesFromSource(int type, int no, u_int mframe, int source);
 
 static SUBTITLES_DBG st_dbg;
 
@@ -541,6 +544,7 @@ void InitSubtitlesSys()
     subtitles_sys.alp = 0;
     subtitles_sys.flg = 0;
     subtitles_sys.run = 0;
+    subtitles_voice_source = kEuSubtitleSource;
 }
 
 void FinishSubtitlesSys()
@@ -548,9 +552,32 @@ void FinishSubtitlesSys()
     return;
 }
 
+static int VoiceSubtitleSource(int type, int no)
+{
+    int file_no;
+    switch (type)
+    {
+    case 1: // The tape selector is an item ID, not an archive entry.
+        file_no = adpcm_map.tape.para.file_no;
+        break;
+    case 2: // The Mafuyu selector is a cue table index.
+        file_no = adpcm_map.event.para.file_no;
+        break;
+    case 3: // Auto ghost, ghost death and priest use the archive entry as key.
+    case 4:
+    case 5:
+        file_no = no;
+        break;
+    default:
+        return kEuSubtitleSource;
+    }
+
+    return MikuPan_Undub_IsJapaneseEntry(file_no) ? file_no : kEuSubtitleSource;
+}
+
 void SetSubtitlesNCnt(int type, int no)
 {
-    SetSubtitles(type, no, subtitles_sys.cnt++);
+    SetSubtitlesFromSource(type, no, subtitles_sys.cnt++, VoiceSubtitleSource(type, no));
 }
 
 void SetSubtitlesNCntOne(int type, int no)
@@ -558,21 +585,35 @@ void SetSubtitlesNCntOne(int type, int no)
     subtitles_sys.type = type;
     subtitles_sys.flg = 1;
     subtitles_sys.no = no;
-    
-    SetSubtitles(type, no, subtitles_sys.cnt++);
+    subtitles_voice_source = VoiceSubtitleSource(type, no);
+
+    SetSubtitlesFromSource(type, no, subtitles_sys.cnt++, subtitles_voice_source);
 }
 
 void CallSubtitles()
 {
     if (subtitles_sys.flg != 0)
     {
-        SetSubtitles(subtitles_sys.type, subtitles_sys.no, subtitles_sys.cnt);
+        SetSubtitlesFromSource(subtitles_sys.type, subtitles_sys.no, subtitles_sys.cnt,
+                               subtitles_voice_source);
         
         subtitles_sys.cnt = subtitles_sys.cnt + 1;
     }
 }
 
 void SetSubtitles(int type, int no, u_int mframe)
+{
+    // Realtime scenes use their animation clock. Legacy movie playback is EU.
+    SetSubtitlesFromSource(type, no, mframe, kEuSubtitleSource);
+}
+
+void SetMovieSubtitles(int no, u_int mframe, bool japanese_source)
+{
+    SetSubtitlesFromSource(0, no, mframe,
+                           japanese_source ? kJapaneseMovieSubtitleSource : kEuSubtitleSource);
+}
+
+static void SetSubtitlesFromSource(int type, int no, u_int mframe, int source)
 {
 	int i;
 	int pass;
@@ -632,12 +673,20 @@ void SetSubtitles(int type, int no, u_int mframe)
 
         stlp = stdp->list[i];
 
+        const auto japanese = FindJapaneseSubtitleTrack(type, no, source);
+        u_int japanese_end = 0;
         i = 0;
         while (stlp[i].mesno != -1)
         {
             stp = &stlp[i];
+            const auto window = GetSubtitleTimingWindow(japanese, i, {stp->in, stp->out});
+            if (!japanese.empty())
+            {
+                // A confidence-filtered track can retain later EU window ends.
+                japanese_end = std::max(japanese_end, window.out);
+            }
 
-            if ((stp->in <= frame) && (frame < stp->out))
+            if (window.Contains(frame))
             {
                 if (stp->attr & 0xf0)
                 {
@@ -652,11 +701,11 @@ void SetSubtitles(int type, int no, u_int mframe)
                         frm = 0x20;
                     }
 
-                    if (stp->in + frm >= frame)
+                    if (window.in + frm >= frame)
                     {
                         subtitles_sys.alp = subtitles_sys.alp + add > 0x80 ? 0x80 : subtitles_sys.alp + add;
                     }
-                    else if (frame >= stp->out - frm)
+                    else if (frame >= window.out - frm)
                     {
                         subtitles_sys.alp = subtitles_sys.alp - add < 0 ? 0 : subtitles_sys.alp - add;
                     }
@@ -725,7 +774,8 @@ void SetSubtitles(int type, int no, u_int mframe)
             i++;
         }
 
-        if (i > 0 && stlp[i - 1].out <= frame && type == subtitles_sys.type)
+        if (i > 0 && (japanese.empty() ? stlp[i - 1].out : japanese_end) <= frame &&
+            type == subtitles_sys.type)
         {
             subtitles_sys.flg = 0;
         }

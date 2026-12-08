@@ -1,4 +1,5 @@
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "common.h"
 #include "typedefs.h"
 #include "gra3d.h"
@@ -3254,7 +3255,11 @@ int DrawEnemy(int no)
 
         SetMyLightObj(&enemy_light, &ene_wrk[j].mylight, GetCurrentCameraZDir(), ene_wrk[j].mpos.p0);
 
-        if(disp3d_enemy != 0)
+        if (disp3d_enemy != 0
+#ifdef __vita__
+            && (no == EWRK_AUTO || !MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GHOST))
+#endif
+        )
         {
             ManmdlSetAlpha(tmpModelp, ene_wrk[j].tr_rate);
             ManTexflush();
@@ -3288,6 +3293,10 @@ int DrawFlyMove(int work_no)
     int draw_source_token;
 
 
+#ifdef __vita__
+    if (MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GHOST))
+        return 0;
+#endif
     if (fly_display[work_no] == 0)
     {
         return 0;

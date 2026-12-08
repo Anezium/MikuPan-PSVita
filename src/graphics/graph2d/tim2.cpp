@@ -1,4 +1,5 @@
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "common.h"
 #include "typedefs.h"
 #include "tim2.h"
@@ -1855,6 +1856,10 @@ void _ftoi4(int *out, float *in)
 static void DispSprDInternal(DISP_SPRT *s,
                              const MikuPan_TextureInfo *texture_info)
 {
+#ifdef __vita__
+    if (MikuPan_VitaSuppressFinderHudSprites)
+        return;
+#endif
     //u_int ui;
     float ui;
     int i;

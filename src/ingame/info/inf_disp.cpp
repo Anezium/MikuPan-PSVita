@@ -1,4 +1,5 @@
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "common.h"
 #include "typedefs.h"
 #include "enums.h"
@@ -150,7 +151,19 @@ void InformationDispMain()
 
     if (inf_dsp.fndr_dsp_flg != 0)
     {
-        MikuPan_DrawFinderViewportMask(inf_dsp.fndr_fade_alp, 28.0f, 0);
+#ifdef __vita__
+        if (!MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_SURROUND))
+#endif
+            MikuPan_DrawFinderViewportMask(inf_dsp.fndr_fade_alp, 28.0f, 0);
+    }
+
+#ifdef __vita__
+    // Keep HUD state, sounds and input updates running. Suppress only its sprite submissions.
+    MikuPan_VitaSuppressFinderHudSprites = inf_dsp.fndr_dsp_flg != 0 &&
+                                          MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_HUD);
+#endif
+    if (inf_dsp.fndr_dsp_flg != 0)
+    {
         FinderDisp(fndr_mx, fndr_my);
     }
 
@@ -196,6 +209,9 @@ void InformationDispMain()
         MikuPan_DrawFinderFilmIcon(fndr_mx, fndr_my, inf_dsp.fndr_fade_alp);
         MikuPan_DrawHealingItemHudIcon(fndr_mx, fndr_my, inf_dsp.fndr_fade_alp);
     }
+#ifdef __vita__
+    MikuPan_VitaSuppressFinderHudSprites = 0;
+#endif
 }
 
 void InformationDispLateFinderMask()

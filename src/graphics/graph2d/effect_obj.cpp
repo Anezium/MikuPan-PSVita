@@ -1,4 +1,5 @@
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "common.h"
 #include "typedefs.h"
 #include "effect_obj.h"
@@ -385,6 +386,11 @@ void* CallPartsDeform5(int type, float sclx, float scly, void *pos, float *vol)
 
 void SetPartsDeform(EFFECT_CONT *ec)
 {
+#ifdef __vita__
+    // Type 21 is the rare ghost's distortion overlay.
+    if (ec->dat.uc8[2] == 21 && MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GHOST))
+        return;
+#endif
     if (MikuPan_DisablePartsDeformEnabled())
     {
         ResetEffects(ec);

@@ -1,4 +1,5 @@
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "common.h"
 #include "typedefs.h"
 #include "enums.h"
@@ -864,8 +865,14 @@ void FModeScreenEffect()
         }
     }
 
-    SetDitherEffect(1, 3, alpha, 8.0f, 101, 64);
-    SetContrastEffect(EF_NCONTRAST2, 1, crate, crate);
+#ifdef __vita__
+    if (!MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GRAIN))
+#endif
+        SetDitherEffect(1, 3, alpha, 8.0f, 101, 64);
+#ifdef __vita__
+    if (!MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_CONTRAST))
+#endif
+        SetContrastEffect(EF_NCONTRAST2, 1, crate, crate);
 }
 
 void PlyrDmgCtrl()

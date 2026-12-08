@@ -1,4 +1,5 @@
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "common.h"
 #include "enums.h"
 #include "typedefs.h"
@@ -1500,6 +1501,11 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
                               int size_of_particle, float psize,
                               float distortion_amount, int type)
 {
+#ifdef __vita__
+    // Ghost aura only. Leave unrelated heat haze and item particles running.
+    if ((type == 10 || type == 11) && MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GHOST))
+        return 0;
+#endif
     int i;
     int n;
     int num;
@@ -7850,6 +7856,10 @@ void SetSpirit(EFFECT_CONT *ec)
 
 void SetFaceSpirit(EFFECT_CONT *ec)
 {
+#ifdef __vita__
+    if (MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GHOST))
+        return;
+#endif
     float mr;
     float mg;
     float mb;

@@ -102,6 +102,18 @@ static void after_upload(MikuPan_MeshCacheEntry *e, int slot, long long size)
 #endif
 }
 
+#ifdef __vita__
+void MikuPan_MeshCache_ReserveStreamVbo(MikuPan_MeshCacheEntry *entry, int idx, long long size)
+{
+    // Reserve the usual byte budget on a hidden tick so LRU eviction and
+    // load-uncover still see the same cache pressure. Do not mark bytes valid.
+    if (entry != NULL && idx >= 0 && idx < entry->num_vbos && size > 0)
+    {
+        after_upload(entry, idx, size);
+    }
+}
+#endif
+
 static inline unsigned int hash_ptr(const void *p)
 {
     /// Pointers are at least 4-byte aligned; shift out the low bits before

@@ -28,6 +28,10 @@
 
 MIKUPAN_NAMESPACE_BEGIN
 
+#ifdef __vita__
+extern bool mikupan_hidden_game_tick;
+#endif
+
 extern void DRAWTYPE2();
 extern void DRAWTYPE2W();
 extern void DRAWTYPE0();
@@ -229,6 +233,29 @@ void SetVU1Header()
 
 void CalcVertexBuffer(u_int *prim)
 {
+#ifdef __vita__
+    if (mikupan_hidden_game_tick)
+    {
+        // Only the packet builders read the vertex/normal scratch data.
+        // Leave the shared matrices as if both lists had been processed.
+        if (prim[3] != 0 && lphead->pWeightedList != 0)
+        {
+            const VERTEXLIST *positions =
+                (const VERTEXLIST *) MikuPan_GetHostPointer(lphead->pWeightedList);
+            const VERTEXLIST *normals =
+                (const VERTEXLIST *) &positions->lists[positions->list_num];
+            const VERTEXLIST *last = normals->list_num > 0 ? normals : positions;
+            if (last->list_num > 0)
+            {
+                const ONELIST &bones = last->lists[last->list_num - 1];
+                load_matrix_0(lcp[bones.cn0].lwmtx);
+                load_matrix_1(lcp[bones.cn1].lwmtx);
+            }
+        }
+        return;
+    }
+#endif
+
     MikuPan_VitaSectionTimer vita_sect_sv_calc(MIKUPAN_VITA_SECT_SV_CALC);
     int i;
     int j;
@@ -656,6 +683,13 @@ static int SkinPrepareWeighted(u_int *loop_prim, int vnum, int vtype)
 /// math, same results) with the bone matrices held in locals.
 static void SkinCopyLoop(sceVu0FVECTOR *vp, u_int *prim, int vnum)
 {
+#ifdef __vita__
+    // Keep the packet header, trailer and DMA write position, not the vertex payload.
+    if (mikupan_hidden_game_tick)
+    {
+        return;
+    }
+#endif
     for (int i = 0; i < vnum; i++, vp += 2, prim += 2)
     {
         const void *s0 = SgSkinHostPtr(prim[0]);
@@ -671,6 +705,13 @@ static void SkinCalcLoopType2(sceVu0FVECTOR *vp, u_int *prim, int vnum)
     load_matrix_0(lcp[cn[0x1c]].lwmtx);
     load_matrix_1(lcp[cn[0x1d]].lwmtx);
 
+#ifdef __vita__
+    if (mikupan_hidden_game_tick)
+    {
+        return;
+    }
+#endif
+
     sceVu0FMATRIX bm0;
     sceVu0FMATRIX bm1;
     memcpy(bm0, work_matrix_0, sizeof(bm0));
@@ -685,6 +726,20 @@ static void SkinCalcLoopType2(sceVu0FVECTOR *vp, u_int *prim, int vnum)
 
 static void SkinCalcLoopType3(sceVu0FVECTOR *vp, u_int *prim, int vnum)
 {
+#ifdef __vita__
+    if (mikupan_hidden_game_tick)
+    {
+        // The last vertex determines the two shared work matrices.
+        if (vnum > 0)
+        {
+            const char *cn = (const char *) SgSkinHostPtr(prim[(vnum - 1) * 2]);
+            load_matrix_0(lcp[cn[0x1c]].lwmtx);
+            load_matrix_1(lcp[cn[0x1d]].lwmtx);
+        }
+        return;
+    }
+#endif
+
     /// Each vertex names its own bone pair, usually the same as the previous
     /// vertex: reload the matrices only when the pair changes. lcp does not
     /// change during the loop, and work_matrix_0/1 still end up holding the

@@ -272,20 +272,10 @@ DECISIONS.md        Architecture and spike decision log
 
 ## Credits & Acknowledgments
 
-- **Anezium**, for the [original PS Vita port](https://github.com/Anezium/MikuPan-PSVita).
-- **[Mikompilation team](https://github.com/Mikompilation)**, for **[MikuPan](https://github.com/Mikompilation/MikuPan)**
-  and **[Himuro](https://github.com/Mikompilation/Himuro)**, the foundation of
-  this entire port. Without their PS2 decompilation and native engine work,
-  none of this would exist.
-- **prinsep** for the MikuPan logo.
-- **[VitaSDK](https://vitasdk.org/)** and the **vitasdk** toolchain maintainers.
-- **[SDL3](https://github.com/libsdl-org/SDL)**, **[RmlUi](https://github.com/mikke89/RmlUi)**,
-  **[FFmpeg](https://ffmpeg.org/)**, **[cglm](https://github.com/recp/cglm)** and
-  **[spdlog](https://github.com/gabime/spdlog)**, the libraries this port and
-  MikuPan are built with.
-- **URW++** for the C059 Roman and URW Chancery L fonts (notices in
-  `engine/MikuPan/resources/fonts/`).
-- **Tecmo / Koei Tecmo**, for creating *Project Zero / Fatal Frame* (2001).
+Thanks to the Mikompilation team for both projects that made this port possible:
+
+- **[Himuro](https://github.com/Mikompilation/Himuro)** — the matching decompilation of the original PS2 game.
+- **[MikuPan](https://github.com/Mikompilation/MikuPan)** — the native PC and Android port that this PS Vita version builds on.
 
 ## License
 

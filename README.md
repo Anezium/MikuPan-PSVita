@@ -272,9 +272,8 @@ DECISIONS.md        Architecture and spike decision log
 
 ## Credits & Acknowledgments
 
-- **Anezium**, for the original PS Vita port.
-
-- **Mikompilation team**, for **[MikuPan](https://github.com/Mikompilation/MikuPan)**
+- **Anezium**, for the [original PS Vita port](https://github.com/Anezium/MikuPan-PSVita).
+- **[Mikompilation team](https://github.com/Mikompilation)**, for **[MikuPan](https://github.com/Mikompilation/MikuPan)**
   and **[Himuro](https://github.com/Mikompilation/Himuro)**, the foundation of
   this entire port. Without their PS2 decompilation and native engine work,
   none of this would exist.

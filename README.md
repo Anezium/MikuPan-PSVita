@@ -272,9 +272,8 @@ DECISIONS.md        Architecture and spike decision log
 
 ## Credits & Acknowledgments
 
-- **Anezium**, for the original PS Vita port.
-
-- **Mikompilation team**, for **[MikuPan](https://github.com/Mikompilation/MikuPan)**
+- **Anezium**, for the [original PS Vita port](https://github.com/Anezium/MikuPan-PSVita).
+- **[Mikompilation team](https://github.com/Mikompilation)**, for **[MikuPan](https://github.com/Mikompilation/MikuPan)**
   and **[Himuro](https://github.com/Mikompilation/Himuro)**, the foundation of
   this entire port. Without their PS2 decompilation and native engine work,
   none of this would exist.
@@ -292,7 +291,9 @@ DECISIONS.md        Architecture and spike decision log
 
 **GNU AGPL-3.0**, matching upstream MikuPan.
 
-Per section 13 of the AGPL: any distributed `MikuPanVita.vpk` must be
-accompanied by the **exact matching source** of both this repository and the
-pinned `engine/MikuPan` fork it was built from. No game assets or Sony
+[NOTICE](NOTICE) sets out the section 7(b) attribution requirement for new
+PS Vita contributions by Anezium. The VPK includes both NOTICE and [LICENSE](LICENSE).
+
+When distributing a VPK, provide its Corresponding Source under section 6,
+including the matching engine sources and build scripts. No game assets or Sony
 proprietary binaries are ever distributed.

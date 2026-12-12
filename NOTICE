@@ -1,0 +1,16 @@
+Project Zero / Fatal Frame for PlayStation Vita
+
+MikuPan native engine and Himuro decompilation: Mikompilation team
+https://github.com/Mikompilation/MikuPan
+https://github.com/Mikompilation/Himuro
+
+Original PS Vita port: Anezium
+https://github.com/Anezium/MikuPan-PSVita
+
+Additional term under GNU AGPL version 3, section 7(b)
+
+For new PS Vita port material contributed by Anezium starting with the
+commit introducing this NOTICE, preserve the applicable author attributions
+above in that material or in the Appropriate Legal Notices displayed by
+works containing it. This term applies only to material for which Anezium
+holds the relevant rights. Earlier contributions retain their original terms.

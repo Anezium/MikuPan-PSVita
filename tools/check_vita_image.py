@@ -168,6 +168,12 @@ def check_vpk(path, region):
     failures = []
     with zipfile.ZipFile(path) as zf:
         names = zf.namelist()
+        # New Vita attribution changes by Anezium under AGPL 7(b). See /NOTICE.
+        for name in ("LICENSE", "NOTICE"):
+            if names.count(name) != 1:
+                failures.append(f"Expected exactly one {name} in VPK")
+            elif zf.read(name) != (Path(__file__).resolve().parents[1] / name).read_bytes():
+                failures.append(f"VPK {name} differs from repository copy")
     print(f"[image] VPK entries  : {len(names)} ({path.stat().st_size:,} B)")
     required = [
         "resources/rml/title.rml",

@@ -419,7 +419,10 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
     set(VITA_VERSION "01.00")
     set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
 
-    set(_vpk_extra_files "")
+    # New Vita attribution changes by Anezium under AGPL 7(b). See /NOTICE.
+    set(_vpk_extra_files
+        FILE "${PORT_ROOT}/LICENSE" LICENSE
+        FILE "${PORT_ROOT}/NOTICE" NOTICE)
     if(MIKUPAN_GPU_BACKEND STREQUAL "gxm")
         file(GLOB _gxp_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.gxp")
         foreach(_gxp IN LISTS _gxp_files)

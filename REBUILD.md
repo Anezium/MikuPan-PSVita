@@ -1,0 +1,100 @@
+# Rebuild the 25th anniversary EU beta
+
+The source archive contains both working trees as ordinary files. Keep them together.
+Local changes are part of this source. The commits in `BUILD-INFO.json` identify
+the base revisions. Running a submodule update would replace these changes.
+
+The Vita engine includes the room item fix from [MikuPan 043e69c3](https://github.com/Mikompilation/MikuPan/commit/043e69c3a918ce73eb340efadb945f50bddecaab),
+adapted around the Vita effect counters. It also clears the unused sparkle
+history and avoids rebuilding an already absent room. All other upstream
+changes since the recorded base need a separate integration review.
+
+## Build
+
+The tested host was macOS on Apple silicon. Install VitaSDK with SDL3, zlib
+and FreeType, CMake 3.25+, Ninja, Git, Bash and Python 3.10+. See
+`BUILD-INFO.json` for library revisions and the cross compiler used. The first
+two scripts fetch external dependencies. The checked-in GXM programs make a
+shader compilation step unnecessary for unmodified builds.
+
+```sh
+export VITASDK="$HOME/vitasdk"
+export PATH="$VITASDK/bin:$PATH"
+bash tools/fetch-vita-deps.sh
+bash tools/build-ffmpeg-vita.sh
+bash tools/build-vita-release.sh EU build-vita
+```
+
+The result is `build-vita/MikuPanVita.vpk`. The wrapper uses the archived
+`vita/source-version.h` for the build label, preserves signed characters and the
+floating-point options, and requests 960 × 544 scene allocation. The release
+has no per-draw instrumentation enabled. It keeps runtime tracing available
+for diagnostics. Do not copy test configs into a player installation.
+
+## Check the Japanese audio and movie selection
+
+On a host with SDL3 development files, run the undub test to exercise the
+Vita folder search, startup state, virtual archive and both EU movie tables.
+This test generates temporary dummy sectors. It uses no game files. Set
+`SDL3_PREFIX` to the host SDL3 installation if pkg-config cannot find it.
+
+```sh
+MIKUPAN_SANITIZE=address,undefined python3 tools/test_vita_undub.py
+bash tools/test_jp_subtitle_timing.sh
+```
+
+## Match the bubble artwork
+
+The art lives outside the source tree. With no art directory, the build uses a
+system bubble. To reproduce the beta presentation, set `MIKUPAN_VITA_LIVEAREA_DIR`
+before building and extract only the following files from the EU VPK using the
+script below. Use an empty target directory. The inventory checker verifies
+the file digests against the approved art.
+
+```sh
+export MIKUPAN_VITA_LIVEAREA_DIR="$PWD/release-art"
+python3 - /path/to/Project-Zero-EU-25th.vpk <<'PY'
+import os, sys, zipfile
+from pathlib import Path
+art = Path(os.environ["MIKUPAN_VITA_LIVEAREA_DIR"]) / "eu"
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    for name in ("icon0.png", "livearea/contents/bg.png", "livearea/contents/startup.png", "livearea/contents/template.xml"):
+        out = art / name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("xb") as f:
+            f.write(archive.read("sce_sys/" + name))
+PY
+bash tools/build-vita-release.sh EU build-art
+python3 tools/audit_vita_release.py --eu build-art
+```
+
+A fresh build can have a different ZIP digest due to file timestamps.
+Compare unpacked SHA-256 digests, including `eboot.bin`, in the JSON report.
+For a build without the LiveArea files, the four missing art files are expected differences.
+
+## Selected host checks
+
+```sh
+python3 -B -m unittest discover -s tools -p 'test_*.py'
+python3 -B tools/vita_data/test_data.py
+python3 -B tools/test_vita_saves.py
+MIKUPAN_SANITIZE=address,undefined python3 -B tools/test_vita_items.py
+bash tools/test_jp_subtitle_timing.sh
+c++ -O2 -pthread -std=c++17 -I vita/gpu_gxm tools/test_vita_adaptive.cpp -o test-adaptive
+./test-adaptive
+```
+
+## Rebuild the optional Windows texture baker
+
+This uses the same sources as the standalone PC kit. The kit wraps that tool
+to prepare the European game with or without the Japanese voice pack.
+
+```sh
+cmake -S engine/MikuPan/tools/sgdstitch -B build-baker -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ \
+  "-DCMAKE_EXE_LINKER_FLAGS=-static -static-libstdc++ -static-libgcc -Wl,--no-insert-timestamp -s"
+cmake --build build-baker --parallel 3
+```
+
+Use `build-baker/sgdstitch.exe` as `VitaDataKit/bin/sgdstitch-win64.exe`.
+Third-party notices are under `licenses/` and `engine/MikuPan/resources/fonts/`.

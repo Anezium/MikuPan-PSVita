@@ -1,0 +1,1780 @@
+# French translations for MikuPan RML UI.
+msgid ""
+msgstr ""
+"Language: fr\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+# --- mikupan_rml_title.cpp ---
+msgid "New Game"
+msgstr "Nouvelle partie"
+
+msgid "Load Game"
+msgstr "Charger"
+
+msgid "Album"
+msgstr "Album"
+
+msgid "Settings"
+msgstr "Options"
+
+msgid "Exit Game"
+msgstr "Quitter"
+
+msgid "Press Start"
+msgstr "Appuyez sur Start"
+
+msgid "Exit the game?"
+msgstr "Quitter le jeu ?"
+
+msgid "Yes"
+msgstr "Oui"
+
+msgid "No"
+msgstr "Non"
+
+# --- mikupan_rml_mode_select.cpp ---
+msgid "MODE SELECT"
+msgstr "SÉLECTION DU MODE"
+
+msgid "STORY MODE"
+msgstr "MODE HISTOIRE"
+
+msgid "Story Mode"
+msgstr "MODE HISTOIRE"
+
+msgid "Battle Mode"
+msgstr "MODE COMBAT"
+
+msgid "Option"
+msgstr "OPTIONS"
+
+msgid "Sound Test"
+msgstr "TEST SONORE"
+
+msgid "Exit"
+msgstr "QUITTER"
+
+msgid "Chapter"
+msgstr "CHAPITRE"
+
+msgid "Difficulty"
+msgstr "DIFFICULTÉ"
+
+msgid "Costume"
+msgstr "COSTUME"
+
+msgid "Game Start"
+msgstr "COMMENCER"
+
+msgid "Continue"
+msgstr "CONTINUER"
+
+msgid "Prologue"
+msgstr "PROLOGUE"
+
+msgid "Night 1"
+msgstr "NUIT 1"
+
+msgid "Night 2"
+msgstr "NUIT 2"
+
+msgid "Night 3"
+msgstr "NUIT 3"
+
+msgid "Final Night"
+msgstr "DERNIÈRE NUIT"
+
+msgid "Normal"
+msgstr "NORMAL"
+
+msgid "Nightmare"
+msgstr "CAUCHEMAR"
+
+msgid "Special 1"
+msgstr "SPÉCIAL 1"
+
+msgid "Special 2"
+msgstr "SPÉCIAL 2"
+
+msgid "Special 3"
+msgstr "SPÉCIAL 3"
+
+msgid "Regular game mode. Start from the chapter of your choice."
+msgstr "Mode de jeu classique. Commencez au chapitre de votre choix."
+
+msgid "Battle against ghosts in a series of missions."
+msgstr "Combattez des fantômes dans une série de missions."
+
+msgid "Change the game settings."
+msgstr "Modifier les paramètres du jeu."
+
+msgid "Listen to music and sound effects."
+msgstr "Écouter la musique et les effets sonores."
+
+msgid "Return to the title screen."
+msgstr "Retourner à l'écran titre."
+
+msgid "Choose the chapter to start from."
+msgstr "Choisissez le chapitre de départ."
+
+msgid "Choose the game difficulty."
+msgstr "Choisissez la difficulté du jeu."
+
+msgid "Choose Miku's costume."
+msgstr "Choisissez le costume de Miku."
+
+msgid "Start the game with these settings."
+msgstr "Lancer le jeu avec ces paramètres."
+
+msgid "Return to Mode Select."
+msgstr "Retour à la sélection du mode."
+
+# --- mikupan_rml_save_load.cpp ---
+msgid "SAVE FILE"
+msgstr "FICHIER DE SAUVEGARDE"
+
+msgid "LOAD FILE"
+msgstr "CHARGER UN FICHIER"
+
+msgid "Back: Y / Esc"
+msgstr "Retour : Y / Échap"
+
+msgid "Move: D-Pad / Stick&#160;&#160;&#160; Select: A / Enter"
+msgstr "Déplacer : D-Pad / Stick&#160;&#160;&#160; Valider : A / Entrée"
+
+msgid "OK"
+msgstr "OK"
+
+msgid "Save Complete."
+msgstr "Sauvegarde terminée."
+
+msgid "Create a new save file?"
+msgstr "Créer une nouvelle sauvegarde ?"
+
+msgid "Replace this save?"
+msgstr "Remplacer cette sauvegarde ?"
+
+msgid "Load this save?"
+msgstr "Charger cette sauvegarde ?"
+
+msgid "Create a new save"
+msgstr "Créer une nouvelle sauvegarde"
+
+msgid "No save files found."
+msgstr "Aucun fichier de sauvegarde trouvé."
+
+msgid "Create a new save file"
+msgstr "Créer un nouveau fichier de sauvegarde"
+
+msgid "No save selected"
+msgstr "Aucune sauvegarde sélectionnée"
+
+msgid "Select a save from the list above."
+msgstr "Sélectionnez une sauvegarde dans la liste ci-dessus."
+
+msgid "Create a new save or select an existing save to replace."
+msgstr "Créez une nouvelle sauvegarde ou remplacez-en une existante."
+
+msgid "No save files were found."
+msgstr "Aucun fichier de sauvegarde trouvé."
+
+msgid "Select a save to continue."
+msgstr "Sélectionnez une sauvegarde pour continuer."
+
+msgid "Save system is not ready."
+msgstr "Le système de sauvegarde n'est pas prêt."
+
+msgid "Could not create the save folder."
+msgstr "Impossible de créer le dossier de sauvegarde."
+
+msgid "Could not open the save file."
+msgstr "Impossible d'ouvrir le fichier de sauvegarde."
+
+msgid "Could not write the save file."
+msgstr "Impossible d'écrire le fichier de sauvegarde."
+
+msgid "Save data updated."
+msgstr "Sauvegarde mise à jour."
+
+msgid "Load system is not ready."
+msgstr "Le système de chargement n'est pas prêt."
+
+msgid "This save file has an invalid size."
+msgstr "Ce fichier de sauvegarde a une taille invalide."
+
+msgid "Could not read the save file."
+msgstr "Impossible de lire le fichier de sauvegarde."
+
+msgid "The save file is corrupt."
+msgstr "Le fichier de sauvegarde est corrompu."
+
+msgid "Intro"
+msgstr "Intro"
+
+msgid "1st Night"
+msgstr "1ère nuit"
+
+msgid "2nd Night"
+msgstr "2ème nuit"
+
+msgid "3rd Night"
+msgstr "3ème nuit"
+
+msgid "4th Night"
+msgstr "4ème nuit"
+
+msgid "Clear Data"
+msgstr "Partie terminée"
+
+msgid "Night"
+msgstr "Nuit"
+
+msgid "Room"
+msgstr "Salle"
+
+msgid "Unknown date"
+msgstr "Date inconnue"
+
+msgid "Legacy Save"
+msgstr "Sauvegarde héritée"
+
+msgid "Save"
+msgstr "Sauvegarde"
+
+msgid "Clear"
+msgstr "Terminé"
+
+msgid "Item data unavailable"
+msgstr "Données d'objets indisponibles"
+
+msgid "Play"
+msgstr "Temps"
+
+msgid "Shots"
+msgstr "Photos"
+
+msgid "Points"
+msgstr "Points"
+
+# --- mikupan_rml_save_point.cpp ---
+msgid "SAVE POINT"
+msgstr "POINT DE SAUVEGARDE"
+
+msgid "A Select&#160;&#160;&#160;&#160;Y Exit"
+msgstr "A Valider&#160;&#160;&#160;&#160;Y Quitter"
+
+msgid "Save Game"
+msgstr "Sauvegarder"
+
+msgid "Save Album"
+msgstr "Sauver l'album"
+
+msgid "Load Film"
+msgstr "Charger le film"
+
+msgid "Save game data."
+msgstr "Sauvegarder les données de jeu."
+
+msgid "Register the PhotoData inside &quot;Photograph&quot;<br/>into an album for them to be saved."
+msgstr "Enregistrez les PhotoData de &quot;Photographie&quot;<br/>dans un album pour les conserver."
+
+msgid "Load Type-14 Film into the Camera Obscura."
+msgstr "Charger le Film Type-14 dans la Camera Obscura."
+
+msgid "Leave the save point."
+msgstr "Quitter le point de sauvegarde."
+
+msgid "Load film?"
+msgstr "Charger le film ?"
+
+msgid "Exit the save point?"
+msgstr "Quitter le point de sauvegarde ?"
+
+# --- mikupan_controller.cpp ---
+msgid "Raise Camera"
+msgstr "LEVER LA CAMÉRA"
+
+msgid "Take Photo"
+msgstr "PRENDRE UNE PHOTO"
+
+msgid "Previous Film"
+msgstr "PELLICULE PRÉCÉDENTE"
+
+msgid "Next Film"
+msgstr "PELLICULE SUIVANTE"
+
+msgid "Special Ability"
+msgstr "CAPACITÉ SPÉCIALE"
+
+msgid "Run"
+msgstr "COURIR"
+
+msgid "L2 / LT (axis)"
+msgstr "L2 / LT (axe)"
+
+msgid "R2 / RT (axis)"
+msgstr "R2 / RT (axe)"
+
+msgid "Left Stick X"
+msgstr "Stick gauche X"
+
+msgid "Left Stick Y"
+msgstr "Stick gauche Y"
+
+msgid "Right Stick X"
+msgstr "Stick droit X"
+
+msgid "Right Stick Y"
+msgstr "Stick droit Y"
+
+msgid "Unknown Axis"
+msgstr "Axe inconnu"
+
+msgid "<unmapped>"
+msgstr "<non attribué>"
+
+msgid "<unknown>"
+msgstr "<inconnu>"
+
+msgid "Left Mouse"
+msgstr "Souris gauche"
+
+msgid "Middle Mouse"
+msgstr "Souris centrale"
+
+msgid "Right Mouse"
+msgstr "Souris droite"
+
+msgid "Mouse 4"
+msgstr "Souris 4"
+
+msgid "Mouse 5"
+msgstr "Souris 5"
+
+msgid "<unknown mouse button>"
+msgstr "<bouton de souris inconnu>"
+
+msgid "Wheel Up"
+msgstr "Molette haut"
+
+msgid "Wheel Down"
+msgstr "Molette bas"
+
+msgid "<unknown action>"
+msgstr "<action inconnue>"
+
+# --- mikupan_rml_options.cpp ---
+msgid "DISPLAY"
+msgstr "AFFICHAGE"
+
+msgid "GRAPHICS"
+msgstr "GRAPHISMES"
+
+msgid "AUDIO"
+msgstr "AUDIO"
+
+msgid "CONTROLS"
+msgstr "COMMANDES"
+
+msgid "ADVANCED"
+msgstr "AVANCÉ"
+
+msgid "Windowed"
+msgstr "Fenêtre"
+
+msgid "Fullscreen"
+msgstr "Plein écran"
+
+msgid "Pixel (Modern)"
+msgstr "Pixel (Moderne)"
+
+msgid "Vertex (PS2)"
+msgstr "Vertex (PS2)"
+
+msgid "Black"
+msgstr "Noir"
+
+msgid "Blur"
+msgstr "Flou"
+
+msgid "Triangle"
+msgstr "Triangle"
+
+msgid "Cross / Confirm"
+msgstr "Croix / Confirmer"
+
+msgid "Square"
+msgstr "Carré"
+
+msgid "Circle / Cancel"
+msgstr "Rond / Annuler"
+
+msgid "D-Pad Up"
+msgstr "Croix directionnelle haut"
+
+msgid "D-Pad Down"
+msgstr "Croix directionnelle bas"
+
+msgid "D-Pad Left"
+msgstr "Croix directionnelle gauche"
+
+msgid "D-Pad Right"
+msgstr "Croix directionnelle droite"
+
+msgid "R3 / Right Stick"
+msgstr "R3 / Stick droit"
+
+msgid "Select"
+msgstr "SÉLECTIONNER"
+
+msgid "Start / Pause"
+msgstr "Start / Pause"
+
+msgid "L3 / Left Stick"
+msgstr "L3 / Stick gauche"
+
+msgid "R1 / RB"
+msgstr "R1 / RB"
+
+msgid "L2 / LT"
+msgstr "L2 / LT"
+
+msgid "R2 / RT"
+msgstr "R2 / RT"
+
+msgid "L1 / LB"
+msgstr "L1 / LB"
+
+msgid "Move X"
+msgstr "Déplacement X"
+
+msgid "Move Y"
+msgstr "Déplacement Y"
+
+msgid "Aim X"
+msgstr "Visée X"
+
+msgid "Aim Y"
+msgstr "Visée Y"
+
+msgid "Invert Move X"
+msgstr "Inverser déplacement X"
+
+msgid "Invert Move Y"
+msgstr "Inverser déplacement Y"
+
+msgid "Invert Aim X"
+msgstr "Inverser visée X"
+
+msgid "Invert Aim Y"
+msgstr "Inverser visée Y"
+
+msgid "Forward"
+msgstr "Avancer"
+
+msgid "Backward"
+msgstr "Reculer"
+
+msgid "Left"
+msgstr "Gauche"
+
+msgid "Right"
+msgstr "Droite"
+
+msgid "Aim Up"
+msgstr "Viser en haut"
+
+msgid "Aim Down"
+msgstr "Viser en bas"
+
+msgid "Aim Left"
+msgstr "Viser à gauche"
+
+msgid "Aim Right"
+msgstr "Viser à droite"
+
+msgid "On"
+msgstr "Activé"
+
+msgid "Off"
+msgstr "Désactivé"
+
+msgid "Toggle"
+msgstr "Basculer"
+
+msgid "Hold"
+msgstr "Maintenir"
+
+msgid "Objective"
+msgstr "Objectif"
+
+msgid "Subjective"
+msgstr "Subjectif"
+
+msgid "Classic"
+msgstr "Classique"
+
+msgid "Modern"
+msgstr "Moderne"
+
+msgid "DISPLAY MODE"
+msgstr "MODE D'AFFICHAGE"
+
+msgid "WINDOW SIZE"
+msgstr "TAILLE DE FENÊTRE"
+
+msgid "RENDER SCALE"
+msgstr "ÉCHELLE DE RENDU"
+
+msgid "GPU BACKEND"
+msgstr "MOTEUR GPU"
+
+msgid "MSAA"
+msgstr "MSAA"
+
+msgid "SHADOW RESOLUTION"
+msgstr "RÉSOLUTION DES OMBRES"
+
+msgid "LIGHTING MODE"
+msgstr "MODE D'ÉCLAIRAGE"
+
+msgid "DITHER FILTERING"
+msgstr "FILTRAGE DE TRAME"
+
+msgid "FINDER SURROUND"
+msgstr "CONTOUR DU VISEUR"
+
+msgid "FLASHLIGHT STYLE"
+msgstr "STYLE DE LAMPE TORCHE"
+
+msgid "THEME"
+msgstr "THÈME"
+
+msgid "FONT"
+msgstr "POLICE"
+
+msgid "SELECT"
+msgstr "SÉLECTIONNER"
+
+msgid "Keep this render scale?"
+msgstr "GARDER CETTE ÉCHELLE DE RENDU ?"
+
+msgid "Keep this display mode?"
+msgstr "GARDER CE MODE D'AFFICHAGE ?"
+
+msgid "Keep this window size?"
+msgstr "GARDER CETTE TAILLE DE FENÊTRE ?"
+
+msgid "Display"
+msgstr "Affichage"
+
+msgid "Graphics"
+msgstr "Graphismes"
+
+msgid "Audio"
+msgstr "Audio"
+
+msgid "Controls"
+msgstr "Commandes"
+
+msgid "Advanced"
+msgstr "Avancé"
+
+msgid "Bind Control"
+msgstr "Assigner la commande"
+
+msgid "Unavailable"
+msgstr "Indisponible"
+
+msgid "Controller Rumble"
+msgstr "Vibration de la manette"
+
+msgid "Camera Activation"
+msgstr "Activation de la caméra"
+
+msgid "Gameplay Actions"
+msgstr "Actions de jeu"
+
+msgid "Keyboard Buttons"
+msgstr "Touches du clavier"
+
+msgid "Movement"
+msgstr "Déplacement"
+
+msgid "Aim"
+msgstr "Visée"
+
+msgid "Controller"
+msgstr "Manette"
+
+msgid "Buttons"
+msgstr "Boutons"
+
+msgid "Sticks"
+msgstr "Sticks"
+
+msgid "Stick Invert"
+msgstr "INVERSION DU STICK"
+
+msgid "No controller is currently open. Connect a controller, or select one in the ImGui device selector for now."
+msgstr "Aucune manette n'est actuellement ouverte. Connectez une manette, ou sélectionnez-en une dans le sélecteur de périphériques ImGui pour l'instant."
+
+msgid "Press confirm to apply"
+msgstr "Appuyez sur confirmer pour appliquer"
+
+msgid "No window sizes"
+msgstr "Aucune taille de fenêtre"
+
+msgid "No render scales"
+msgstr "Aucune échelle de rendu"
+
+msgid "Save Configuration and restart to apply"
+msgstr "Sauvegardez la configuration et redémarrez pour appliquer"
+
+msgid "Active:"
+msgstr "Actif :"
+
+msgid "Adjust"
+msgstr "Ajuster"
+
+msgid "Browse"
+msgstr "Parcourir"
+
+msgid "Back"
+msgstr "Retour"
+
+msgid "Cancel"
+msgstr "Annuler"
+
+msgid "Apply"
+msgstr "Appliquer"
+
+msgid "Reset"
+msgstr "Réinitialiser"
+
+msgid "Enable"
+msgstr "Activer"
+
+msgid "Defaults"
+msgstr "Par défaut"
+
+msgid "HDR Output"
+msgstr "Sortie HDR"
+
+msgid "Image Calibration"
+msgstr "Calibrage de l'image"
+
+msgid "CRT Filter"
+msgstr "Filtre CRT"
+
+msgid "OPTIONS"
+msgstr "OPTIONS"
+
+msgid "Display Mode"
+msgstr "Mode d'affichage"
+
+msgid "Windowed or borderless fullscreen."
+msgstr "Fenêtre ou plein écran sans bordure."
+
+msgid "Windowed Resolution"
+msgstr "Résolution en fenêtre"
+
+msgid "Window size used in Windowed mode. Fullscreen uses borderless desktop size."
+msgstr "Taille de fenêtre utilisée en mode Fenêtre. Le plein écran utilise la taille du bureau sans bordure."
+
+msgid "Open a scene preview with all image controls in one place."
+msgstr "Ouvre un aperçu de scène avec tous les contrôles d'image au même endroit."
+
+msgid "Use extended-linear HDR presentation when the display supports it."
+msgstr "Utilise le rendu HDR linéaire étendu si l'écran le prend en charge."
+
+msgid "VSync"
+msgstr "VSync"
+
+msgid "Synchronise presentation to the display refresh."
+msgstr "Synchronise l'affichage avec le taux de rafraîchissement de l'écran."
+
+msgid "Render Resolution"
+msgstr "Résolution de rendu"
+
+msgid "Match the window, scale from it, or use exact PS2 multiples."
+msgstr "Correspond à la fenêtre, la met à l'échelle, ou utilise des multiples exacts de la PS2."
+
+msgid "GPU Backend"
+msgstr "Moteur GPU"
+
+msgid "Renderer backend selection. A restart may be required."
+msgstr "Sélection du moteur de rendu. Un redémarrage peut être nécessaire."
+
+msgid "Smooth geometry edges using multisampling."
+msgstr "Adoucit les bords de la géométrie grâce au multi-échantillonnage."
+
+msgid "Shadow Resolution"
+msgstr "Résolution des ombres"
+
+msgid "Higher values sharpen shadows at a performance cost."
+msgstr "Des valeurs plus élevées affinent les ombres au prix de performances."
+
+msgid "Lighting Mode"
+msgstr "Mode d'éclairage"
+
+msgid "Modern pixel lighting or PS2-style vertex lighting."
+msgstr "Éclairage par pixel moderne ou éclairage par sommet de style PS2."
+
+msgid "Dither Filtering"
+msgstr "Filtrage de trame"
+
+msgid "Native keeps the PS2 dither texture crisp. Soft smooths it for modern displays."
+msgstr "Natif conserve la texture de trame PS2 nette. Doux l'adoucit pour les écrans modernes."
+
+msgid "Finder Surround"
+msgstr "Contour du viseur"
+
+msgid "Choose the area outside the Camera Obscura frame."
+msgstr "Choisissez la zone en dehors du cadre de la Camera Obscura."
+
+msgid "Master Volume"
+msgstr "Volume général"
+
+msgid "Set the overall game volume."
+msgstr "Règle le volume général du jeu."
+
+msgid "Movement Style"
+msgstr "Style de déplacement"
+
+msgid "D-Pad / Arrow Keys"
+msgstr "Croix directionnelle / Flèches"
+
+msgid "Left Stick / WASD"
+msgstr "Stick gauche / WASD"
+
+msgid "Viewfinder"
+msgstr "Viseur"
+
+msgid "Stick Layout"
+msgstr "Disposition des sticks"
+
+msgid "D-Pad Film Swap"
+msgstr "Changement de pellicule (croix)"
+
+msgid "Restore keyboard, mouse, and controller bindings."
+msgstr "Restaure les assignations clavier, souris et manette."
+
+msgid "Keyboard / Mouse"
+msgstr "Clavier / Souris"
+
+msgid "Select a movement style, or click a binding then press a key, mouse input, or controller input to assign."
+msgstr "Choisissez un style de déplacement, ou cliquez sur une assignation puis appuyez sur une touche, la souris, ou une entrée manette pour l'assigner."
+
+msgid "Interface"
+msgstr "Interface"
+
+msgid "Theme"
+msgstr "THÈME"
+
+msgid "Use the same colour palette as the ImGui overlay."
+msgstr "Utilise la même palette de couleurs que l'overlay ImGui."
+
+msgid "Font"
+msgstr "Police"
+
+msgid "Choose the options-menu font."
+msgstr "Choisissez la police du menu des options."
+
+msgid "Font Scale"
+msgstr "ÉCHELLE DE POLICE"
+
+msgid "Adjust interface text size."
+msgstr "Ajuste la taille du texte de l'interface."
+
+msgid "Gameplay"
+msgstr "Gameplay"
+
+msgid "Flashlight Style"
+msgstr "Style de lampe torche"
+
+msgid "Choose the original PS2 light, the simpler Xbox light, or disable it."
+msgstr "Choisissez la lumière PS2 originale, la lumière Xbox plus simple, ou désactivez-la."
+
+msgid "Keep Finder Raised"
+msgstr "Garder le viseur levé"
+
+msgid "Do not lower the Camera Obscura when an apparition event begins."
+msgstr "Ne baisse pas la Camera Obscura au début d'un événement d'apparition."
+
+msgid "Mini Map"
+msgstr "Mini-carte"
+
+msgid "Show the corner map while exploring."
+msgstr "Affiche la carte dans le coin pendant l'exploration."
+
+msgid "Save Album Photos as PNG"
+msgstr "Enregistrer les photos de l'album en PNG"
+
+msgid "Also write album photos as PNG files next to the game."
+msgstr "Enregistre aussi les photos de l'album sous forme de fichiers PNG à côté du jeu."
+
+msgid "Auto-hide Cursor"
+msgstr "Masquer le curseur automatiquement"
+
+msgid "Hide the mouse cursor after 5 seconds of inactivity."
+msgstr "Masque le curseur de la souris après 5 secondes d'inactivité."
+
+msgid "Quick Film Swap"
+msgstr "CHANGEMENT RAPIDE DE PELLICULE"
+
+msgid "Use D-Pad Up / Down in finder mode to switch film.<br />D-Pad finder aim is disabled while enabled."
+msgstr "Utilisez Haut / Bas de la croix directionnelle en mode viseur pour changer de pellicule.<br />La visée à la croix est désactivée lorsque active."
+
+msgid "Mirror Stone Indicator"
+msgstr "Indicateur de pierre miroir"
+
+msgid "Show a Mirror Stone icon next to the filament."
+msgstr "Affiche une icône de pierre miroir à côté du filament."
+
+msgid "Improved Movement Collisions"
+msgstr "Collisions de déplacement améliorées"
+
+msgid "Uses an improved movement collision method to reduce snagging."
+msgstr "Utilise une méthode de collision de déplacement améliorée pour réduire les accrochages."
+
+msgid "Video Filters"
+msgstr "Filtres vidéo"
+
+msgid "Open the CRT post-process tuning panel."
+msgstr "Ouvre le panneau de réglage du post-traitement CRT."
+
+msgid "Files"
+msgstr "Fichiers"
+
+msgid "Data Folder"
+msgstr "Dossier de données"
+
+msgid "Folder containing extracted MikuPan game data."
+msgstr "Dossier contenant les données de jeu MikuPan extraites."
+
+msgid "Save Changes?"
+msgstr "ENREGISTRER LES MODIFICATIONS ?"
+
+msgid "Unsaved settings remain."
+msgstr "Des réglages non enregistrés subsistent."
+
+msgid "Up / Down to choose. Confirm applies. Back cancels."
+msgstr "Haut / Bas pour choisir. Confirmer applique. Retour annule."
+
+msgid "Press input..."
+msgstr "Appuyez sur une entrée..."
+
+msgid "Times out in "
+msgstr "Expire dans "
+
+msgid " seconds."
+msgstr " secondes."
+
+msgid "Reverting in "
+msgstr "Retour en arrière dans "
+
+msgid " seconds"
+msgstr " secondes"
+
+msgid "Brightness"
+msgstr "Luminosité"
+
+msgid "Gamma"
+msgstr "Gamma"
+
+msgid "Contrast"
+msgstr "Contraste"
+
+msgid "Shadow Depth"
+msgstr "Profondeur des ombres"
+
+msgid "Paper White"
+msgstr "Blanc papier"
+
+msgid "Peak"
+msgstr "Pic"
+
+msgid "Strength"
+msgstr "Intensité"
+
+msgid "Curvature"
+msgstr "Courbure"
+
+msgid "Overscan"
+msgstr "Overscan"
+
+msgid "Scanlines"
+msgstr "LIGNES DE BALAYAGE"
+
+msgid "Scanline Scale"
+msgstr "Échelle des lignes"
+
+msgid "Scanline Thickness"
+msgstr "Épaisseur des lignes"
+
+msgid "Mask"
+msgstr "MASQUE"
+
+msgid "Mask Scale"
+msgstr "Échelle du masque"
+
+msgid "Vignette"
+msgstr "VIGNETTAGE"
+
+msgid "Vignette Size"
+msgstr "Taille du vignettage"
+
+msgid "Chroma Offset"
+msgstr "Décalage chromatique"
+
+msgid "Blend"
+msgstr "FONDU"
+
+msgid "Blend Radius"
+msgstr "Rayon du mélange"
+
+msgid "Noise"
+msgstr "Bruit"
+
+msgid "Flicker"
+msgstr "Scintillement"
+
+msgid "Glow"
+msgstr "Halo"
+
+msgid "Grey Levels"
+msgstr "Niveaux de gris"
+
+msgid "BLACK"
+msgstr "NOIR"
+
+msgid "WHITE"
+msgstr "BLANC"
+
+msgid "Fix Number Door Localization"
+msgstr "Corriger la localisation des portes à numéros"
+
+msgid "Use clockwise numerical ordering and show inset numbers over the original kanji buttons."
+msgstr "Utilise un ordre numérique horaire et affiche les chiffres incrustés sur les boutons kanji d'origine."
+
+# --- key_cnf.cpp / mikupan_controller.cpp (legacy ImGui binding panels) ---
+msgid "Finder Mode"
+msgstr "Mode Viseur"
+
+msgid "Normal Mode"
+msgstr "Mode Normal"
+
+msgid "Move / Aim Up"
+msgstr "Déplacer / Viser Haut"
+
+msgid "Move / Aim Down"
+msgstr "Déplacer / Viser Bas"
+
+msgid "Move / Aim Left"
+msgstr "Déplacer / Viser Gauche"
+
+msgid "Move / Aim Right"
+msgstr "Déplacer / Viser Droite"
+
+msgid "Menu"
+msgstr "Menu"
+
+msgid "Search / Obtain"
+msgstr "Chercher / Obtenir"
+
+msgid "Finder ON"
+msgstr "Viseur Activé"
+
+msgid "Special Functions"
+msgstr "Fonctions Spéciales"
+
+msgid "Eye View / L2"
+msgstr "Vue Subjective / L2"
+
+msgid "Shutter / R1"
+msgstr "Obturateur / R1"
+
+msgid "Eye View / R2"
+msgstr "Vue Subjective / R2"
+
+msgid "Pause"
+msgstr "Pause"
+
+msgid "Finder Aim Up"
+msgstr "Viser Haut (Viseur)"
+
+msgid "Finder Aim Down"
+msgstr "Viser Bas (Viseur)"
+
+msgid "Finder Aim Left"
+msgstr "Viser Gauche (Viseur)"
+
+msgid "Finder Aim Right"
+msgstr "Viser Droite (Viseur)"
+
+msgid "Turn Around"
+msgstr "Faire Demi-tour"
+
+msgid "Shutter"
+msgstr "Obturateur"
+
+msgid "Quick Turn"
+msgstr "Demi-tour Rapide"
+
+msgid "Finder OFF"
+msgstr "Viseur Désactivé"
+
+msgid "Finder Control / L2"
+msgstr "Contrôle Viseur / L2"
+
+msgid "Finder Control / R2"
+msgstr "Contrôle Viseur / R2"
+
+msgid "L1"
+msgstr "L1"
+
+msgid "L2"
+msgstr "L2"
+
+msgid "R1"
+msgstr "R1"
+
+msgid "R2"
+msgstr "R2"
+
+msgid "L3"
+msgstr "L3"
+
+msgid "R3"
+msgstr "R3"
+
+msgid "DPad Up"
+msgstr "Croix Haut"
+
+msgid "DPad Down"
+msgstr "Croix Bas"
+
+msgid "DPad Left"
+msgstr "Croix Gauche"
+
+msgid "DPad Right"
+msgstr "Croix Droite"
+
+msgid "Cross"
+msgstr "Croix"
+
+msgid "Circle"
+msgstr "Cercle"
+
+msgid "Start"
+msgstr "Start"
+
+msgid "R3 (Right Stick)"
+msgstr "R3 (Stick droit)"
+
+msgid "L3 (Left Stick)"
+msgstr "L3 (Stick gauche)"
+
+# --- mikupan_controller.cpp (Controller Mapping window, extended) ---
+msgid "Binding"
+msgstr "Assignation"
+
+msgid "Key"
+msgstr "Touche"
+
+msgid "Stick"
+msgstr "Stick"
+
+msgid "Axis"
+msgstr "Axe"
+
+msgid "Invert"
+msgstr "Inverser"
+
+msgid "Negative"
+msgstr "Négatif"
+
+msgid "Positive"
+msgstr "Positif"
+
+msgid "Target"
+msgstr "Cible"
+
+msgid "Default"
+msgstr "Défaut"
+
+msgid "DPad"
+msgstr "Croix"
+
+msgid "Live preview"
+msgstr "Aperçu en direct"
+
+msgid "Controller Mapping"
+msgstr "Configuration de la manette"
+
+msgid "Connected"
+msgstr "Connecté"
+
+msgid "Gamepad"
+msgstr "Manette"
+
+msgid "Movement & Aim"
+msgstr "Déplacement et Visée"
+
+msgid "Action Maps"
+msgstr "Cartes d'Actions"
+
+msgid "<not connected>"
+msgstr "<non connecté>"
+
+msgid "Auto (first available controller)"
+msgstr "Auto (première manette disponible)"
+
+msgid "Input device"
+msgstr "Périphérique d'entrée"
+
+msgid "<unknown controller>"
+msgstr "<manette inconnue>"
+
+msgid "Keyboard & Mouse"
+msgstr "Clavier et Souris"
+
+msgid "Guide"
+msgstr "Guide"
+
+msgid "Touchpad"
+msgstr "Pavé tactile"
+
+msgid "Misc 1"
+msgstr "Divers 1"
+
+msgid "Misc 2"
+msgstr "Divers 2"
+
+msgid "Misc 3"
+msgstr "Divers 3"
+
+msgid "Misc 4"
+msgstr "Divers 4"
+
+msgid "Misc 5"
+msgstr "Divers 5"
+
+msgid "Misc 6"
+msgstr "Divers 6"
+
+msgid "Left Paddle 1"
+msgstr "Palette gauche 1"
+
+msgid "Left Paddle 2"
+msgstr "Palette gauche 2"
+
+msgid "Right Paddle 1"
+msgstr "Palette droite 1"
+
+msgid "Right Paddle 2"
+msgstr "Palette droite 2"
+
+msgid "Select / Back"
+msgstr "Select / Back"
+
+msgid "Left Stick (L3)"
+msgstr "Stick gauche (L3)"
+
+msgid "Right Stick (R3)"
+msgstr "Stick droit (R3)"
+
+msgid "Y / Triangle"
+msgstr "Y / Triangle"
+
+msgid "A / Cross"
+msgstr "A / Cross"
+
+msgid "X / Square"
+msgstr "X / Square"
+
+msgid "B / Circle"
+msgstr "B / Circle"
+
+msgid "Unknown Button"
+msgstr "Bouton inconnu"
+
+msgid "No controller connected."
+msgstr "Aucune manette connectée."
+
+msgid "No controller connected. Connect one to remap gamepad bindings."
+msgstr "Aucune manette connectée. Connectez-en une pour réattribuer les touches."
+
+msgid "Click a binding, then press a button on your controller. 'x' clears it."
+msgstr "Cliquez sur une assignation, puis appuyez sur un bouton de votre manette. 'x' l'efface."
+
+msgid "Always active alongside the controller. Click a binding, then press a key. 'x' clears it."
+msgstr "Toujours actif en plus de la manette. Cliquez sur une assignation, puis appuyez sur une touche. 'x' l'efface."
+
+msgid "Click an axis, then move a stick on your controller. 'x' clears it."
+msgstr "Cliquez sur un axe, puis bougez un stick de votre manette. 'x' l'efface."
+
+msgid "No controller connected. Connect one to remap stick axes."
+msgstr "Aucune manette connectée. Connectez-en une pour réattribuer les axes des sticks."
+
+msgid "Always active alongside the controller. Each axis is driven to its extremes by a negative and a positive key. Click a key to rebind it, 'x' clears it."
+msgstr "Toujours actif en plus de la manette. Chaque axe est poussé à ses extrêmes par une touche négative et une positive. Cliquez sur une touche pour la réassigner, 'x' l'efface."
+
+msgid "Enable custom action profile"
+msgstr "Activer le profil d'action personnalisé"
+
+msgid "Normal movement"
+msgstr "Déplacement normal"
+
+msgid "Reverse finder vertical aim"
+msgstr "Inverser la visée verticale du viseur"
+
+msgid "Swap finder sticks"
+msgstr "Inverser les sticks du viseur"
+
+msgid "On (default): left stick / WASD move, right stick / mouse aim. Off: classic (left stick aims, right stick moves)."
+msgstr "Activé (par défaut) : stick gauche / WASD déplace, stick droit / souris vise. Désactivé : classique (le stick gauche vise, le stick droit déplace)."
+
+msgid "D-Pad quick film swap"
+msgstr "Changement rapide de pellicule (croix)"
+
+msgid "Use D-Pad Up / Down in finder mode to switch film.\nD-Pad finder aim is disabled while enabled."
+msgstr "Utilisez Haut / Bas de la croix en mode viseur pour changer de pellicule.\nLa visée à la croix est désactivée quand cette option est active."
+
+msgid "Mirror Stone HUD icon"
+msgstr "Icône HUD de la Pierre Miroir"
+
+msgid "Shows a small Mirror Stone box next to the filament. It stays visible even when you do not have one."
+msgstr "Affiche une petite icône de pierre miroir à côté du filament. Elle reste visible même si vous n'en avez pas."
+
+msgid "Reset custom profile"
+msgstr "Réinitialiser le profil personnalisé"
+
+msgid "(keeps the custom profile enabled state)"
+msgstr "(conserve l'état d'activation du profil personnalisé)"
+
+msgid "Finder Mouse Look"
+msgstr "Visée à la souris du viseur"
+
+msgid "Aim the first-person finder with the mouse. Always active (independent of the custom profile above)."
+msgstr "Visez avec le viseur à la première personne à l'aide de la souris. Toujours actif (indépendamment du profil personnalisé ci-dessus)."
+
+msgid "Enable finder mouse look"
+msgstr "Activer la visée à la souris du viseur"
+
+msgid "Mouse sensitivity"
+msgstr "Sensibilité de la souris"
+
+msgid "Vertical aim follows the \"Reverse finder vertical aim\" option above."
+msgstr "La visée verticale suit l'option « Inverser la visée verticale du viseur » ci-dessus."
+
+msgid "Advanced: remap which in-game action each button triggers, separately for normal and finder mode."
+msgstr "Avancé : réattribuez quelle action en jeu chaque bouton déclenche, séparément pour le mode normal et le mode viseur."
+
+msgid "Normal Mode Actions"
+msgstr "Actions du Mode Normal"
+
+msgid "Finder Mode Actions"
+msgstr "Actions du Mode Viseur"
+
+msgid "Reset all input settings"
+msgstr "Réinitialiser tous les réglages d'entrée"
+
+msgid "Keyboard/mouse and controller are always active together; this selects which bindings to edit below."
+msgstr "Le clavier/souris et la manette sont toujours actifs ensemble ; ceci sélectionne les assignations à modifier ci-dessous."
+
+msgid "Press input... (Esc)"
+msgstr "Appuyez sur une entrée... (Échap)"
+
+
+# --- outgame/title.cpp ---
+msgid "PRESS   TO LEAVE"
+msgstr "APPUYEZ   POUR QUITTER"
+
+# --- mikupan_rml_options.cpp (options revamp) ---
+msgid "Scanline Strength"
+msgstr "Intensité des lignes"
+
+msgid "Mask Strength"
+msgstr "Intensité du masque"
+
+msgid "Vignette Strength"
+msgstr "Intensité du vignettage"
+
+msgid "Blend Strength"
+msgstr "Intensité du mélange"
+
+msgid "Options"
+msgstr "Options"
+
+msgid "Game"
+msgstr "Jeu"
+
+msgid "Keyboard"
+msgstr "Clavier"
+
+msgid "Picture"
+msgstr "Image"
+
+msgid "HDR"
+msgstr "HDR"
+
+msgid "Camera Obscura"
+msgstr "Camera Obscura"
+
+msgid "Aspect Ratio"
+msgstr "Format d'image"
+
+msgid "Auto fills the window and widens the view to its sides. Original keeps the PS2's 640x448 frame; a fixed ratio adds bars where the window differs."
+msgstr "Auto remplit la fenêtre et élargit la vue sur les côtés. Original garde le cadre 640x448 de la PS2 ; un format fixe ajoute des bandes là où la fenêtre diffère."
+
+msgid "Auto"
+msgstr "Auto"
+
+msgid "Original (PS2)"
+msgstr "Original (PS2)"
+
+msgid "Custom"
+msgstr "Personnalisé"
+
+msgid "Custom Ratio"
+msgstr "Format personnalisé"
+
+msgid "Width over height, for Custom."
+msgstr "Largeur divisée par la hauteur, pour Personnalisé."
+
+msgid "The game is drawn at"
+msgstr "Le jeu est rendu en"
+
+msgid "How bright the game's white is in HDR, in nits."
+msgstr "Luminosité du blanc du jeu en HDR, en nits."
+
+msgid "Peak Brightness"
+msgstr "Luminosité de crête"
+
+msgid "The brightest the picture may go in HDR, in nits."
+msgstr "La luminosité maximale de l'image en HDR, en nits."
+
+msgid "Restart the game to apply."
+msgstr "Redémarrez le jeu pour appliquer."
+
+msgid "Off while the render resolution is above the window's."
+msgstr "Désactivé tant que la résolution de rendu dépasse celle de la fenêtre."
+
+msgid "The filter is on."
+msgstr "Le filtre est activé."
+
+msgid "The filter is off."
+msgstr "Le filtre est désactivé."
+
+msgid "Overlay Theme"
+msgstr "Thème de l'overlay"
+
+msgid "Colour palette of the ImGui overlay."
+msgstr "Palette de couleurs de l'overlay ImGui."
+
+msgid "Overlay Font Scale"
+msgstr "Taille du texte de l'overlay"
+
+msgid "Text size of the ImGui overlay."
+msgstr "Taille du texte de l'overlay ImGui."
+
+msgid "Select it to browse; a change applies on the next launch."
+msgstr "Sélectionnez-le pour parcourir ; un changement s'applique au prochain lancement."
+
+msgid "Not set"
+msgstr "Non défini"
+
+msgid "Objective walks Miku where you push, as the camera sees it. Subjective turns her and walks forward."
+msgstr "Objectif fait marcher Miku dans la direction poussée, vue par la caméra. Subjectif la fait tourner et avancer."
+
+msgid "Classic aims the Camera Obscura with the left stick, Modern with the right."
+msgstr "Classique vise avec la Camera Obscura au stick gauche, Moderne au stick droit."
+
+msgid "Use D-Pad Up / Down in finder mode to switch film. D-Pad finder aim is disabled while enabled."
+msgstr "Utilise Haut / Bas de la croix en mode viseur pour changer de pellicule. La visée à la croix est alors désactivée."
+
+msgid "Hold raises the Camera Obscura while the button is held; Toggle raises and lowers it with each press."
+msgstr "Maintenir lève la Camera Obscura tant que le bouton est enfoncé ; Basculer la lève et la baisse à chaque pression."
+
+msgid "Let the controller shake when the game calls for it."
+msgstr "Fait vibrer la manette quand le jeu le demande."
+
+msgid "Reverse this stick axis on the controller."
+msgstr "Inverse cet axe de stick sur la manette."
+
+msgid "Restore"
+msgstr "Restaurer"
+
+msgid "Restore every control and binding to its default?"
+msgstr "Rétablir toutes les commandes et assignations par défaut ?"
+
+msgid "Select it, then press the input to bind to it."
+msgstr "Sélectionnez-la, puis appuyez sur l'entrée à lui assigner."
+
+msgid "Select it, then press a key, mouse button or the scroll wheel."
+msgstr "Sélectionnez-la, puis appuyez sur une touche, un bouton de souris ou la molette."
+
+msgid "Select it, then move a stick to bind its axis."
+msgstr "Sélectionnez-le, puis bougez un stick pour assigner son axe."
+
+msgid "Press a key, mouse button, or scroll wheel..."
+msgstr "Appuyez sur une touche, un bouton de souris ou la molette..."
+
+msgid "Press a key..."
+msgstr "Appuyez sur une touche..."
+
+msgid "Press a controller button or trigger..."
+msgstr "Appuyez sur un bouton ou une gâchette de la manette..."
+
+msgid "Move a controller stick..."
+msgstr "Bougez un stick de la manette..."
+
+msgid "Raise it until the darkest step of the ramp just parts from black."
+msgstr "Augmentez-la jusqu'à ce que le palier le plus sombre se détache tout juste du noir."
+
+msgid "Lifts or deepens the mid-tones."
+msgstr "Éclaircit ou assombrit les tons moyens."
+
+msgid "Spread between the darkest and lightest tones."
+msgstr "Écart entre les tons les plus sombres et les plus clairs."
+
+msgid "How dark the shadows cast in the rooms are."
+msgstr "L'obscurité des ombres projetées dans les pièces."
+
+msgid "Put every value back to its default."
+msgstr "Remet chaque valeur à sa valeur par défaut."
+
+msgid "Done"
+msgstr "Terminé"
+
+msgid "Keep these values. Back puts them all back as they were."
+msgstr "Garde ces valeurs. Retour les remet toutes comme avant."
+
+msgid "Run the picture through the CRT filter."
+msgstr "Fait passer l'image par le filtre CRT."
+
+msgid "Keep this display setting?"
+msgstr "Garder ce réglage d'affichage ?"
+
+msgid "The settings could not be saved."
+msgstr "Les réglages n'ont pas pu être enregistrés."
+
+msgid "Leave anyway?"
+msgstr "Quitter quand même ?"
+
+msgid "Confirm to apply."
+msgstr "Confirmez pour appliquer."
+
+msgid "(Not available with the current settings.)"
+msgstr "(Indisponible avec les réglages actuels.)"
+
+msgid "Enter"
+msgstr "Entrée"
+
+msgid "Del"
+msgstr "Suppr"
+
+msgid "Confirm"
+msgstr "Confirmer"
+
+msgid "Section"
+msgstr "Section"
+
+msgid "Unbind"
+msgstr "Effacer"
+
+msgid "White"
+msgstr "Blanc"
+
+msgid "Use HD Fonts when available"
+msgstr "Utiliser les polices HD si disponibles"
+
+msgid "Use matching HD font textures when installed; otherwise use the original fonts."
+msgstr "Utiliser les textures de polices HD correspondantes si elles sont installées ; sinon, utiliser les polices originales."
+
+# --- mikupan_rml_options.cpp / mikupan_undub.cpp (Special: undub) ---
+msgid "Special"
+msgstr "Spécial"
+
+msgid "Undub"
+msgstr "Undub"
+
+msgid "Japanese Undub"
+msgstr "Undub japonais"
+
+msgid "Play the Japanese voices, sound effects and movies, and Miku's original model, from your Japanese disc. Applies the next time MikuPan starts."
+msgstr "Utilise les voix, les effets sonores et les vidéos japonais, ainsi que le modèle original de Miku, depuis votre disque japonais. S'applique au prochain démarrage de MikuPan."
+
+msgid "Japanese Disc"
+msgstr "Disque japonais"
+
+msgid "The disc image of Zero (Japan, SLPS-25074), or IMG_HD.BIN in a folder holding the disc's files."
+msgstr "L'image disque de Zero (Japon, SLPS-25074), ou IMG_HD.BIN dans un dossier contenant les fichiers du disque."
+
+msgid "Restart MikuPan to apply the change."
+msgstr "Redémarrez MikuPan pour appliquer la modification."
+
+msgid "Playing the Japanese voices, sound effects, movies and Miku's original model."
+msgstr "Voix, effets sonores et vidéos japonais et modèle original de Miku actifs."
+
+msgid "Select the Japanese disc to play the undub."
+msgstr "Sélectionnez le disque japonais pour jouer en undub."
+
+msgid "That is not the Japanese release of the game (Zero, SLPS-25074)."
+msgstr "Ce n'est pas la version japonaise du jeu (Zero, SLPS-25074)."
+
+msgid "The Japanese disc is incomplete. Select it again."
+msgstr "Le disque japonais est incomplet. Sélectionnez-le à nouveau."
+
+msgid "Select the Japanese disc image, or IMG_HD.BIN in a folder that holds the disc's files."
+msgstr "Sélectionnez l'image disque japonaise, ou IMG_HD.BIN dans un dossier contenant les fichiers du disque."
+
+msgid "The game data could not be read."
+msgstr "Les données du jeu n'ont pas pu être lues."
+
+msgid "The game data is too large to add the Japanese disc to."
+msgstr "Les données du jeu sont trop volumineuses pour y ajouter le disque japonais."
+
+msgid "The undub does not know this release."
+msgstr "L'undub ne connaît pas cette version du jeu."
+
+msgid "The path of that disc is too long."
+msgstr "Le chemin de ce disque est trop long."
+
+msgid "Miku's original model could not be prepared, so the undub is off."
+msgstr "Le modèle original de Miku n'a pas pu être préparé ; l'undub est désactivé."
+
+msgid "That disc image could not be opened."
+msgstr "Cette image disque n'a pas pu être ouverte."
+
+msgid "That file is not a complete disc image."
+msgstr "Ce fichier n'est pas une image disque complète."
+
+# --- game data (mikupan_file.cpp, mikupan_rml_options.cpp) ---
+msgid "Disc Image"
+msgstr "Image disque"
+
+msgid "The disc image of the game to play, Fatal Frame (NTSC-U) or Project Zero (PAL)."
+msgstr "L'image disque du jeu à lancer, Fatal Frame (NTSC-U) ou Project Zero (PAL)."
+
+msgid "That disc image is not Fatal Frame (NTSC-U) or Project Zero (PAL)."
+msgstr "Cette image disque n'est ni Fatal Frame (NTSC-U) ni Project Zero (PAL)."
+
+msgid "The path of that file is too long."
+msgstr "Le chemin de ce fichier est trop long."
+# --- gyro aiming (mikupan_rml_options.cpp / mikupan_controller.cpp) ---
+msgid "Gyro"
+msgstr "Gyroscope"
+
+msgid "Finder Gyro"
+msgstr "Gyroscope du viseur"
+
+msgid "Gyro Aiming"
+msgstr "Visée gyroscopique"
+
+msgid "Aim the raised Camera Obscura by moving the controller, alongside the stick."
+msgstr "Visez avec la Camera Obscura en bougeant la manette, en complément du stick."
+
+msgid "No controller is connected."
+msgstr "Aucune manette n'est connectée."
+
+msgid "This controller has no gyro."
+msgstr "Cette manette n'a pas de gyroscope."
+
+msgid "Learning its drift: set it down and keep it still."
+msgstr "Apprentissage de la dérive : posez la manette immobile."
+
+msgid "Its drift is learned whenever it lies still."
+msgstr "La dérive est apprise lorsque la manette reste immobile."
+
+msgid "Gyro Sensitivity"
+msgstr "Sensibilité gyroscopique"
+
+msgid "1.00x turns the view as far as the controller turns."
+msgstr "À 1,00×, la vue tourne autant que la manette."
+
+msgid "Turn With"
+msgstr "Tourner avec"
+
+msgid "Yaw: point the controller left and right. Roll: tip it sideways like a wheel."
+msgstr "Lacet : tourner la manette à gauche/droite. Roulis : l'incliner comme un volant."
+
+msgid "Yaw"
+msgstr "Lacet"
+
+msgid "Roll"
+msgstr "Roulis"
+
+msgid "Pitch"
+msgstr "Tangage"
+
+msgid "Invert Gyro X"
+msgstr "Inverser X gyroscopique"
+
+msgid "Invert Gyro Y"
+msgstr "Inverser Y gyroscopique"
+
+msgid "Swap left and right."
+msgstr "Inverser gauche et droite."
+
+msgid "Swap up and down."
+msgstr "Inverser haut et bas."
+
+msgid "Recalibrate Gyro"
+msgstr "Recalibrer le gyroscope"
+
+msgid "Forget the learned drift; set the controller down and keep it still to learn it again."
+msgstr "Effacer la dérive apprise. Posez la manette immobile pour la recalibrer."
+
+msgid "Recalibrate"
+msgstr "Recalibrer"
+
+msgid "Reset Gyro"
+msgstr "Réinitialiser le gyroscope"
+
+msgid "Gyro aiming back to its defaults."
+msgstr "Rétablir la visée gyroscopique par défaut."
+
+# --- Vita options ---
+msgid "Frame Rate"
+msgstr "Images/s"
+
+msgid "Uncapped"
+msgstr "Sans limite"
+
+msgid "30 FPS"
+msgstr "30 FPS"
+
+msgid "60 FPS (Experimental)"
+msgstr "60 FPS (expérimental)"
+
+msgid "30 FPS is recommended. Experimental 60 FPS tries to catch up after missed frames. Uncapped slows the game in heavy scenes."
+msgstr "30 FPS recommandé. Le mode 60 FPS expérimental tente de rattraper les retards. Sans limite, le jeu ralentit dans les scènes chargées."
+
+msgid "Show FPS"
+msgstr "Afficher les FPS"
+
+msgid "Show the frame rate in the top-left corner."
+msgstr "Affiche le nombre d’images par seconde en haut à gauche."
+
+msgid "D-Pad"
+msgstr "Croix dir."
+
+msgid "Left Stick"
+msgstr "Stick gauche"
+
+msgid "Reverse this stick axis."
+msgstr "Inverse cet axe du stick."
+
+msgid "Aim the Camera Obscura by moving the console."
+msgstr "Visez avec la Camera Obscura en bougeant la console."
+
+msgid "Lay the console flat and keep it still."
+msgstr "Posez la console à plat et ne la bougez pas."
+
+msgid "Drift is learned whenever the console is still."
+msgstr "La dérive est mesurée lorsque la console reste immobile."
+
+msgid "1.00x turns the view as far as the console turns."
+msgstr "À 1,00×, la vue tourne autant que la console."
+
+msgid "Yaw: point the console left and right. Roll: tip it sideways like a wheel."
+msgstr "Lacet : tournez la console à gauche ou à droite. Roulis : inclinez-la comme un volant."
+
+msgid "Forget the learned drift. Lay the console flat and keep it still to learn it again."
+msgstr "Efface la dérive mesurée. Posez la console à plat sans la bouger pour la recalibrer."
+
+msgid "Restore all controls."
+msgstr "Rétablit les commandes par défaut."
+
+msgid "L"
+msgstr "L"
+
+msgid "R"
+msgstr "R"
+
+msgid "L2 (external controller)"
+msgstr "L2 (manette externe)"
+
+msgid "R2 (external controller)"
+msgstr "R2 (manette externe)"
+
+msgid "L3 (external controller)"
+msgstr "L3 (manette externe)"
+
+msgid "R3 (external controller)"
+msgstr "R3 (manette externe)"
+
+msgid "Esc"
+msgstr "Échap"
+
+# --- Vita undub ---
+msgid "Search"
+msgstr "Chercher"
+
+msgid "Searches ux0:data/MikuPan/undub/ for the disc image of Zero (Japan, SLPS-25074), or for its IMG_HD.BIN and IMG_BD.BIN."
+msgstr "Cherche dans ux0:data/MikuPan/undub/ l’image disque de Zero (Japon, SLPS-25074) ou ses fichiers IMG_HD.BIN et IMG_BD.BIN."
+
+msgid "Put the Japanese disc image, or its IMG_HD.BIN and IMG_BD.BIN, in ux0:data/MikuPan/undub/ and search again."
+msgstr "Placez l’image du disque japonais, ou ses fichiers IMG_HD.BIN et IMG_BD.BIN, dans ux0:data/MikuPan/undub/ et relancez la recherche."
+
+msgid "IMG_TEX_EU_UNDUB.BIN is missing or was baked from other data. Bake it with desktop MikuPan from the same game data and Japanese disc, and copy it to ux0:data/MikuPan/. The undub is off."
+msgstr "IMG_TEX_EU_UNDUB.BIN est absent ou a été généré à partir d’autres données. Générez-le avec la version ordinateur de MikuPan à partir des mêmes données du jeu et du même disque japonais, puis copiez-le dans ux0:data/MikuPan/. L’undub est désactivé."
+
+msgid "IMG_TEX_UNDUB.BIN is missing or was baked from other data. Bake it with desktop MikuPan from the same game data and Japanese disc, and copy it to ux0:data/MikuPan/. The undub is off."
+msgstr "IMG_TEX_UNDUB.BIN est absent ou a été généré à partir d’autres données. Générez-le avec la version ordinateur de MikuPan à partir des mêmes données du jeu et du même disque japonais, puis copiez-le dans ux0:data/MikuPan/. L’undub est désactivé."
+
+# --- Vita Save/Load footer ---
+msgid "Back: Triangle"
+msgstr "Retour : Triangle"
+
+msgid "Move: D-Pad / Stick&#160;&#160;&#160; Select: Cross"
+msgstr "Déplacer : Croix dir. / Stick&#160;&#160;&#160; Valider : Croix"
+
+# --- Vita data setup ---
+msgid "Game Data Required"
+msgstr "Données du jeu requises"
+
+msgid "or"
+msgstr "ou"
+
+msgid "Browse..."
+msgstr "Parcourir…"
+
+msgid "MikuPan plays Fatal Frame (NTSC-U) and Project Zero (PAL)."
+msgstr "MikuPan prend en charge Fatal Frame (NTSC-U) et Project Zero (PAL)."
+
+msgid "Use a disc image of the game. It is read as it is, so nothing is copied, and the cutscenes come with it."
+msgstr "Utilisez une image disque du jeu. Elle est lue directement, sans copie, et contient les cinématiques."
+
+msgid "Use IMG_HD.BIN from the disc. If IMG_BD.BIN sits beside it, that one is found too."
+msgstr "Utilisez le fichier IMG_HD.BIN du disque. Si IMG_BD.BIN est dans le même dossier, il sera détecté aussi."
+
+msgid "Use IMG_BD.BIN from the disc. Cutscenes play if the MOVIE folders sit beside it."
+msgstr "Utilisez le fichier IMG_BD.BIN du disque. Les cinématiques sont lues si les dossiers MOVIE se trouvent au même endroit."
+
+msgid "Leave MikuPan."
+msgstr "Quittez MikuPan."
+
+msgid "Place the game data in ux0:data/MikuPan/."
+msgstr "Placez les données du jeu dans ux0:data/MikuPan/."
+
+msgid "The saved disc image could not be read. Select it again."
+msgstr "Impossible de lire l’image disque enregistrée. Sélectionnez-la de nouveau."
+
+msgid "The game data that was found is not Fatal Frame (NTSC-U) or Project Zero (PAL)."
+msgstr "Les données trouvées ne proviennent ni de Fatal Frame (NTSC-U), ni de Project Zero (PAL)."
+
+msgid "IMG_HD.BIN and IMG_BD.BIN do not belong together, or one is incomplete."
+msgstr "Les fichiers IMG_HD.BIN et IMG_BD.BIN ne vont pas ensemble, ou l’un d’eux est incomplet."
+
+msgid "That IMG_HD.BIN is not from Fatal Frame (NTSC-U) or Project Zero (PAL)."
+msgstr "Ce fichier IMG_HD.BIN ne provient ni de Fatal Frame (NTSC-U), ni de Project Zero (PAL)."
+
+msgid "That file could not be read."
+msgstr "Impossible de lire ce fichier."
+
+msgid "That file is not IMG_BD.BIN."
+msgstr "Ce fichier n’est pas IMG_BD.BIN."

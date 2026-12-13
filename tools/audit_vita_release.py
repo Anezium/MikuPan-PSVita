@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Read-only, offline content checks for the two MikuPan Vita packages.
+
+Example: python3 tools/audit_vita_release.py --root . --eu foo.vpk --us bar.vpk
+Accept a build directory with MikuPanVita.vpk or the VPK itself.
+An optional --previous PATH can be repeated to compare older bubble IDs.
+Produces a JSON inventory on stdout. Exit 1 for a mismatch, 2 for bad input.
+Checks the agreed file inventory and the contents of the SDK-produced
+executable. Does not certify provenance or model distribution rights.
+"""
+import argparse
+import collections
+import hashlib
+import json
+from pathlib import Path
+import re
+import stat
+import struct
+import sys
+import zipfile
+import zlib
+
+SHADERS = """bbox_v clear_f clear_v finder_blur_composite_f finder_blur_f
+finder_blur_prefilter_f finder_dither_boost_f heat_haze_f
+heat_deform_color_f heat_pair_f heat_particle_color_f postprocess_invert128_f untex_positive_f
+mesh_0x12_amb_v
+mesh_0x12_diff_v mesh_0x12_diffflat_v mesh_0x12_par_v mesh_0x12_parflat_v mesh_0x12_v
+mesh_0x2_diff_v mesh_0x2_diffflat_v mesh_0x2_par_v mesh_0x2_parflat_v mesh_0x2_v
+mesh_0xA_diff_v mesh_0xA_diffflat_v mesh_0xA_par_v mesh_0xA_parflat_v mesh_0xA_v
+mesh_cutout_f mesh_cutout_fast_f mesh_cutout_spot1_f mesh_cutout_spot2_f
+mesh_cutout_spot2du_f mesh_cutout_spot2su_f mesh_cutout_spot_f mesh_mirror_f
+mesh_opaque_f mesh_opaque_fast_f mesh_opaque_spot1_f mesh_opaque_spot2_f
+mesh_opaque_spot2du_f mesh_opaque_spot2su_f mesh_opaque_spot_f mesh_shadow_caster_f
+postprocess_band_f postprocess_f postprocess_fast_f postprocess_negative_f
+shadow_recv_f shadow_recv_v shadow_sil_f shadow_sil_v sprite_alpha_f
+sprite_cutout_f sprite_f sprite_fast_f sprite_v untex_f untex_v""".split()
+FONTS = ["C059-Roman.ttf", "URW Chancery L Medium Italic U.ttf", "LICENSE", "COPYING",
+         "FONT-SOURCES.txt", "URW-Chancery-L-COPYING", "URW-Chancery-L-LICENSE"]
+SFO = "sce_sys/param.sfo"
+EXPECTED = {"EU": ("PZEROEU01", "Project Zero"), "US": ("FFVSUS001", "Fatal Frame Vita US")}
+SUBTITLES = "resources/text/english_subtitles.po"
+# V29 and BD7 have identical EU presentation files. The US package used
+# the system bubble. The images are supplied separately from the source.
+LIVEAREA = {
+    "sce_sys/icon0.png": "0d73158e3350b0190134b99d6adb75abc4a86ff1329c6d81f91c9bf8f62071b1",
+    "sce_sys/livearea/contents/bg.png": "485b7d8fcb8e72c75709b3f325636cdb6b8df6cf0838f85a85c2a9e0d29287fb",
+    "sce_sys/livearea/contents/startup.png": "9bc4dd7744b893dc4ad8f5931c30c9ee8a35234de5a89cbc3e5aa11da09d92b8",
+    "sce_sys/livearea/contents/template.xml": "92d95f5c9276ef89cd34ef25c6578431bfe74418245dc233cbfffcb7e4ed0500",
+}
+HOST_PATH = re.compile(rb"(?:/Users/|/home/|/private/var/|/Volumes/|/opt/homebrew/|/mnt/[a-z]/|[a-zA-Z]:[\\/]Users[\\/])[^\x00-\x1f]{1,384}", re.I)
+MAX_BYTES = 64 * 1024 * 1024
+
+
+def allowed(region):
+    files = {"eboot.bin", SFO, "resources/mikupan.png"}
+    files.update("shaders/" + name + ".gxp" for name in SHADERS)
+    files.update("resources/fonts/" + name for name in FONTS)
+    files.update("resources/lang/" + lang + ".po" for lang in ("fr", "it", "es", "de"))
+    files.update("resources/title/eu/" + name + ".png" for name in "title back_1 back_1_glow back_2 back_3".split())
+    files.update("resources/rml/images/" + name + ".png" for name in "rule cursor_glow cursor_bar grain vignette".split())
+    files.update("resources/rml/" + page + "." + ext
+                 for page in "title data_setup options mode_select save_load save_point".split()
+                 for ext in ("rml", "rcss"))
+    files.add("resources/rml/message_box.rcss")
+    if region == "EU":
+        files.add(SUBTITLES)
+        files.update(LIVEAREA)
+    return files
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def parse_sfo(data):
+    magic, version, kstart, dstart, n = struct.unpack_from("<4sIIII", data)
+    require(magic == b"\0PSF" and 20 + 16 * n <= kstart <= dstart <= len(data), "invalid metadata table")
+    values = {}
+    for i in range(n):
+        pos, kind, size, capacity, offset = struct.unpack_from("<HHIII", data, 20 + 16*i)
+        end = data.find(b"\0", kstart + pos, dstart)
+        require(kstart + pos < end and size <= capacity and dstart + offset + capacity <= len(data),
+                "inconsistent metadata bounds")
+        key = data[kstart+pos:end].decode("ascii")
+        require(key not in values, "duplicate metadata field")
+        value = data[dstart+offset:dstart+offset+size]
+        if kind == 0x204:
+            require(value.endswith(b"\0"), "truncated metadata field")
+            values[key] = value.rstrip(b"\0").decode("utf-8")
+        elif kind == 0x404:
+            values[key], = struct.unpack("<I", value)
+        else:
+            values[key] = value.hex()
+    return values
+
+
+def linked_segments(data):
+    """Read the zlib-compressed segments from our VitaSDK build in memory."""
+    require(data[:4] == b"SCE\0", "expected VitaSDK SELF")
+    elf, phdr = struct.unpack_from("<QQ", data, 0x40)
+    table, = struct.unpack_from("<Q", data, 0x58)
+    require(data[elf:elf+6] == b"\x7fELF\x01\x01", "expected SDK ELF32 header")
+    phsize, count = struct.unpack_from("<HH", data, elf + 42)
+    require(phsize == 32 and 1 <= count <= 16, "unrecognized SDK program headers")
+    remaining = MAX_BYTES
+    for i in range(count):
+        size, = struct.unpack_from("<I", data, phdr + i * phsize + 16)
+        start, length, packing, state = struct.unpack_from("<4Q", data, table + i * 32)
+        require(size <= remaining and start + length <= len(data) and state == 2,
+                "unexpected SDK segment bounds or format")
+        payload = data[start:start+length]
+        if packing == 2:
+            stream = zlib.decompressobj()
+            payload = stream.decompress(payload, size+1)
+            require(stream.eof and not stream.unused_data, "incomplete SDK segment")
+        else:
+            require(packing == 1, "unsupported SDK compression")
+        require(len(payload) == size, "SDK segment size mismatch")
+        remaining -= size
+        yield i, payload
+
+
+def path_hits(blob):
+    # Report the file basename only. Never copy absolute host paths to the report.
+    return sorted({re.split(rb"[\\/]", match)[-1].decode("ascii", "replace") for match in HOST_PATH.findall(blob)})
+
+
+def check_names(names, region):
+    names = list(names)
+    counts = collections.Counter(name.casefold() for name in names)
+    errors = ["duplicate " + key for key, n in counts.items() if n > 1]
+    errors += ["unexpected " + name for name in sorted(set(names) - allowed(region))]
+    errors += ["missing " + name for name in sorted(allowed(region) - set(names))]
+    return errors
+
+
+def vpk_path(path):
+    return path / "MikuPanVita.vpk" if path.is_dir() else path
+
+
+def file_hash(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def jp_windows(root):
+    source = root / "engine/MikuPan/src/data_eu/subtitles_jp_timing.h"
+    text = source.read_text(encoding="utf-8").split("kJapaneseSubtitleTracks", 1)[0]
+    cues = re.findall(r"^\s*\{(\d+),\s*(\d+)\},", text, re.M)
+    declared = re.search(r"std::array<SubtitleTimingWindow,\s*(\d+)>", text)
+    require(cues and declared and len(cues) == int(declared[1]), "incomplete JP subtitle table")
+    return b"".join(struct.pack("<II", int(a), int(b)) for a, b in cues)
+
+
+def inspect(path, region, root, version, previous):
+    path = vpk_path(path)
+    errors = []
+    members = {}
+    segments = []
+    result = {"sha256": file_hash(path.read_bytes()), "bytes": path.stat().st_size,
+              "members": members, "errors": errors, "segments": segments}
+    with zipfile.ZipFile(path) as archive:
+        errors.extend(check_names(archive.namelist(), region))
+        result["files"] = len(archive.infolist())
+        result["unpacked_bytes"] = sum(rec.file_size for rec in archive.infolist())
+        require(result["unpacked_bytes"] < MAX_BYTES, "unexpected VPK size")
+        if archive.comment:
+            errors.append("unexpected ZIP comment")
+        for rec in archive.infolist():
+            name = rec.filename
+            payload = archive.read(rec)
+            digest = file_hash(payload)
+            members[name] = {"sha256": digest, "bytes": len(payload)}
+            if rec.comment or stat.S_ISLNK(rec.external_attr >> 16):
+                errors.append("unexpected metadata " + name)
+            if name not in allowed(region):
+                continue
+            if name == SFO:
+                result["sfo"] = fields = parse_sfo(payload)
+                exp_id, title = EXPECTED[region]
+                for key, target in (("TITLE_ID", exp_id), ("TITLE", title), ("APP_VER", version), ("ATTRIBUTE2", 12)):
+                    if fields.get(key) != target:
+                        errors.append("unexpected " + key)
+                result["older_bubbles_with_same_id"] = [
+                    prev for prev in previous if prev["title_id"] == fields["TITLE_ID"]]
+            elif name == "eboot.bin":
+                timing = jp_windows(root) if region == "EU" else None
+                has_experimental = False
+                for i, body in linked_segments(payload):
+                    found = path_hits(body)
+                    if timing and timing in body:
+                        result["japanese_subtitle_windows"] = len(timing) // 8
+                        result["japanese_subtitle_sha256"] = file_hash(timing)
+                    has_experimental |= b"60 FPS (Experimental)\0" in body
+                    segments.append({"index": i, "bytes": len(body), "host_path_basenames": found})
+                    if found:
+                        errors.append("personal build path in eboot segment " + str(i))
+                if timing and "japanese_subtitle_windows" not in result:
+                    errors.append("JP subtitle timings missing or stale in EU executable")
+                if not has_experimental:
+                    errors.append("experimental frame-rate option missing")
+                sibling = path.parent / name
+                if sibling.is_file() and sibling.read_bytes() != payload:
+                    errors.append("external eboot.bin differs from VPK")
+            elif name in LIVEAREA:
+                if LIVEAREA[name] != digest:
+                    errors.append("LiveArea differs from the approved release " + name)
+            else:
+                ref = root / ("vita" if name.startswith("shaders/") else "engine/MikuPan") / name
+                if not ref.is_file() or file_hash(ref.read_bytes()) != digest:
+                    errors.append("source bytes differ " + name)
+            if path_hits(payload):
+                errors.append("personal path in " + name)
+    return result
+
+
+def compare(pair):
+    eu, us = pair["EU"]["members"], pair["US"]["members"]
+    common = set(eu) & set(us)
+    independent = common - {"eboot.bin", SFO}
+    return ["region-independent contents differ " + n for n in sorted(independent) if eu[n] != us[n]]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path("."))
+    parser.add_argument("--eu", type=Path)
+    parser.add_argument("--us", type=Path)
+    parser.add_argument("--previous", action="append", type=Path, default=[])
+    parser.add_argument("--version", default="01.00")
+    args = parser.parse_args()
+    packages = {}
+    if not (args.eu or args.us):
+        parser.error("supply at least one of --eu or --us")
+    older = []
+    for path in args.previous:
+        with zipfile.ZipFile(vpk_path(path)) as pkg:
+            fields = parse_sfo(pkg.read(SFO))
+        older.append({"file": path.name, "title_id": fields["TITLE_ID"], "app_ver": fields["APP_VER"]})
+    for region, file in (("EU", args.eu), ("US", args.us)):
+        if file:
+            packages[region] = inspect(file, region, args.root, args.version, older)
+    issues = compare(packages) if len(packages) == 2 else []
+    print(json.dumps({"packages": packages, "pair_errors": issues}, sort_keys=True, indent=2))
+    return int(bool(issues or any(pkg["errors"] for pkg in packages.values())))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, KeyError, OSError, zipfile.BadZipFile, struct.error, zlib.error) as error:
+        print("Cannot complete VPK inventory: " + str(error), file=sys.stderr)
+        sys.exit(2)
+

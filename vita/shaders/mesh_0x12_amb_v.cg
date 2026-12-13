@@ -1,0 +1,34 @@
+void main(
+    float3 aPos : POSITION,
+    float3 aNormal : NORMAL,
+    float2 aUV : TEXCOORD0,
+    float3 aColor : COLOR,
+    uniform float4x4 uMvp,
+    uniform float4x4 uModelView,
+    uniform float4 uNormalMat[3],
+    uniform float4 uFog,
+    uniform float4 uAmbient,
+    float4 out vPos : POSITION,
+    float2 out vUV : TEXCOORD0,
+    half4 out vLitColor : TEXCOORD1,
+    half3 out vNormalVS : TEXCOORD4,
+    float3 out vViewPos : TEXCOORD5)
+{
+    float4 localPos = float4(aPos, 1.0f);
+    float4 clip = mul(localPos, uMvp);
+    clip.z = clip.z * 0.5f + clip.w * 0.5f;
+    vPos = clip;
+    vUV = aUV;
+
+    float3 nRaw = aNormal.x * uNormalMat[0].xyz + aNormal.y * uNormalMat[1].xyz + aNormal.z * uNormalMat[2].xyz;
+    float nLen2 = dot(nRaw, nRaw);
+    float3 N = (nLen2 > 1e-12f) ? (nRaw * rsqrt(nLen2)) : float3(0.0f, 0.0f, 1.0f);
+
+    float4 mvPos = mul(localPos, uModelView);
+    float3 lit = aColor + uAmbient.rgb;
+
+    float fogRaw = uFog.w / max(-mvPos.z, 1e-4f) + uFog.z;
+    vLitColor = (half4)float4(lit, clamp(fogRaw, -4.0f, 4.0f));
+    vNormalVS = (half3)N;
+    vViewPos = mvPos.xyz;
+}

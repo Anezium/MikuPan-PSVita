@@ -14,12 +14,20 @@ from pathlib import Path
 PORT_ROOT = Path(__file__).resolve().parent.parent
 SHADER_DIR = PORT_ROOT / "vita" / "shaders"
 TOOL_SRC = PORT_ROOT / "tools" / "shadertool"
-BUILD_DIR = Path(os.environ.get("FFV_SHADERTOOL_BUILD", str(REPO_ROOT / "build-shadertool")))
-EMU_ROOT = Path(os.environ.get("VITA3K_ROOT", str(Path.home() / "vita3k")))
+BUILD_DIR = Path(os.environ.get("FFV_SHADER_BUILD_DIR", Path.home() / "vita-j0/fatal-frame/build/shadertool"))
+EMU_ROOT = Path(os.environ.get("FFV_VITA3K_ROOT", Path.home() / "vita-j0/madness-spike/amr-vita3k"))
 TITLE_ID = "FFVSSH001"
-VITASDK = Path(os.environ.get("VITASDK", "/usr/local/vitasdk"))
+VITASDK = Path(os.environ.get("VITASDK", Path.home() / "vitasdk"))
 
-OPAQUE_MUST_NOT_DISCARD = {"clear_f", "sprite_fast_f", "mesh_opaque_fast_f", "mesh_opaque_spot1_f", "mesh_opaque_spot_f", "mesh_opaque_f", "shadow_sil_f", "postprocess_fast_f", "postprocess_f"}
+OPAQUE_MUST_NOT_DISCARD = {"clear_f", "sprite_fast_f", "mesh_opaque_fast_f", "mesh_opaque_spot1_f", "mesh_opaque_spot2_f", "mesh_opaque_spot_f", "mesh_opaque_f", "shadow_sil_f", "postprocess_fast_f", "postprocess_f"}
+OPAQUE_MUST_NOT_DISCARD.update({"finder_blur_prefilter_f", "finder_blur_composite_f",
+                                "finder_dither_boost_f", "postprocess_negative_f", "postprocess_band_f"})
+OPAQUE_MUST_NOT_DISCARD.update({"untex_positive_f", "postprocess_invert128_f"})
+OPAQUE_MUST_NOT_DISCARD.update({"heat_pair_f"})
+OPAQUE_MUST_NOT_DISCARD.update({
+    "mesh_opaque_spot2du_f",
+    "mesh_opaque_spot2su_f",
+})
 
 
 def sha256_file(p: Path) -> str:

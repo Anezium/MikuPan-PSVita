@@ -216,7 +216,7 @@ One helper (`MikuPan_AtomicWriteFile`): write `name.tmp` + flush/fsync + close, 
 - **Startup markers** (synced to `ux0:data/MikuPan/logs/boot.log` + mirrored to `PrincessLog`): `boot`, `main_entry`, `startup`, `sysmodule`, `io_wrap`, `mem` (logs free user/CDRAM/phycont + heap), `ilp32_tests`, `sdl_init`, `gpu_init`, `shaders`, `fs_probe`, `engine_start`, `first_tick`, `frame`, `swap`.
 - **Watchdog thread**: Runs only when `ux0:data/MikuPan/run_diag.flag` exists, so normal play does not write to the memory card every 2 s. Starts before SDL/GXM with its own `sceIo` descriptor; updates `ux0:data/MikuPan/logs/watchdog.txt` every 2 s and logs `stall after <marker>` after 10 s without progress (disarmed cleanly during intentional waits/suspend).
 - **`startup.txt`**: Read via `sceIo` before SDL/GXM (`gpu=null|gxm`, `ilp32_tests=1`, `heap_mb`, `frames=<n>`, `census=1`, `audio=0|1`, `msaa`, `scale`).
-- **Hardware etiquette**: Reserve `/Users/anezium/vita-j0/madness-spike/CONSOLE-SHARED-SLOT.md` before any device action, restore/read-back owner state afterward, never reboot with USB plugged in, never trust Vita3K for timing, visibility buffers, P8/BC rendering, card I/O, or suspend.
+- **Hardware etiquette**: Reserve the shared bench before any device action, restore/read-back owner state afterward, never reboot with USB plugged in, never trust Vita3K for timing, visibility buffers, P8/BC rendering, card I/O, or suspend.
 
 ### 6.2 Spike 1 — Representative Full-Engine Null Build, Boot & CPU Truth
 **Goal**: Link the real single-region US engine + real RmlUi + real private FFmpeg + SDL3 video + standalone GXM boot presenter against `mikupan_gpu_null.cpp`, prove ELF/BSS/RX/ILP32/suspend health, and measure real 444 MHz CPU tick cost.

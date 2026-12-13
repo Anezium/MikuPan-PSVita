@@ -1,0 +1,15 @@
+// The band vertices carry screen UVs. Keep the per-pixel transform of
+// the original shader before sampling the auxiliary negative image.
+float4 main(
+    float2 vUV : TEXCOORD0,
+    float4 vColor : TEXCOORD2,
+    uniform sampler2D uTexture,
+    uniform float4 uPhotoNegativeContentRect)
+{
+    float2 suv = (vUV - uPhotoNegativeContentRect.xy) /
+                 max(uPhotoNegativeContentRect.zw - uPhotoNegativeContentRect.xy, float2(0.0001f, 0.0001f));
+    float3 neg_src = tex2D(uTexture, saturate(suv)).rgb * vColor.rgb;
+    float3 neg = saturate(float3(96.0f / 255.0f, 96.0f / 255.0f, 96.0f / 255.0f) - neg_src);
+    return float4(neg, 1.0f);
+}
+

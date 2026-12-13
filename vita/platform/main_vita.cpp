@@ -438,7 +438,7 @@ static void SetVitaStartupPath(char (&path)[N], const char *fallback)
 extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frames);
 extern "C" void MikuPan_GxmLogHeaps(const char *tag);
 extern "C" unsigned int MikuPan_GxmTakeLateFlips(void);
-extern "C" void MikuPan_GxmStartTraceGpu(void);
+extern "C" void MikuPan_GxmStartTraceGpu(int scene_markers);
 #endif
 extern "C" void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames);
 
@@ -609,11 +609,13 @@ int main(int argc, char **argv)
             const uint64_t perf_freq = SDL_GetPerformanceFrequency();
 #if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
             const bool trace_enabled = cfg.frame_trace || MikuPan_AutotestWantsTrace();
-            const bool trace_ok = trace_enabled && MikuPan_TraceInit(perf_freq);
+            const bool trace_ok = trace_enabled && MikuPan_TraceInit(perf_freq, cfg.gpu_scene_markers);
             if (trace_ok)
-                MikuPan_GxmStartTraceGpu();
+                MikuPan_GxmStartTraceGpu(cfg.gpu_scene_markers);
             else if (trace_enabled)
                 MikuPan_DiagLog("frametrace allocation failed");
+            else if (cfg.gpu_scene_markers)
+                MikuPan_DiagLog("gpu_scene_markers inactive without frame tracing");
 #endif
             MikuPan_DiagStartDeferred();
             uint32_t seen_resume_epoch = MikuPan_PowerGetResumeEpoch();

@@ -19,6 +19,7 @@ set(SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../vita/shaders")
 set(SHADER_FILES
   clear_v clear_f
   sprite_v sprite_fast_f sprite_f sprite_alpha_f heat_haze_f finder_blur_f
+  finder_blur_prefilter_f finder_blur_composite_f finder_dither_boost_f
   untex_v untex_f
   bbox_v
   mesh_0x2_v mesh_0xA_v mesh_0x12_v
@@ -28,6 +29,17 @@ set(SHADER_FILES
   shadow_sil_v shadow_sil_f
   shadow_recv_v shadow_recv_f
   postprocess_fast_f postprocess_f
+  mesh_opaque_spot2_f mesh_cutout_spot2_f sprite_cutout_f postprocess_negative_f
+  postprocess_band_f
+  untex_positive_f postprocess_invert128_f
+  heat_deform_color_f heat_particle_color_f heat_pair_f
+  mesh_0x12_amb_v
+  mesh_0x2_par_v mesh_0xA_par_v mesh_0x12_par_v
+  mesh_0x2_parflat_v mesh_0xA_parflat_v mesh_0x12_parflat_v
+  mesh_0x2_diff_v mesh_0xA_diff_v mesh_0x12_diff_v
+  mesh_0x2_diffflat_v mesh_0xA_diffflat_v mesh_0x12_diffflat_v
+  mesh_opaque_spot2du_f mesh_cutout_spot2du_f
+  mesh_opaque_spot2su_f mesh_cutout_spot2su_f
 )
 
 set(VPK_FILE_ARGS "")

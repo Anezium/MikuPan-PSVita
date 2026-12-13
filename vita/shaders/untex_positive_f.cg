@@ -1,0 +1,6 @@
+/* Finite positive alpha at all four vertices, W=1, no fixed alpha.
+ * Preserve the original interpolated value, even for a flat alpha. */
+float4 main(float4 vColor : TEXCOORD0)
+{
+    return vColor;
+}

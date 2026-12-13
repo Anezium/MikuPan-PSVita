@@ -1,0 +1,59 @@
+/* Keep the generic spotlight shader's half-precision direction, cone test
+ * and accumulation order. Constant indices avoid its dynamic three-light
+ * loop. The two cone parameters and power share a float4. */
+half3 ApplySpot(half3 lightCol, half3 normal, float3 L, half3 direction,
+                half3 diffuse, half3 specular, float3 params)
+{
+    float dist2 = dot(L, L);
+    float inv_dist = rsqrt(max(dist2, 1e-6f));
+    half3 Ldir = (half3)(L * inv_dist);
+    half cd = max(dot(Ldir, direction), 0.0h);
+    half cos2 = cd * cd;
+    if (cos2 > (half)params.x)
+    {
+        half gate = saturate((cos2 - (half)params.x) * (half)params.y);
+        half NdotL = max(dot(normal, Ldir), 0.0h);
+        half intensity = min((half)(NdotL * params.z * inv_dist), 1.0h);
+        half s2 = intensity * intensity;
+        half s4 = s2 * s2;
+        half spec = s4 * s4;
+        lightCol += (diffuse * intensity + specular * spec) * gate;
+    }
+    return lightCol;
+}
+
+half4 main(
+    float2 vUV : TEXCOORD0,
+    half4 vLitColor : TEXCOORD1,
+    half3 vNormalVS : TEXCOORD4,
+    float3 vViewPos : TEXCOORD5,
+    uniform sampler2D uTexture,
+    uniform float4 uFog,
+    uniform half4 uFogColor,
+    uniform half4 uBwAlpha,
+    uniform float4 uSpotPos[2],
+    uniform half4 uSpotDir[2],
+    uniform half4 uSpotDiff[2],
+    uniform half4 uSpotSpec[2],
+    uniform float4 uSpotInt[2])
+{
+    half4 texel = (half4)tex2D(uTexture, vUV);
+    half3 tex = texel.rgb;
+    half g = dot(tex, half3(0.3333h, 0.3333h, 0.3333h));
+    tex = lerp(tex, half3(g, g, g), uBwAlpha.y);
+
+    half3 lightCol = ApplySpot(vLitColor.rgb, vNormalVS, uSpotPos[0].xyz - vViewPos,
+                               uSpotDir[0].xyz, uSpotDiff[0].rgb, uSpotSpec[0].rgb, uSpotInt[0].xyz);
+    lightCol = ApplySpot(lightCol, vNormalVS, uSpotPos[1].xyz - vViewPos,
+                         uSpotDir[1].xyz, uSpotDiff[1].rgb, uSpotSpec[1].rgb, uSpotInt[1].xyz);
+
+    half lg = dot(lightCol, half3(0.3333h, 0.3333h, 0.3333h));
+    lightCol = lerp(lightCol, half3(lg, lg, lg), uBwAlpha.x);
+
+    half3 col = saturate(saturate(lightCol) * tex * 1.9921875h);
+    half fogFactor = clamp(vLitColor.w, (half)uFog.x, (half)uFog.y);
+    col = lerp(uFogColor.rgb, col, fogFactor);
+    /* Same alpha as mesh_opaque_f without fixed alpha, so this program is
+     * also correct when the draw keeps GS blending enabled. */
+    return half4(col, texel.a * saturate(uBwAlpha.z));
+}

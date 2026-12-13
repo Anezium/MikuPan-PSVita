@@ -17,11 +17,38 @@ endif()
 set(MIKUPAN_PLATFORM "${_default_platform}" CACHE STRING "Target platform: vita or host")
 set(MIKUPAN_REGION "US" CACHE STRING "Single compiled region: US or EU")
 set(MIKUPAN_GPU_BACKEND "null" CACHE STRING "GPU backend: null (Spike 1) or gxm (Spike 2+)")
-option(MIKUPAN_VITA_PERF_PROFILE "Per-draw and per-mesh timers" ON)
+set(_default_perf_profile ON)
+set(_default_render_lto OFF)
+if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+    set(_default_perf_profile OFF)
+endif()
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND MIKUPAN_PLATFORM STREQUAL "vita"
+   AND MIKUPAN_GPU_BACKEND STREQUAL "gxm")
+    set(_default_render_lto ON)
+endif()
+option(MIKUPAN_VITA_GRID_READ_DEPTH_ONLY "Do not force a depth store for read-only screen-copy grids" ON)
+option(MIKUPAN_VITA_PERF_PROFILE "Per-draw, per-sprite and per-mesh timers" ${_default_perf_profile})
+option(MIKUPAN_VITA_COMPACT_SCENE "Render the GXM scene at 576x320" OFF)
+set(_default_native_scene OFF)
+if(MIKUPAN_PLATFORM STREQUAL "vita" AND MIKUPAN_GPU_BACKEND STREQUAL "gxm"
+   AND NOT MIKUPAN_VITA_COMPACT_SCENE)
+    set(_default_native_scene ON)
+endif()
+option(MIKUPAN_VITA_NATIVE_SCENE "Render the GXM scene at the Vita display size (960x544)" ${_default_native_scene})
+if(MIKUPAN_VITA_COMPACT_SCENE AND MIKUPAN_VITA_NATIVE_SCENE)
+    message(FATAL_ERROR "Select only one GXM scene size: compact or native")
+endif()
+option(MIKUPAN_VITA_RENDER_LTO "Use VitaSDK link-time optimization for the GXM render path" ${_default_render_lto})
+option(MIKUPAN_VITA_GRID_TILE_COPY "Refresh only changed tiles after an isolated parts grid" ON)
+option(MIKUPAN_VITA_SHORT_MESH_VS "Use specialised vertex programs for meshes without point lights" ON)
+option(MIKUPAN_VITA_MESH_REFRESH "Revalidate persistent mesh buffers after lighting changes" ON)
+option(MIKUPAN_VITA_INDEX_ACTORS "Share exact weighted vertices within a character draw" OFF)
+option(MIKUPAN_VITA_PACKED_PRESETS "Interleave immutable preset geometry in the GXM cache" OFF)
+option(MIKUPAN_VITA_EXTEND_PRESET_RUNS "Merge adjacent preset layouts with identical render state" OFF)
 set(MIKUPAN_SANITIZE "" CACHE STRING "Host sanitizers, e.g. address,undefined")
 set(FFV_DEPS_DIR "$ENV{HOME}/vita-j0/fatal-frame/deps" CACHE PATH "Out-of-tree pinned dependency cache")
 set(MIKUPAN_VITA_LIVEAREA_DIR "$ENV{HOME}/vita-j0/fatal-frame/livearea" CACHE PATH "Out-of-tree LiveArea art, one subfolder per region (eu/, us/)")
-set(MIKUPAN_RW_PIN "0x81780000" CACHE STRING "Explicit .init_array start address for Vita ELF (RX end + >=256 KiB)")
+set(MIKUPAN_RW_PIN "0x817c0000" CACHE STRING "Explicit .init_array start address for Vita ELF (RX end + >=256 KiB)")
 
 if(NOT MIKUPAN_REGION STREQUAL "US" AND NOT MIKUPAN_REGION STREQUAL "EU")
     message(FATAL_ERROR "MIKUPAN_REGION must be US or EU, got '${MIKUPAN_REGION}'")
@@ -44,6 +71,16 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
         set(VITASDK_DIR "$ENV{HOME}/vitasdk")
     else()
         set(VITASDK_DIR "$ENV{VITASDK}")
+    endif()
+    # Assertions and logging can embed __FILE__ even in stripped executables.
+    # Keep paths useful to maintainers without exporting the builder's home.
+    file(REAL_PATH "${PORT_ROOT}" _source_root)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_compile_options(
+            "-ffile-prefix-map=${_source_root}=."
+            "-ffile-prefix-map=${CMAKE_BINARY_DIR}=build"
+            "-ffile-prefix-map=${FFV_DEPS_DIR}=deps"
+            "-ffile-prefix-map=${VITASDK_DIR}=vitasdk")
     endif()
     execute_process(
         COMMAND grep -rnw u_long "${VITASDK_DIR}/arm-vita-eabi/include"
@@ -162,15 +199,23 @@ target_compile_options(vita_imgui_stub PRIVATE -ffunction-sections -fdata-sectio
 
 # --- Build version header ----------------------------------------------------
 set(MIKUPAN_VERSION_HEADER "${GENERATED_DIR}/mikupan_version.h")
-add_custom_target(mikupan_version
-    COMMAND ${CMAKE_COMMAND}
-        -DSRC=${UPSTREAM_ROOT}/cmake/mikupan_version.h.in
-        -DDST=${MIKUPAN_VERSION_HEADER}
-        -DGIT_DIR=${UPSTREAM_ROOT}
-        -P ${UPSTREAM_ROOT}/cmake/GenerateVersion.cmake
-    BYPRODUCTS "${MIKUPAN_VERSION_HEADER}"
-    COMMENT "Generating mikupan_version.h"
-)
+set(MIKUPAN_VITA_VERSION_FILE "" CACHE FILEPATH "Optional version header from the matching Vita source archive")
+if(MIKUPAN_VITA_VERSION_FILE)
+    add_custom_target(mikupan_version
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MIKUPAN_VITA_VERSION_FILE}" "${MIKUPAN_VERSION_HEADER}"
+        BYPRODUCTS "${MIKUPAN_VERSION_HEADER}"
+        VERBATIM)
+else()
+    add_custom_target(mikupan_version
+        COMMAND ${CMAKE_COMMAND}
+            -DSRC=${UPSTREAM_ROOT}/cmake/mikupan_version.h.in
+            -DDST=${MIKUPAN_VERSION_HEADER}
+            -DGIT_DIR=${UPSTREAM_ROOT}
+            -P ${UPSTREAM_ROOT}/cmake/GenerateVersion.cmake
+        BYPRODUCTS "${MIKUPAN_VERSION_HEADER}"
+        COMMENT "Generating mikupan_version.h"
+        VERBATIM)
+endif()
 
 # --- Shared source list (filtered for Vita/Null) -----------------------------
 include("${UPSTREAM_ROOT}/cmake/mikupan_sources.cmake")
@@ -236,6 +281,18 @@ add_custom_target(engine_data_headers DEPENDS ${_data_outputs})
 set(ENGINE_LIB "MikuPan${MIKUPAN_REGION}")
 if(MIKUPAN_PLATFORM STREQUAL "vita" AND MIKUPAN_GPU_BACKEND STREQUAL "gxm")
     set(FFV_GPU_BACKEND_SRC "${CMAKE_CURRENT_SOURCE_DIR}/gpu_gxm/mikupan_gpu_gxm.cpp")
+    if(MIKUPAN_VITA_GRID_READ_DEPTH_ONLY)
+        set_property(SOURCE "${FFV_GPU_BACKEND_SRC}" APPEND PROPERTY COMPILE_DEFINITIONS MIKUPAN_VITA_GRID_READ_DEPTH_ONLY=1)
+    endif()
+    if(NOT MIKUPAN_VITA_SHORT_MESH_VS)
+        set_property(SOURCE "${FFV_GPU_BACKEND_SRC}" APPEND PROPERTY COMPILE_DEFINITIONS MIKUPAN_VITA_BASE_MESH_VS=1)
+    endif()
+    if(MIKUPAN_VITA_COMPACT_SCENE)
+        set_property(SOURCE "${FFV_GPU_BACKEND_SRC}" APPEND PROPERTY COMPILE_DEFINITIONS MIKUPAN_VITA_COMPACT_SCENE=1)
+    elseif(MIKUPAN_VITA_NATIVE_SCENE)
+        set_property(SOURCE "${FFV_GPU_BACKEND_SRC}" "${UPSTREAM_ROOT}/src/mikupan/mikupan_utils.cpp"
+                     APPEND PROPERTY COMPILE_DEFINITIONS MIKUPAN_VITA_NATIVE_SCENE=1)
+    endif()
 else()
     set(FFV_GPU_BACKEND_SRC "${CMAKE_CURRENT_SOURCE_DIR}/gpu_null/mikupan_gpu_null.cpp")
 endif()
@@ -406,6 +463,47 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
 
     if(MIKUPAN_GPU_BACKEND STREQUAL "gxm")
         target_compile_definitions(${HOST_EXEC_NAME} PRIVATE MIKUPAN_USE_GXM_BACKEND=1)
+        target_compile_definitions(${ENGINE_LIB} PRIVATE MIKUPAN_USE_GXM_BACKEND=1)
+        if(MIKUPAN_VITA_GRID_TILE_COPY)
+            target_compile_definitions(${HOST_EXEC_NAME} PRIVATE MIKUPAN_VITA_GRID_TILE_COPY=1)
+            target_compile_definitions(${ENGINE_LIB} PRIVATE MIKUPAN_VITA_GRID_TILE_COPY=1)
+        endif()
+        if(MIKUPAN_VITA_MESH_REFRESH)
+            target_compile_definitions(${ENGINE_LIB} PUBLIC MIKUPAN_VITA_MESH_REFRESH=1)
+            if(MIKUPAN_VITA_INDEX_ACTORS)
+                target_compile_definitions(${ENGINE_LIB} PUBLIC MIKUPAN_VITA_INDEX_ACTORS=1)
+            endif()
+            if(MIKUPAN_VITA_PACKED_PRESETS)
+                target_compile_definitions(${ENGINE_LIB} PUBLIC MIKUPAN_VITA_PACKED_PRESETS=1)
+            endif()
+            if(MIKUPAN_VITA_EXTEND_PRESET_RUNS)
+                target_compile_definitions(${ENGINE_LIB} PUBLIC MIKUPAN_VITA_EXTEND_PRESET_RUNS=1)
+            endif()
+        endif()
+        if(MIKUPAN_VITA_RENDER_LTO)
+            # Keep link-time optimization local to the render path. Fat objects
+            # retain native code for archive inspection and tools/check_vita_image.py.
+            set(_render_lto_sources
+                "${FFV_GPU_BACKEND_SRC}"
+                "${UPSTREAM_ROOT}/sdk/sce/libvu0.cpp"
+                "${UPSTREAM_ROOT}/src/mikupan/mikupan_memory.cpp"
+                "${UPSTREAM_ROOT}/src/mikupan/gameplay/mikupan_graph3d_compat.cpp")
+            foreach(_unit gra3d libsg sgcam sgdma sglib sglight sgsu sgsup shadow)
+                list(APPEND _render_lto_sources "${UPSTREAM_ROOT}/src/graphics/graph3d/${_unit}.cpp")
+            endforeach()
+            foreach(_unit accessory mdlact mime motion)
+                list(APPEND _render_lto_sources "${UPSTREAM_ROOT}/src/graphics/motion/${_unit}.cpp")
+            endforeach()
+            foreach(_unit baked_texture camera lighting mesh_render meshcache pipeline profiler renderer shadow sprite)
+                list(APPEND _render_lto_sources "${UPSTREAM_ROOT}/src/mikupan/rendering/mikupan_${_unit}.cpp")
+            endforeach()
+            set_property(SOURCE ${_render_lto_sources} APPEND PROPERTY COMPILE_OPTIONS
+                -flto=5 -ffat-lto-objects)
+            target_link_options(${HOST_EXEC_NAME} PRIVATE
+                -flto=5 -O2 -fsigned-char -fno-strict-aliasing -fwrapv
+                -fno-delete-null-pointer-checks -fno-fast-math -fno-trapping-math
+                -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard)
+        endif()
     endif()
 
     include("${VITASDK_DIR}/share/vita.cmake" REQUIRED)
@@ -417,12 +515,13 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
         set(VITA_APP_NAME "Fatal Frame Vita US")
     endif()
     set(VITA_VERSION "01.00")
+    # Keep the on-screen port version in step with the installed package.
+    string(REGEX REPLACE "^0" "" _port_version "${VITA_VERSION}")
+    set_property(SOURCE "${UPSTREAM_ROOT}/src/mikupan/ui/mikupan_rml_title.cpp"
+                 APPEND PROPERTY COMPILE_DEFINITIONS MIKUPAN_VITA_PORT_VERSION="${_port_version}")
     set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
 
-    # New Vita attribution changes by Anezium under AGPL 7(b). See /NOTICE.
-    set(_vpk_extra_files
-        FILE "${PORT_ROOT}/LICENSE" LICENSE
-        FILE "${PORT_ROOT}/NOTICE" NOTICE)
+    set(_vpk_extra_files "")
     if(MIKUPAN_GPU_BACKEND STREQUAL "gxm")
         file(GLOB _gxp_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.gxp")
         foreach(_gxp IN LISTS _gxp_files)
@@ -520,8 +619,13 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
     )
 else()
     if(MIKUPAN_SANITIZE)
-        target_compile_options(${ENGINE_LIB} PRIVATE "-fsanitize=${MIKUPAN_SANITIZE}" -fno-omit-frame-pointer)
-        target_compile_options(${HOST_EXEC_NAME} PRIVATE "-fsanitize=${MIKUPAN_SANITIZE}" -fno-omit-frame-pointer)
+        # All C++ libraries sharing STL containers need matching sanitizer
+        # annotations. Mixing them trips libc++ checks while loading RmlUi.
+        foreach(_target IN ITEMS ${ENGINE_LIB} ${HOST_EXEC_NAME} rmlui_core rmlui_debugger spdlog)
+            if(TARGET ${_target})
+                target_compile_options(${_target} PRIVATE "-fsanitize=${MIKUPAN_SANITIZE}" -fno-omit-frame-pointer)
+            endif()
+        endforeach()
         target_link_options(${HOST_EXEC_NAME} PRIVATE "-fsanitize=${MIKUPAN_SANITIZE}")
     endif()
     if(NOT MSVC)

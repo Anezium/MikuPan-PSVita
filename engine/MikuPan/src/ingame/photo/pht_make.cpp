@@ -1,0 +1,2960 @@
+#include "mikupan/mikupan_region.h"
+#ifdef MIKUPAN_USE_GXM_BACKEND
+#include <SDL3/SDL_thread.h>
+#endif
+#include "pht_make.h"
+#include "common.h"
+#include "enums.h"
+#include "typedefs.h"
+
+#include "ee/kernel.h"
+#include "sce/libgraph.h"
+
+#include "graphics/graph2d/compress.h"
+#undef N
+#undef F
+#undef BUF_SIZE
+#include "graphics/graph2d/effect.h"
+#include "graphics/graph2d/effect_scr.h"
+#include "graphics/graph2d/effect_sub.h"
+#include "graphics/graph2d/g2d_debug.h"
+#include "graphics/graph2d/message.h"
+#include "graphics/graph2d/tim2.h"
+#include "graphics/graph2d/tim2_new.h"
+#include "graphics/graph3d/sglib.h"
+#include "mikupan/debug/mikupan_logging_c.h"
+#include "mikupan/gameplay/mikupan_photo_capture.h"
+#include "mikupan/gameplay/mikupan_photo_hint.h"
+#include "mikupan/rendering/mikupan_renderer.h"
+#include "ingame/map/furn_spe/furn_spe.h"
+#include "ingame/menu/ig_album.h"
+#include "ingame/menu/ig_glst.h"
+#include "ingame/menu/ig_menu.h"
+#include "ingame/menu/ig_rank.h"
+#include "ingame/photo/photo.h"
+#include "ingame/plyr/plyr_ctl.h" // FModeScreenEffect
+#include "main/glob.h"
+
+#define INCLUDING_FROM_PHT_MAKE_C
+#include "ingame/map/furn_ctl.h"// SetFurnAttrEve
+
+#include <string.h>
+#undef INCLUDING_FROM_PHT_MAKE_C
+
+#define PHT_MAKE_BUFFER_SIZE 0x18010
+
+MIKUPAN_NAMESPACE_BEGIN
+#include "data/hintdat.h" // SPRT_DAT hintdat[];
+#include "data/hintreadat.h" // SPRT_DAT hintreadat[];
+#include "data/pazene_load_tbl.h" // int pazene_load_tbl[];
+
+
+
+int frm_type = 2;
+int ers_type = 1;
+
+#define PI 3.1415927f
+
+void InitPhotoMake()
+{
+    hint_2d = 0;
+    hint_rea = 0;
+    hint_3d = 0;
+    hint_3d_num = hint_2d_num = 0;
+    pic_save_flag = 0;
+    pht_finder_off = 0;
+}
+
+static void CopyScreenSourceToBuffer(int addr, int szfl, int src_addr,
+                                     int mx, int my, int mw, int mh)
+{
+    int *data_i;
+    short int *data_o;
+    int x;
+    int y;
+    int oneli;
+    int onelo;
+    u_int un;
+    int myy;
+    int mhh;
+
+    myy = my / 2;// because of interlacing
+    mhh = mh / 2;// because of interlacing
+
+    oneli = 640;
+    onelo = (((mw - 1) / 64) + 1)
+            * 64;// ceiling to a multiple of 64 (if mw > 0) => DMA alignment?
+
+    data_i = (int *)GetEmptyBuffer(0);
+
+    if (szfl != 0)
+    {
+        *(int *) MikuPan_GetHostAddress(addr) = 0x18000;
+
+        data_o = (short *) (MikuPan_GetHostAddress(addr) + 16);
+    }
+    else
+    {
+        data_o = (short *) MikuPan_GetHostAddress(addr);
+    }
+
+    LocalCopyLtoBD(src_addr, data_i);
+
+    {
+        const unsigned char *dbg_px = (const unsigned char *) data_i;
+        long long dbg_sum = 0;
+        int dbg_n = 0;
+        for (int dy = 0; dy < mhh; dy += 8)
+        {
+            for (int dx = 0; dx < mw; dx += 8)
+            {
+                const unsigned char *p =
+                    dbg_px + ((long long) ((mx + dx) + (myy + dy) * oneli)) * 4;
+                dbg_sum += p[0] + p[1] + p[2];
+                dbg_n++;
+            }
+        }
+        info_log("[DIAG] photo capture read: avg_rgb=%lld src=0x%x region=%d,%d %dx%d count=%d",
+                 dbg_n ? dbg_sum / ((long long) dbg_n * 3) : -1,
+                 src_addr, mx, my, mw, mh, (int) sys_wrk.count);
+    }
+
+    // reads a 32-bit pixel and writes a 16-bit pixel for a rectangle (mx,my) of size (mw,mh)
+    for (y = 0; y < mhh; y++)
+    {
+        for (x = 0; x < mw; x++)
+        {
+            un = *(u_int *) (data_i + mx + x + (myy + y) * oneli);// 0xAARRGGBB
+
+            *(short *) (data_o + x
+                        + y * onelo) =// Converts 32-bit RGB to 16-bit PSMCT16
+                0x8000 |// alpha (1 bit, 1 = opaque, 0 = transparent)
+                ((un >> 9) & 0x7C00)
+                |// Red   → bits 10–14 -> equivalent to: (((un >> 16) & 0xFF) >> 3) << 10
+                ((un >> 6) & 0x03E0)
+                |// Green → bits 5–9   -> equivalent to: (((un >>  8) & 0xFF) >> 3) <<  5
+                ((un >> 3)
+                 & 0x001F);// Blue  → bits 0–4   -> equivalent to: (((un >>  0) & 0xFF) >> 3) <<  0
+            // extracts a rectangular region from a 640-wide framebuffer and converts it from 32-bit color to 16-bit PSMCT16 (A RRRRR GGGGG BBBBB) format, aligned to 64-pixel rows
+        }
+    }
+}
+
+void CopyScreenToBuffer(int addr, int szfl, int mx, int my, int mw, int mh)
+{
+    CopyScreenSourceToBuffer(addr, szfl, ((sys_wrk.count + 1) & 1) * 0x8c0,
+                             mx, my, mw, mh);
+}
+
+void DrawPhotoBuffer(u_int pri, int addr, int szfl, int x, int y, int szw,
+                     int szh, int mszw, int mszh, int ftype, u_char alp,
+                     int ztype)
+{
+    u_long128 *data_i;
+    int dbw;
+    sceGsLoadImage gs_limage;
+    float fh;
+    float xx;
+    float yy;
+    SPRITE_DATA sd = {
+        .g_GsTex0 =
+            {
+                          .TBP0 = 0,
+                          .TBW = 0,
+                          .PSM = 2,
+                         .TW = 0,
+                         .TH = 0,
+                         .TCC = 0,
+                         .TFX = 0,
+                         .CBP = 0,
+                         .CPSM = 0,
+                         .CSM = 0,
+                         .CSA = 0,
+                         .CLD = 1,
+                          },
+        .g_nTexSizeW = 0,
+        .g_nTexSizeH = 0,
+        .g_bMipmapLv = 0,
+        .g_GsMiptbp1 = 0,
+        .g_GsMiptbp2 = 0,
+        .pos_x = 0.0f,
+        .pos_y = 0.0f,
+        .pos_z = 0,
+        .size_w = 0.0f,
+        .size_h = 0.0f,
+        .scale_w = 1.0f,
+        .scale_h = 1.0f,
+        .clamp_u = 0,
+        .clamp_v = 0,
+        .rot_center = 0,
+        .angle = 0.0f,
+        .r = 0x80,
+        .g = 0x80,
+        .b = 0x80,
+        .alpha = 0x80,
+        .mask = 0,
+    };
+    DRAW_ENV de = {
+        .tex1 = SCE_GS_SET_TEX1_1(1, 0, SCE_GS_LINEAR,
+                                  SCE_GS_LINEAR_MIPMAP_LINEAR, 0, 0, 0),
+        .alpha = SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                    SCE_GS_ALPHA_AS, SCE_GS_ALPHA_CD, 0),
+        .zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 1),
+        .test = SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_ALWAYS, 0, SCE_GS_AFAIL_KEEP,
+                                  0, 0, 1, SCE_GS_DEPTH_GEQUAL),
+        .clamp = SCE_GS_SET_CLAMP_1(SCE_GS_CLAMP, SCE_GS_CLAMP, 0, 0, 0, 0),
+        .prim = SCE_GIF_SET_TAG(
+            1, SCE_GS_TRUE, SCE_GS_TRUE,
+            SCE_GS_SET_PRIM(SCE_GS_PRIM_SPRITE, 0, 1, 0, 1, 0, 1, 0, 0),
+            SCE_GIF_PACKED, 5),
+    };
+    float fw;// not in STAB
+
+    if (ztype != 0)
+    {
+        de.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 0);
+        de.test =
+            SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_ALWAYS, 0, SCE_GS_AFAIL_KEEP, 0,
+                              0, 1, SCE_GS_DEPTH_GEQUAL);
+    }
+    else
+    {
+        de.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 1);
+        de.test =
+            SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_ALWAYS, 0, SCE_GS_AFAIL_KEEP, 0,
+                              0, 1, SCE_GS_DEPTH_ALWAYS);
+    }
+
+    xx = (x - 320.0f) - 1.0f;
+    yy = (y - 224.0f) - 1.0f;
+
+    dbw = (((mszw - 1) / 64) + 1);
+
+    if (szfl != 0)
+    {
+        data_i = (u_long128 *) MikuPan_GetHostAddress(addr + 16);
+    }
+    else
+    {
+        data_i = (u_long128 *) MikuPan_GetHostAddress(addr);
+    }
+
+    sceGsSetDefLoadImage(&gs_limage, 0x2780, dbw, 2, 0, 0, dbw * 64, mszh);
+    FlushCache(0);
+    sceGsExecLoadImage(&gs_limage, data_i);
+    sceGsSyncPath(0, 0);
+
+    sd.g_GsTex0.TBP0 = 0x2780;
+    sd.g_GsTex0.TBW = dbw;
+    sd.g_GsTex0.TW = log_2(dbw * 64.0f);
+    sd.g_GsTex0.TH = log_2(mszh);
+    sd.g_nTexSizeW = mszw;
+    sd.g_nTexSizeH = mszh;
+    sd.alpha = alp;
+    sd.size_w = szw;
+    sd.size_h = szh;
+    sd.pos_x = xx;
+    sd.pos_y = yy;
+    sd.pos_z = 0xfffffff - pri;
+
+    DrawAll2D();
+    SetTexDirectS2(pri, &sd, &de, 1);
+
+    if (ftype == 1)
+    {
+        fh = (szw - 48.0f) / 84.0f + 2.0f;
+
+        fw = (fh < 2.0f) ? 2.0f : fh;
+        fh = (fh < 2.0f) ? 2.0f : fh;
+        xx += 320.0f;
+        yy += 224.0f;
+
+        SetPanel(pri, xx - fw + 2.0f, yy - fh + 1.0f, xx + szw + fw - 2.0f,
+                 yy + 1.0f, 0xcf, 0xbd, 0xa1, alp);
+        SetPanel(pri, xx - fw + 2.0f, yy + szh - 1.0f, xx + szw + fw - 2.0f,
+                 yy + szh + fh - 1.0f, 0xcf, 0xbd, 0xa1, alp);
+        SetPanel(pri, xx - fw + 2.0f, yy + 1.0f, xx + 2.0f, yy + szh - 1.0f,
+                 0xcf, 0xbd, 0xa1, alp);
+        SetPanel(pri, xx + szw - 2.0f, yy + 1.0f, xx + szw + fw - 2.0f,
+                 yy + szh - 1.0f, 0xcf, 0xbd, 0xa1, alp);
+    }
+
+    DrawAll2D();
+}
+
+namespace
+{
+constexpr int kAlbumSlotBytes = 0xd350;
+// Derive the last useful LZSS payload from the game's original float test.
+constexpr float kPhotoLimit = 0.549f;
+constexpr u_int kSlideBytes = (u_int)(PHT_MAKE_BUFFER_SIZE * kPhotoLimit);
+static_assert((float)kSlideBytes / PHT_MAKE_BUFFER_SIZE <= kPhotoLimit &&
+              (float)(kSlideBytes + 1) / PHT_MAKE_BUFFER_SIZE > kPhotoLimit);
+static_assert(kSlideBytes + 16 <= kAlbumSlotBytes);
+
+// Return exactly the portion of the work area the encoder overwrote. In
+// particular LZSS leaves the bytes after the last block as it found them.
+static u_int EncodePhoto(u_char *raw, u_char *packed)
+{
+    if (SlideEncode(raw, packed, PHT_MAKE_BUFFER_SIZE, kSlideBytes) <= kPhotoLimit)
+        return 16 + ((u_int *)packed)[0];
+
+    for (char quality = 1; quality <= 4; ++quality)
+    {
+        memset(packed, 0xff, PHT_MAKE_BUFFER_SIZE);
+        if (CompressFile((u_short *)raw, (char *)packed, PHT_MAKE_BUFFER_SIZE, quality) < kPhotoLimit)
+            return PHT_MAKE_BUFFER_SIZE;
+    }
+    ((u_int *)packed)[1] = 2;
+    return PHT_MAKE_BUFFER_SIZE;
+}
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+// The original encoder's LZSS dictionary has a single owner. Every new
+// request, synchronous fallback and shutdown joins the previous encode.
+// The decoder uses its own dictionary and DCT state.
+struct PhotoJob
+{
+    alignas(16) u_char input[PHT_MAKE_BUFFER_SIZE];
+    alignas(16) u_char result[PHT_MAKE_BUFFER_SIZE];
+    u_int written;
+    SDL_Thread *thread;
+};
+static PhotoJob photo_job;
+
+static int SDLCALL EncodePhotoInBackground(void *arg)
+{
+    auto &job = *(PhotoJob *)arg;
+    job.written = EncodePhoto(job.input, job.result);
+    return 0;
+}
+
+static bool UsePreparedPhoto(const u_char *raw, u_char *packed)
+{
+    if (!photo_job.thread)
+        return false;
+    MikuPan_FinishPhotoCompression();
+
+    // Replacements (notably hidden furniture), the twelve reserved header
+    // bytes and absolute DCT alignment must all match at the real save tick.
+    if (!photo_job.written || photo_job.written > PHT_MAKE_BUFFER_SIZE ||
+        ((uintptr_t)packed & 15u) ||
+        memcmp(photo_job.input, raw, sizeof(photo_job.input)) != 0)
+        return false;
+    memcpy(packed, photo_job.result, photo_job.written);
+    return true;
+}
+#endif
+} // namespace
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+void MikuPan_FinishPhotoCompression()
+{
+    if (photo_job.thread)
+    {
+        SDL_WaitThread(photo_job.thread, nullptr);
+        photo_job.thread = nullptr;
+    }
+}
+
+void MikuPan_PreparePhotoCompression(const u_short *pixels, unsigned int bytes)
+{
+    MikuPan_FinishPhotoCompression();
+    if (!pixels || bytes != PHT_MAKE_BUFFER_SIZE - 16)
+        return;
+
+    // Unused header words are part of the LZSS input, even when zero.
+    const auto *event = (const u_char *)MikuPan_GetHostAddress(EVENT_ADDRESS);
+    memcpy(photo_job.input, event, 16);
+    *(u_int *)photo_job.input = bytes;
+    memcpy(photo_job.input + 16, pixels, bytes);
+    photo_job.written = 0;
+    photo_job.thread = SDL_CreateThread(EncodePhotoInBackground, "photo-codec", &photo_job);
+}
+#endif
+
+void CompressData(int addri, int addro, int n)
+{
+    auto *raw = (u_char *)MikuPan_GetHostAddress(addri);
+    auto *packed = (u_char *)MikuPan_GetHostAddress(addri + PHT_MAKE_BUFFER_SIZE);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    if (!UsePreparedPhoto(raw, packed))
+#endif
+        EncodePhoto(raw, packed);
+
+    memcpy((void *)MikuPan_GetHostAddress(addro + kAlbumSlotBytes * n), packed, kAlbumSlotBytes);
+}
+
+
+void UncompressData(int addri, int n, int addro)
+{
+    int one_size;
+    u_int type;
+    u_char *base;
+
+    one_size = 0xd350;
+
+    base = (u_char *) MikuPan_GetHostAddress(addri + n * one_size);
+    type = *(int *) (base + 4);
+
+    switch (type)
+    {
+        case 0:
+            SlideDecode(base, (u_char *) MikuPan_GetHostAddress(addro));
+
+            photo_expand.cnt = 0;
+            photo_expand.sta = 1;
+            break;
+        case 1:
+            ExpandFile((char *) base, (u_short *) MikuPan_GetHostAddress(addro));
+            break;
+        case 2:
+            memset((void*) MikuPan_GetHostAddress(addro), 0, PHT_MAKE_BUFFER_SIZE);
+
+            photo_expand.cnt = 0;
+            photo_expand.sta = 1;
+            break;
+    }
+}
+
+void TakePhotoFromScreen()
+{
+    CopyScreenToBuffer(EVENT_ADDRESS, 1, 128, 80, 384, 256);
+}
+
+static u_short PhotoPackRgb555(int r, int g, int b)
+{
+    return (u_short)(0x8000 | ((b & 0x1f) << 10) |
+                     ((g & 0x1f) << 5) | (r & 0x1f));
+}
+
+void StagePhotoCaptureForSave(void)
+{
+    MikuPan_StagePhotoCaptureForSave();
+}
+
+
+static void MakeSmallPhotoFromFullPhotoBuffer(int dst_addr, int src_addr,
+                                              int src_has_size_header)
+{
+    enum
+    {
+        FULL_PHOTO_W = 384,
+        FULL_PHOTO_H = 128,
+        SMALL_PHOTO_W = 64,
+        SMALL_PHOTO_H = 20,
+    };
+
+    const u_short *src =
+        (const u_short *)(MikuPan_GetHostAddress(src_addr) +
+                          (src_has_size_header ? 16 : 0));
+    u_short *dst = (u_short *)MikuPan_GetHostAddress(dst_addr);
+
+    for (int y = 0; y < SMALL_PHOTO_H; y++)
+    {
+        int sy0 = (y * FULL_PHOTO_H) / SMALL_PHOTO_H;
+        int sy1 = ((y + 1) * FULL_PHOTO_H) / SMALL_PHOTO_H;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        if (sy1 > FULL_PHOTO_H) sy1 = FULL_PHOTO_H;
+
+        for (int x = 0; x < SMALL_PHOTO_W; x++)
+        {
+            int sx0 = (x * FULL_PHOTO_W) / SMALL_PHOTO_W;
+            int sx1 = ((x + 1) * FULL_PHOTO_W) / SMALL_PHOTO_W;
+            int r_sum = 0;
+            int g_sum = 0;
+            int b_sum = 0;
+            int count = 0;
+
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            if (sx1 > FULL_PHOTO_W) sx1 = FULL_PHOTO_W;
+
+            for (int sy = sy0; sy < sy1; sy++)
+            {
+                const u_short *row = src + sy * FULL_PHOTO_W;
+
+                for (int sx = sx0; sx < sx1; sx++)
+                {
+                    const u_short p = row[sx];
+                    r_sum += p & 0x1f;
+                    g_sum += (p >> 5) & 0x1f;
+                    b_sum += (p >> 10) & 0x1f;
+                    count++;
+                }
+            }
+
+            if (count <= 0) count = 1;
+
+            dst[x + y * SMALL_PHOTO_W] =
+                PhotoPackRgb555(r_sum / count, g_sum / count, b_sum / count);
+        }
+    }
+}
+
+void MakeSPhotoFromWorkArea(int n)
+{
+    int addr;
+
+    addr = 0x01a90000 + n * 0xa00;
+
+    MakeSmallPhotoFromFullPhotoBuffer(addr, EVENT_ADDRESS, 1);
+}
+
+void MakeSPhotoFromCompress(int ni, int no)
+{
+    int addr;
+
+    addr = 0x01a90000 + no * 0xa00;
+
+    UncompressData(0x1aa5400, ni, EVENT_ADDRESS);
+
+    MakeSmallPhotoFromFullPhotoBuffer(addr, EVENT_ADDRESS, 1);
+}
+
+void DrawSPhotoFromSmallPhotoArea(int n, int pri, int ftype, int x, int y,
+                                  u_char alp)
+{
+    int addr;
+    int addr2;
+
+    addr = 0x01a90000;
+    addr2 = addr + n * 2560;
+
+    DrawPhotoBuffer(pri, addr2, 0, x, y, 64, 40, 64, 20, ftype, alp, 1);
+}
+
+void DrawSPhotoFromSmallPhotoAreaAD(int addr, int n, int pri, int ftype, int x,
+                                    int y, u_char alp)
+{
+    int addr2;
+
+    addr2 = addr + n * 0xa00;
+
+    DrawPhotoBuffer(pri, addr2, 0, x, y, 64, 40, 64, 20, ftype, alp, 1);
+}
+
+void DrawSPhotoFromSmallPhotoArea2(int n, int pri, int ftype, int x, int y,
+                                   int szw, int szh, u_char alp)
+{
+    int addr;
+
+    addr = 0x01a90000 + n * 0xa00;
+
+    DrawPhotoBuffer(pri, addr, 0, x, y, szw, szh, 64, 20, ftype, alp, 1);
+}
+
+void DrawSPhotoFromSmallPhotoArea2AD(int addr, int n, int pri, int ftype, int x,
+                                     int y, int szw, int szh, u_char alp)
+{
+    int addr2;
+
+    addr2 = addr + n * 0xa00;
+
+    DrawPhotoBuffer(pri, addr2, 0, x, y, szw, szh, 64, 20, ftype, alp, 1);
+}
+
+void CompPhotoFromWorkArea(int n)
+{
+    CompressData(EVENT_ADDRESS, BUFFER_PIC_DST_ADDRESS, n);
+}
+
+void DrawPhotoFromWorkArea(int pri, int ftype, int x, int y, int szw, int szh,
+                           u_char alp)
+{
+    DrawPhotoBuffer(pri, EVENT_ADDRESS, 1, x, y, szw, szh, 384, 128, ftype, alp, 1);
+}
+
+void DrawPhotoFromCompress(int n, u_int pri, int ftype, int x, int y, int szw,
+                           int szh, u_char alp)
+{
+    UncompressPhoto(n);
+    DrawPhotoBuffer(pri, EVENT_ADDRESS, 1, x, y, szw, szh, 384, 128, ftype,
+                    alp, 1);
+}
+
+void UncompressPhoto(int n)
+{
+    UncompressData(BUFFER_PIC_DST_ADDRESS, n, EVENT_ADDRESS);
+}
+
+void UncompressPhotoAD(int addr, int n)
+{
+    UncompressData(addr, n, EVENT_ADDRESS);
+}
+
+void DrawPhotoFromPhotoWrk(int n, u_int pri, int ftype, int x, int y, int szw,
+                           int szh, u_char alp)
+{
+    DrawPhotoBuffer(pri, EVENT_ADDRESS, 1, x, y, szw, szh, 384, 128, ftype, alp, 1);
+}
+
+void CopyPhoto(int addri, int ni, int addro, int no)
+{
+    int i;
+    short int *data_o;
+    short int *data_i;// not in STAB
+    int one_size;
+
+    one_size = 54096;
+
+    data_i = (short int *) MikuPan_GetHostAddress((ni * one_size) + addri);
+    data_o = (short int *) MikuPan_GetHostAddress((no * one_size) + addro);
+
+    for (i = 0; i < one_size / 2; i++, data_i++, data_o++)
+    {
+        *data_o = *data_i;
+    }
+}
+
+void CopySPhoto(int addri, int ni, int addro, int no)
+{
+    int i;
+    short int *data_o;
+    short int *data_i;// not in STAB
+    int one_size;
+
+    one_size = 2560;
+
+    data_i = (short int *) MikuPan_GetHostAddress((ni * one_size) + addri);
+    data_o = (short int *) MikuPan_GetHostAddress((no * one_size) + addro);
+
+    for (i = 0; i < one_size / 2; i++, data_i++, data_o++)
+    {
+        *data_o = *data_i;
+    }
+}
+
+void DrawPhotoHinttex(u_int pri, int num)
+{
+    DISP_SPRT ds;
+
+    CopySprDToSpr(&ds, &hintdat[num]);
+
+    ds.tex1 = SCE_GS_SET_TEX1_1(1, 0, SCE_GS_LINEAR,
+                                SCE_GS_LINEAR_MIPMAP_LINEAR, 0, 0, 0);
+    ds.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 1);
+    ds.test = SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_ALWAYS, 0, SCE_GS_AFAIL_KEEP, 0,
+                                0, 1, SCE_GS_DEPTH_ALWAYS);
+    ds.pri = pri;
+    ds.z = 0x0fffffff - ds.pri;
+    ds.x = (int) ((384 - hintdat[num].w) / 2) + 128;
+    ds.y = (int) ((256 - hintdat[num].h) / 2) + 80;
+
+    DispSprD(&ds);
+}
+
+void DrawPhotoHinttex2(u_int sw, u_int pri, int num)
+{
+    DISP_SPRT ds;
+    float f;
+    float pos;
+    u_char alp;
+    u_char alp2;
+    int time;
+    int target;
+    SPRT_DAT *sd;
+    int max;
+    SQAR_DAT sq;
+    DISP_SQAR dq;
+    int i;
+
+    if (hint_rea != 0)
+    {
+        target = (num - 150) * 2 + monochrome_mode;
+
+        sd = &hintreadat[target];
+
+        max = 48;
+    }
+    else
+    {
+        target = num * 2 + monochrome_mode;
+
+        sd = &hintdat[target];
+
+        max = 128;
+    }
+
+    if (sw == 0)
+    {
+        if (plyr_wrk.ap_timer <= 100)
+        {
+            if (plyr_wrk.ap_timer >= 20)
+            {
+                time = 100 - plyr_wrk.ap_timer;
+
+                alp = (sd->alpha * 0.25f * time) / 80.0f;
+                alp2 = (time * max) / 80;
+            }
+            else
+            {
+                alp = sd->alpha / 4;
+                alp2 = max;
+            }
+        }
+    }
+    else
+    {
+        if (plyr_wrk.ap_timer <= 100)
+        {
+            time = plyr_wrk.ap_timer;
+
+            alp = (sd->alpha * 0.25f * time) / 100.0f;
+            alp2 = (time * max) / 100;
+        }
+        else
+        {
+            alp = sd->alpha / 4;
+            alp2 = max;
+        }
+    }
+
+    MikuPan_BeginPhotoHintOverlayQueue();
+
+    sq = SQAR_DAT {
+        .w = 640,
+        .h = 448,
+        .x = 0,
+        .y = 0,
+        .pri = 0,
+        .r = 0,
+        .g = 0,
+        .b = 0,
+        .alpha = 0x80,
+    };
+
+    CopySqrDToSqr(&dq, &sq);
+
+    dq.pri = 0x10;
+    dq.z = 0xfffffff - dq.pri;
+
+    dq.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 1);
+    dq.test = SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_ALWAYS, 0, SCE_GS_AFAIL_KEEP, 0,
+                                0, 1, SCE_GS_DEPTH_ALWAYS);
+    dq.alphar = SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                   SCE_GS_ALPHA_AS, SCE_GS_ALPHA_CD, 0);
+
+    dq.x[0] = 128;
+    dq.x[2] = 128;
+
+    dq.y[0] = 80;
+    dq.y[1] = 80;
+
+    dq.x[1] = 512;
+    dq.x[3] = 512;
+
+    dq.y[2] = 336;
+    dq.y[3] = 336;
+
+    {
+        int i;
+
+        for (i = 0; i < 4; i++)
+        {
+            dq.r[i] = 0;
+            dq.g[i] = 0;
+            dq.b[i] = 0;
+        }
+    }
+
+    dq.alpha = alp2;
+
+    DispSqrD(&dq);
+
+    f = sd->alpha * 0.25f;
+    pos = (f - alp) * 4.0f / f;
+
+    MakeTim2ClutDirect4(MikuPan_GetHostAddress(EVENT_ADDRESS), 0, -1, -1, 0);
+    MakeTim2ClutDirect4(MikuPan_GetHostAddress(EVENT_ADDRESS), 1, -1, -1, 0);
+
+    CopySprDToSpr(&ds, sd);
+
+    ds.tex1 = SCE_GS_SET_TEX1_1(1, 0, SCE_GS_LINEAR,
+                                SCE_GS_LINEAR_MIPMAP_LINEAR, 0, 0, 0);
+    ds.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 1);
+    ds.test = SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_ALWAYS, 0, SCE_GS_AFAIL_KEEP, 0,
+                                0, 1, SCE_GS_DEPTH_ALWAYS);
+
+    ds.pri = pri;
+    ds.z = 0xfffffff - ds.pri;
+
+    ds.alpha = alp;
+
+    ds.x = (int)((384 - sd->w) / 2) + 128 - pos;
+    ds.y = (int)((256 - sd->h) / 2) + 80 - pos;
+
+    DispSprD(&ds);
+
+    ds.x = (int)((384 - sd->w) / 2) + 128 - pos;
+    ds.y = (int)((256 - sd->h) / 2) + 80 + pos;
+
+    DispSprD(&ds);
+
+    ds.x = (int)((384 - sd->w) / 2) + 128 + pos;
+    ds.y = (int)((256 - sd->h) / 2) + 80 - pos;
+
+    DispSprD(&ds);
+
+    ds.x = (int)((384 - sd->w) / 2) + 128 + pos;
+    ds.y = (int)((256 - sd->h) / 2) + 80 + pos;
+
+    DispSprD(&ds);
+
+    MikuPan_EndPhotoHintOverlayQueue();
+}
+
+void DrawPhotoEffect(u_int pri, int type)
+{
+    DISP_SPRT ds;
+    SPRT_DAT sd = {
+        .tex0 = 0,
+        .u = 1,
+        .v = 1,
+        .w = 638,
+        .h = 223,
+        .x = 0,
+        .y = 0,
+        .pri = 0,
+        .alpha = 0x80,
+    };
+    float sc;
+    float velx;
+    float vely;
+
+    LocalCopyLtoL((sys_wrk.count & 1) * 0x8c0, 0x1a40);
+
+    CopySprDToSpr(&ds, &sd);
+
+    ds.pri = pri;
+    ds.z = 0xfffffff - ds.pri;
+    ds.tex0 = SCE_GS_SET_TEX0_1(0x1a40, 10, SCE_GS_PSMCT32, 10, 8, 0,
+                                SCE_GS_MODULATE, 0, SCE_GS_PSMCT32, 0, 0, 1);
+    ds.tex1 = SCE_GS_SET_TEX1_1(1, 0, SCE_GS_LINEAR,
+                                SCE_GS_LINEAR_MIPMAP_LINEAR, 0, 0, 0);
+    ds.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 1);
+    ds.test = SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_ALWAYS, 0, SCE_GS_AFAIL_KEEP, 0,
+                                0, 1, SCE_GS_DEPTH_ALWAYS);
+
+    ds.texa = 0;
+
+    ds.r = 0x80;
+    ds.g = 0x80;
+    ds.b = 0x80;
+
+    if (type == 0)
+    {
+        ds.x = -16.0f;
+        ds.y = 16.0f;
+
+        ds.scw = 1.0f;
+        ds.sch = 2.0f;
+
+        ds.csx = -16.0f;
+        ds.csy = 16.0f;
+
+        ds.alpha = 0x40;
+
+        DispSprD(&ds);
+    }
+
+    if (type == 1)
+    {
+        sc = 1.2f;
+
+        ds.x = 0.0f;
+        ds.y = 112.0f;
+
+        ds.scw = sc;
+        ds.sch = 2.4f;
+
+        ds.csx = 320.0f;
+        ds.csy = 224.0f;
+
+        ds.alpha = 0x40;
+
+        DispSprD(&ds);
+    }
+
+    if (type == 2)
+    {
+        velx = 2.0f;
+        vely = 4.0f;
+
+        ds.y = ds.x = 0.0f;
+
+        ds.scw = 1.0f;
+        ds.sch = velx;
+
+        ds.csx = 0.0f;
+        ds.csy = 0.0f;
+
+        ds.alpha = 0x40;
+
+        DispSprD(&ds);
+
+        ds.x = velx;
+        ds.y = vely;
+
+        ds.scw = 1.0f;
+        ds.sch = velx;
+
+        ds.csx = velx;
+        ds.csy = vely;
+
+        ds.alpha = 0x30;
+
+        DispSprD(&ds);
+
+        ds.x = vely;
+        ds.y = 8.0f;
+
+        ds.csx = vely;
+        ds.csy = 8.0f;
+
+        ds.scw = 1.0f;
+        ds.sch = velx;
+
+        ds.alpha = 0x20;
+
+        DispSprD(&ds);
+
+        ds.x = 6.0f;
+        ds.y = 12.0f;
+
+        ds.scw = 1.0f;
+        ds.sch = velx;
+
+        ds.csx = 6.0f;
+        ds.csy = 12.0f;
+
+        ds.alpha = 0x10;
+
+        DispSprD(&ds);
+    }
+}
+
+void DrawPhotoFilter(u_int pri, int type, u_char alp)
+{
+    DISP_SPRT ds;
+    static SPRT_DAT phtdat[10] = {
+        {
+         .tex0 = 0x200474059d30a300,
+         .u = 0,
+         .v = 0,
+         .w = 96,
+         .h = 64,
+         .x = 0,
+         .y = 0,
+         .pri = 0,
+         .alpha = 128,
+         },
+        {
+         .tex0 = 0x200474859d30a300,
+         .u = 0,
+         .v = 0,
+         .w = 96,
+         .h = 64,
+         .x = 0,
+         .y = 0,
+         .pri = 0,
+         .alpha = 128,
+         },
+        {
+         .tex0 = 0x200475059d30a320,
+         .u = 0,
+         .v = 0,
+         .w = 96,
+         .h = 64,
+         .x = 0,
+         .y = 0,
+         .pri = 0,
+         .alpha = 128,
+         },
+        {
+         .tex0 = 0x200475859d30a320,
+         .u = 0,
+         .v = 0,
+         .w = 96,
+         .h = 64,
+         .x = 0,
+         .y = 0,
+         .pri = 0,
+         .alpha = 128,
+         },
+        {
+         .tex0 = 0x200476059d30a340,
+         .u = 0,
+         .v = 0,
+         .w = 96,
+         .h = 64,
+         .x = 0,
+         .y = 0,
+         .pri = 0,
+         .alpha = 128,
+         },
+        {
+         .tex0 = 0x200476859d30a340,
+         .u = 0,
+         .v = 0,
+         .w = 96,
+         .h = 64,
+         .x = 0,
+         .y = 0,
+         .pri = 0,
+         .alpha = 128,
+         },
+        {
+         .tex0 = 0x200477059d30a360,
+         .u = 0,
+         .v = 0,
+         .w = 96,
+         .h = 64,
+         .x = 0,
+         .y = 0,
+         .pri = 0,
+         .alpha = 128,
+         },
+        {
+         .tex0 = 0x200477859d30a360,
+         .u = 0,
+         .v = 0,
+         .w = 96,
+         .h = 64,
+         .x = 0,
+         .y = 0,
+         .pri = 0,
+         .alpha = 128,
+         },
+        {
+         .tex0 = 0x200478059d30a380,
+         .u = 0,
+         .v = 0,
+         .w = 96,
+         .h = 64,
+         .x = 0,
+         .y = 0,
+         .pri = 0,
+         .alpha = 128,
+         },
+        {
+         .tex0 = 0x200478859d30a380,
+         .u = 0,
+         .v = 0,
+         .w = 96,
+         .h = 64,
+         .x = 0,
+         .y = 0,
+         .pri = 0,
+         .alpha = 128,
+         },
+    };
+
+    CopySprDToSpr(&ds, &phtdat[type * 2 + monochrome_mode]);
+
+    ds.pri = pri;
+    ds.z = 0xfffffff - ds.pri;
+
+    ds.x = 128.0f;
+    ds.y = 80.0f;
+
+    if (type != 0)
+    {
+        ds.r = 0x80;
+        ds.g = 0x80;
+        ds.b = 0x80;
+    }
+    else
+    {
+        ds.r = 0x64;
+        ds.g = 0x46;
+        ds.b = 0x28;
+    }
+
+    ds.tex1 = SCE_GS_SET_TEX1_1(1, 0, SCE_GS_LINEAR,
+                                SCE_GS_LINEAR_MIPMAP_LINEAR, 0, 0, 0);
+    ds.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 1);
+    ds.test = SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_ALWAYS, 0, SCE_GS_AFAIL_KEEP, 0,
+                                0, 1, SCE_GS_DEPTH_ALWAYS);
+
+    ds.scw = 4.0f;
+    ds.sch = 4.0f;
+
+    ds.csx = 128.0f;
+    ds.csy = 80.0f;
+
+    ds.alpha = alp;
+
+    ds.tex1 = SCE_GS_SET_TEX1_1(
+        1, 0, SCE_GS_LINEAR, SCE_GS_LINEAR_MIPMAP_LINEAR, 0, 0, 0);// again ...
+
+    DispSprD(&ds);
+}
+
+void DispPhotoFrame0()
+{
+    int i;
+    int num1;
+    int num2;
+
+    SetSprFile2(MikuPan_GetHostAddress(0x1e85000), 0);
+
+    for (i = 0; i < 4; i++)
+    {
+        num1 = photo_wrk.spcl_pht_no[i][0];
+        num2 = photo_wrk.spcl_pht_no[i][1];
+
+        switch (num1)
+        {
+            case 5:
+                switch (num2)
+                {
+                    case 0:
+                        DrawPhotoEffect(0x460, 2);
+                        break;
+                    case 1:
+                        DrawPhotoEffect(0x460, 0);
+                        break;
+                    case 2:
+                        DrawPhotoEffect(0x460, 1);
+                        break;
+                }
+                break;
+            case 2:
+                SubDeform(2, num2 * 10, 0x80);
+                break;
+            case 4:
+                switch (num2)
+                {
+                    case 0:
+                        DrawPhotoFilter(0x460, 1, 0x40);
+                        break;
+                    case 1:
+                        DrawPhotoFilter(0x460, 2, 0x40);
+                        break;
+                    case 2:
+                        DrawPhotoFilter(0x460, 3, 0x20);
+                        break;
+                    case 3:
+                        DrawPhotoFilter(0x460, 4, 0x20);
+                        break;
+                    case 4:
+                        // do nothing ...
+                        break;
+                }
+                break;
+            case 3:
+                {
+                    float eff_hw, eff_hh;
+                    MikuPan_GetFullScreenHalfExtent(&eff_hw, &eff_hh);
+                    SetPanel(0x460, 320.0f - eff_hw, 224.0f - eff_hh, 320.0f + eff_hw, 224.0f + eff_hh, 0, 0, 0, num2 * 12);
+                }
+                break;
+            case 1:
+                switch (num2)
+                {
+                    case 0:
+                        // do nothing ...
+                        break;
+                    case 1:
+                        // do nothing ...
+                        break;
+                    case 2:
+                        SubContrast2(180, 0x80);
+                        break;
+                }
+                break;
+            case 6:
+                // do nothing ...
+                break;
+        }
+    }
+}
+
+// This draw continues after the preview overlay has been reset. The renderer
+// owns the fixed-size texture, not the live review page or the pause screen.
+static const MikuPan_TextureInfo *photo_fade;
+
+void DispPhotoFrame00(int flag)
+{
+    static u_char cnt;
+    static int flow = -1;
+    u_char a;
+    DISP_SPRT ds;
+    SPRT_DAT sd = {
+        .tex0 = 0,
+        .u = 0,
+        .v = 0,
+        .w = 640,
+        .h = 224,
+        .x = 0,
+        .y = 0,
+        .pri = 0,
+        .alpha = 0x80,
+    };
+
+    if (flag != 0)
+    {
+        flow = 0;
+    }
+
+    switch (flow)
+    {
+        case -1:
+            // do nothing ...
+            break;
+        case 0:
+            cnt = 0;
+
+            if (!photo_fade)
+                LocalCopyLtoB2(0, (sys_wrk.count & 1) * 0x8c0);
+
+            flow++;
+        /* case fall-through */
+        case 1:
+            a = 0x80 - ((cnt * 128) / 0x14);
+
+            if (photo_fade)
+            {
+                MikuPan_ClearPauseScreenCapture(0x1a40);
+                EffectSubForgetLiveFramebufferCopy(0x1a40);
+            }
+            else
+                LocalCopyBtoL(0, 0x1a40);
+
+            CopySprDToSpr(&ds, &sd);
+
+            ds.tex0 =
+                SCE_GS_SET_TEX0_1(0x1a40, 10, SCE_GS_PSMCT32, 10, 8, 0,
+                                  SCE_GS_MODULATE, 0, SCE_GS_PSMCT32, 0, 0, 1);
+            ds.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 1);
+            ds.test =
+                SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_ALWAYS, 0, SCE_GS_AFAIL_KEEP,
+                                  0, 0, 1, SCE_GS_DEPTH_ALWAYS);
+            ds.alphar = SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                           SCE_GS_ALPHA_AS, SCE_GS_ALPHA_CD, 0);
+
+            ds.pri = 0x80000;
+            ds.z = 0xfffffff - ds.pri;
+
+            ds.x = -0.5f;
+            ds.y = ((sys_wrk.count + 1) & 1) * 0.5f + -1.0f;
+
+            ds.scw = 1.0f;
+            ds.sch = 2.0f;
+            ds.csx = -0.5f;
+            ds.csy = ((sys_wrk.count + 1) & 1) * 0.5f + -1.0f;
+
+            ds.alpha = a;
+
+            ds.r = 0x80;
+            ds.g = 0x80;
+            ds.b = 0x80;
+
+            if (photo_fade)
+                DispSprDTextureInfo(&ds, photo_fade);
+            else
+                DispSprD(&ds);
+
+            if (cnt >= 20)
+            {
+                cnt = 20;
+            }
+            else
+            {
+                cnt++;
+            }
+            break;
+    }
+}
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+static bool UseLivePhotoReviewPage();
+#endif
+
+int DispPhotoFrame1(int fl)
+{
+    static int time1 = 100;
+    static int cnt = 0;
+    static u_char alp1 = 0;
+    static u_char alp2 = 0;
+    static int flash_fr = 0;
+    static int fl_cnt = 0;
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    const bool settled = fl == 1 && fl_cnt == 0;
+#endif
+    u_char a;
+    int i;
+    int j;
+    int x;
+    int y;
+    int ret = 0;
+    int one; // not in STAB, fix a stack swap
+    int pri; // not in STAB, fix a stack swap
+    u_int xx;// not in STAB, fix a stack swap
+
+    x = 128;
+    y = 80;
+
+    if (fl == 0)
+    {
+        time1 = plyr_wrk.sta & 1 ? 4 : 120;
+
+        cnt = 0;
+        alp1 = 0;
+        alp2 = 0;
+
+        flash_fr = plyr_wrk.sta & 1 ? 1 : 117;
+
+        fl_cnt = flash_fr;
+    }
+
+    if (fl == 3)
+    {
+        DISP_SPRT ds;
+        SPRT_DAT sd = {
+            .tex0 = 0,
+            .u = 0,
+            .v = 0,
+            .w = 640,
+            .h = 224,
+            .x = 0,
+            .y = 0,
+            .pri = 0,
+            .alpha = 0x80,
+        };
+
+        a = 0x80 - (alp2 * 128) / 20;
+
+        LocalCopyLtoL((sys_wrk.count & 1) * 0x8c0, 0x1a40);
+
+        CopySprDToSpr(&ds, &sd);
+
+        ds.tex0 =
+            SCE_GS_SET_TEX0_1(0x1a40, 10, SCE_GS_PSMCT32, 10, 8, 0,
+                              SCE_GS_MODULATE, 0, SCE_GS_PSMCT32, 0, 0, 1);
+        ds.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 0);
+        ds.test =
+            SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_ALWAYS, 0, SCE_GS_AFAIL_KEEP, 0,
+                              0, 1, SCE_GS_DEPTH_GEQUAL);
+        ds.alphar = SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                       SCE_GS_ALPHA_AS, SCE_GS_ALPHA_CD, 0);
+
+        ds.pri = 0x80000;
+        ds.z = 0xfffffff - ds.pri;
+
+        ds.x = -0.5f;
+        ds.y = ((sys_wrk.count + 1) & 1) * 0.5f + -1.0f;
+
+        ds.scw = 1.0f;
+        ds.sch = 2.0f;
+
+        ds.csx = -0.5f;
+        ds.csy = (sys_wrk.count + 1 & 1) * 0.5f + -1.0f;
+
+        ds.alpha = a;
+
+        ds.r = 0x80;
+        ds.g = 0x80;
+        ds.b = 0x80;
+
+        DispSprD(&ds);
+
+        alp2 = (alp2 >= 20) ? 20 : alp2 + 1;
+
+        return 3;
+    }
+
+    {
+        {
+            SQAR_DAT sq = {
+                .w = 640,
+                .h = 448,
+                .x = 0,
+                .y = 0,
+                .pri = 0,
+                .r = 0,
+                .g = 0,
+                .b = 0,
+                .alpha = 0x80,
+            };
+            DISP_SQAR dq;
+
+            CopySqrDToSqr(&dq, &sq);
+
+            dq.pri = 0x3c0;
+            dq.z = 0xfffffff - dq.pri;
+
+            dq.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 0);
+
+            dq.x[0] = x;
+            dq.x[2] = x;
+
+            dq.y[0] = y;
+            dq.y[1] = y;
+
+            dq.x[1] = dq.x[0] + 384;
+            dq.x[3] = dq.x[0] + 384;
+
+            dq.y[2] = dq.y[0] + 256;
+            dq.y[3] = dq.y[0] + 256;
+
+            {
+                int i;
+
+                for (i = 0; i < 4; i++)
+                {
+                    dq.r[i] = 0;
+                    dq.g[i] = 0;
+                    dq.b[i] = 0;
+                }
+            }
+
+            dq.alpha = 0x80;
+
+#ifdef __vita__
+            if ((fl == 1 || fl == 2) && hint_3d == 0 && MikuPan_UsePhotoFrameOverlay())
+                MikuPan_BeginPhotoReviewBackground();
+#endif
+            DispSqrD(&dq);
+
+            if (hint_3d != 0)
+            {
+                LocalCopyBtoL(0, (sys_wrk.count & 1) * 0x8c0);
+            }
+            else
+            {
+                LocalCopyLtoL(0x2d00, (sys_wrk.count & 1) * 0x8c0);
+            }
+
+            if (fl == 1 && fl_cnt > 0)
+            {
+                i = SgSinf((int) (fl_cnt * 90 / flash_fr) * PI / 180.0f)
+                    * 160.0f;
+                j = SgSinf((int) (fl_cnt * 90 / flash_fr) * PI / 180.0f)
+                    * 56.0f;
+
+                SubBlur(1, j, 1.0f, 180.0f, 320.0f, 112.0f);
+                SubContrast2(i, i);
+
+                fl_cnt--;
+            }
+#ifdef __vita__
+            MikuPan_EndPhotoReviewBackground();
+#endif
+        }
+    }
+
+    one = 1;// HACK: fixes a stack swap
+
+    if (fl == 2 && hint_3d != 0)
+    {
+        DISP_SPRT ds;
+        SPRT_DAT sd = {
+            .tex0 = 0,
+            .u = 0,
+            .v = 0,
+            .w = 640,
+            .h = 224,
+            .x = 0x80,
+            .y = 0x80,
+            .pri = 0x80,
+            .alpha = 0x80,
+        };
+
+        CopySprDToSpr(&ds, &sd);
+
+        ds.tex0 =
+            SCE_GS_SET_TEX0_1(0x2d00, 10, SCE_GS_PSMCT32, 10, 8, 0,
+                              SCE_GS_MODULATE, 0, SCE_GS_PSMCT32, 0, 0, 1);
+        ds.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 1);
+        ds.test =
+            SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_ALWAYS, 0, SCE_GS_AFAIL_KEEP, 0,
+                              0, 1, SCE_GS_DEPTH_ALWAYS);
+        ds.alphar = SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                       SCE_GS_ALPHA_AS, SCE_GS_ALPHA_CD, 0);
+
+        ds.pri = 0x460;
+        ds.z = 0xfffffff - ds.pri;
+
+        ds.x = -0.5f;
+        ds.y = (sys_wrk.count + 1 & one) * 0.5f + -1.0f;
+
+        ds.scw = 1.0f;
+        ds.sch = 2.0f;
+
+        ds.csx = -0.5f;
+        ds.csy = (sys_wrk.count + 1 & one) * 0.5f + -1.0f;
+
+        ds.alpha = alp1;
+
+        if (MikuPan_UsePhotoFrameOverlay())
+        {
+            MikuPan_ActivatePhotoPreviewWithAlpha(alp1);
+        }
+        else
+        {
+            /* This sprite samples the raw bytes of page 0x2d00. */
+            EffectSubFlushDeferredLiveCopy();
+            DispSprD(&ds);
+        }
+
+        alp1 = alp1 + 4 < 0x80 ? alp1 + 4 : 0x80;
+    }
+
+    if (MikuPan_UsePhotoFrameOverlay() && (fl != 2 || hint_3d == 0))
+    {
+        MikuPan_ActivatePhotoFramePreview();
+    }
+
+    ret = alp1 >= 0x80 ? 2 : ret;
+
+    if (!MikuPan_UsePhotoFrameOverlay())
+    {
+        {
+            DISP_SPRT ds;
+            SPRT_DAT sd = {
+                .tex0 = 0,
+                .u = 0,
+                .v = 0,
+                .w = 640,
+                .h = 224,
+                .x = 0,
+                .y = 0,
+                .pri = 0,
+                .alpha = 0x80,
+            };
+
+            CopySprDToSpr(&ds, &sd);
+
+            if (hint_3d != 0)
+            {
+                ds.tex0 = SCE_GS_SET_TEX0_1(0x1a40, 10, SCE_GS_PSMCT32, 10, 8,
+                                            0, SCE_GS_MODULATE, 0,
+                                            SCE_GS_PSMCT32, 0, 0, 1);
+
+                LocalCopyBtoL(0, 0x1a40);
+            }
+            else
+            {
+                ds.tex0 = SCE_GS_SET_TEX0_1(0x2d00, 10, SCE_GS_PSMCT32, 10, 8,
+                                            0, SCE_GS_MODULATE, 0,
+                                            SCE_GS_PSMCT32, 0, 0, 1);
+            }
+
+            ds.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 0);
+            ds.test =
+                SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_GREATER, 0, SCE_GS_AFAIL_KEEP,
+                                  0, 0, 1, SCE_GS_DEPTH_GEQUAL);
+            ds.alphar = SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                           SCE_GS_ALPHA_AS, SCE_GS_ALPHA_CD, 0);
+
+            ds.pri = 0x440;
+            ds.z = 0xfffffff - ds.pri;
+
+            ds.x = -0.5f;
+            ds.y = (sys_wrk.count + 1 & one) * 0.5f + -1.0f;
+
+            ds.scw = 1.0f;
+            ds.sch = 2.0f;
+
+            ds.csx = -0.5f;
+            ds.csy = (sys_wrk.count + 1 & one) * 0.5f + -1.0f;
+
+            ds.r = 0x40;
+            ds.g = 0x40;
+            ds.b = 0x40;
+
+            if (hint_3d == 0)
+            {
+                /* This sprite samples the raw bytes of page 0x2d00. */
+                EffectSubFlushDeferredLiveCopy();
+            }
+
+            DispSprD(&ds);
+        }
+    }
+
+    {
+        {
+            SQAR_DAT sq = {
+                .w = 640,
+                .h = 448,
+                .x = 0,
+                .y = 0,
+                .pri = 0,
+                .r = 0,
+                .g = 0,
+                .b = 0,
+                .alpha = 0x80,
+            };
+            DISP_SQAR dq;
+
+            CopySqrDToSqr(&dq, &sq);
+
+            dq.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 0);
+            dq.test =
+                SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_GREATER, 0, SCE_GS_AFAIL_KEEP,
+                                  0, 0, 1, SCE_GS_DEPTH_GEQUAL);
+            dq.alphar =
+                SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                   SCE_GS_ALPHA_AS, SCE_GS_ALPHA_ZERO, 0);
+
+            dq.pri = 0x420;
+            dq.z = 0xfffffff - dq.pri;
+
+            {
+                int i;
+
+                for (i = 0; i < 4; i++)
+                {
+                    dq.r[i] = 0x30;
+                    dq.g[i] = 0x30;
+                    dq.b[i] = 0x30;
+                }
+            }
+
+            dq.alpha = 0xc8;
+
+            if (!MikuPan_UsePhotoFrameOverlay())
+            {
+                DispSqrD(&dq);
+            }
+
+            MikuPan_RenderPhotoPreviewInFrame();
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+            // Prefetch only after the flash and blur have finished. The
+            // renderer verifies the actual draws again at the commit tick.
+            if (settled && UseLivePhotoReviewPage() && EffectSubHasDeferredLiveCopy(0x2d00))
+                MikuPan_CapturePhotoFade(nullptr);
+#endif
+
+            if (!MikuPan_UsePhotoFrameOverlay())
+            {
+                SubFadeFrame(0x60, 0x400);
+            }
+
+            if (!MikuPan_UsePhotoFrameOverlay())
+            {
+                float fh;
+                float szw;
+                float szh;
+                float szhc;
+                float fw;  // not in STAB
+                float zero;// not in STAB
+
+                szw = 384.0f;
+                szh = 256.0f;
+                szhc = (sys_wrk.count & one) * 0.5f;
+
+                pri = 0x3c0;// HACK: fixes a stack swap
+                xx = x;     // HACK: fixes a stack swap
+
+                fh = (szw - 48.0f) / 84.0f + 2.0f;
+
+                fw = (fh < 2.0f) ? 2.0f : fh;
+                fh = (fh < 2.0f) ? 2.0f : fh;
+
+                zero = 0;
+
+                SetPanel(pri, x - fw + zero, y - fh + szhc, x + szw + fw - zero,
+                         y + szhc, 0xcf, 0xbd, 0xa1, 0x80);
+                SetPanel(pri, x - fw + zero, y + szh - szhc,
+                         x + szw + fw - zero, y + szh + fh - szhc, 0xcf, 0xbd,
+                         0xa1, 0x80);
+                SetPanel(pri, x - fw + zero, y + szhc, xx + zero,
+                         y + szh - szhc, 0xcf, 0xbd, 0xa1, 0x80);
+                SetPanel(pri, x + szw - zero, y + szhc, x + szw + fw - zero,
+                         y + szh - szhc, 0xcf, 0xbd, 0xa1, 0x80);
+            }
+        }
+    }
+
+    return ret;// ret is uninitialized if `fl != 3` and `alp1 < 0x80`
+}
+
+void DispPhotoFrame2()
+{
+    float x;
+    float y;
+    SQAR_DAT sq = {
+        .w = 640,
+        .h = 448,
+        .x = 0,
+        .y = 0,
+        .pri = 0,
+        .r = 0,
+        .g = 0,
+        .b = 0,
+        .alpha = 0x80,
+    };
+    DISP_SQAR dq;
+    float f25;
+    float f26;
+
+    x = 128.0F;
+    y = 80.0f;
+
+    CopySqrDToSqr(&dq, &sq);
+
+    dq.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 0);
+    dq.test = SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_GREATER, 0, SCE_GS_AFAIL_KEEP,
+                                0, 0, 1, SCE_GS_DEPTH_GEQUAL);
+    dq.alphar = SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                   SCE_GS_ALPHA_AS, SCE_GS_ALPHA_ZERO, 0);
+
+    {
+        int i = 0;
+
+        for (i = 0; i < 4; i++)
+        {
+            dq.r[i] = 0x40;
+            dq.g[i] = 0x40;
+            dq.b[i] = 0x40;
+        }
+    }
+
+    dq.pri = 0x420;
+    dq.z = 0xfffffff - dq.pri;
+
+    dq.alpha = 0x80;
+
+    if (!MikuPan_UsePhotoFrameOverlay())
+    {
+        dq.x[0] = 0;
+        dq.x[2] = 0;
+
+        dq.y[0] = 0;
+        dq.y[1] = 0;
+
+        dq.x[1] = 640;
+        dq.x[3] = 640;
+
+        dq.y[2] = dq.y[0] + y;
+        dq.y[3] = dq.y[0] + y;
+
+        DispSqrD(&dq);
+
+        dq.x[0] = 0;
+        dq.x[2] = 0;
+
+        dq.y[0] = y + 256;
+        dq.y[1] = y + 256;
+
+        dq.x[1] = 640;
+        dq.x[3] = 640;
+
+        dq.y[2] = dq.y[0] + (448 - (y + 256));
+        dq.y[3] = dq.y[0] + (448 - (y + 256));
+
+        DispSqrD(&dq);
+
+        dq.x[0] = 0;
+        dq.x[2] = 0;
+
+        dq.y[0] = y;
+        dq.y[1] = y;
+
+        dq.x[1] = dq.x[0] + x;
+        dq.x[3] = dq.x[0] + x;
+
+        dq.y[2] = dq.y[0] + 256;
+        dq.y[3] = dq.y[0] + 256;
+
+        DispSqrD(&dq);
+
+        dq.x[0] = x + 384;
+        dq.x[2] = x + 384;
+
+        dq.y[0] = y;
+        dq.y[1] = y;
+
+        dq.x[1] = dq.x[0] + (640 - (x + 384));
+        dq.x[3] = dq.x[0] + (640 - (x + 384));
+
+        dq.y[2] = dq.y[0] + 256;
+        dq.y[3] = dq.y[0] + 256;
+
+        DispSqrD(&dq);
+    }
+
+    MikuPan_RenderPhotoPreviewInFrame();
+
+    if (!MikuPan_UsePhotoFrameOverlay())
+    {
+        SubFadeFrame(0x60, 0x400);
+    }
+
+    f26 = 2.0f;
+    f25 = 6.0f;
+
+    if (!MikuPan_UsePhotoFrameOverlay())
+    {
+        SetPanel(0x3c0, x - f25 + f26, y - f25 + 1.0f, x + 384 + f25 - f26,
+                 y + 1.0f, 0xff, 0xff, 0xff, 0x80);
+        SetPanel(0x3c0, x - f25 + f26, y + 256 - 1.0f, x + 384 + f25 - f26,
+                 y + 256 + f25 - 1.0f, 0xff, 0xff, 0xff, 0x80);
+        SetPanel(0x3c0, x - f25 + f26, y + 1.0f, x + f26, y + 256 - 1.0f,
+                 0xff, 0xff, 0xff, 0x80);
+        SetPanel(0x3c0, x + 384 - f26, y + 1.0f, x + 384 + f25 - f26,
+                 y + 256 - 1.0f, 0xff, 0xff, 0xff, 0x80);
+    }
+}
+
+void DispPhotoFrame2_2(int type)
+{
+    float x;
+    float y;
+    SQAR_DAT sq = {
+        .w = 640,
+        .h = 448,
+        .x = 0,
+        .y = 0,
+        .pri = 0,
+        .r = 0,
+        .g = 0,
+        .b = 0,
+        .alpha = 0x80,
+    };
+    DISP_SQAR dq;
+
+    x = 128.0f;
+    y = 80.0f;
+
+    CopySqrDToSqr(&dq, &sq);
+
+    dq.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 0);
+    dq.test = SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_GREATER, 0, SCE_GS_AFAIL_KEEP,
+                                0, 0, 1, SCE_GS_DEPTH_GEQUAL);
+    dq.alphar = SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                   SCE_GS_ALPHA_AS, SCE_GS_ALPHA_CD, 0);
+
+    {
+        int i;
+
+        for (i = 0; i < 4; i++)
+        {
+            dq.r[i] = 0;
+            dq.g[i] = 0;
+            dq.b[i] = 0;
+        }
+    }
+
+    dq.pri = 0x420;
+    dq.z = 0xfffffff - dq.pri;
+
+    dq.alpha = 0x80;
+
+    if (!MikuPan_UsePhotoFrameOverlay())
+    {
+        dq.x[0] = 0;
+        dq.x[2] = 0;
+
+        dq.y[0] = 0;
+        dq.y[1] = 0;
+
+        dq.x[1] = 640;
+        dq.x[3] = 640;
+
+        dq.y[2] = dq.x[0] + y;
+        dq.y[3] = dq.x[0] + y;
+
+        DispSqrD(&dq);
+
+        dq.x[0] = 0;
+        dq.x[2] = 0;
+
+        dq.y[0] = y + 256;
+        dq.y[1] = y + 256;
+
+        dq.x[1] = 640;
+        dq.x[3] = 640;
+
+        dq.y[2] = dq.y[0] + (448 - (y + 256));
+        dq.y[3] = dq.y[0] + (448 - (y + 256));
+
+        DispSqrD(&dq);
+
+        dq.x[0] = 0;
+        dq.x[2] = 0;
+
+        dq.y[0] = y;
+        dq.y[1] = y;
+
+        dq.x[1] = x + dq.x[0];
+        dq.x[3] = x + dq.x[0];
+
+        dq.y[2] = dq.y[0] + 256;
+        dq.y[3] = dq.y[0] + 256;
+
+        DispSqrD(&dq);
+
+        dq.x[0] = x + 384;
+        dq.x[2] = x + 384;
+
+        dq.y[0] = y;
+        dq.y[1] = y;
+
+        dq.x[1] = dq.x[0] + (640 - (x + 384));
+        dq.x[3] = dq.x[0] + (640 - (x + 384));
+
+        dq.y[2] = dq.y[0] + 256;
+        dq.y[3] = dq.y[0] + 256;
+
+        DispSqrD(&dq);
+    }
+
+    MikuPan_RenderPhotoPreviewInFrame();
+
+    SetNegaFilter(type == 0 ? 0 : (type == 1 ? 3 : ers_type));
+
+    if (!MikuPan_UsePhotoFrameOverlay())
+    {
+        SubFadeFrame(0x60, 0x400);
+    }
+
+    if (!MikuPan_UsePhotoFrameOverlay())
+    {
+        float szw;
+        float szh;
+        float f27;
+        float f21;
+
+        szw = 384.0f;
+        szh = 256.0f;
+
+        f27 = 2.0f;
+        f21 = 6.0f;
+
+        SetPanel(0x3c0, x - f21 + f27, y - f21 + 1.0f, x + szw + f21 - f27,
+                 y + 1.0f, 0xff, 0xff, 0xff, 0x80);
+        SetPanel(0x3c0, x - f21 + f27, y + szh - 1.0f, x + szw + f21 - f27,
+                 y + szh + f21 - 1.0f, 0xff, 0xff, 0xff, 0x80);
+        SetPanel(0x3c0, x - f21 + f27, y + 1.0f, x + f27, y + szh - 1.0f, 0xff,
+                 0xff, 0xff, 0x80);
+        SetPanel(0x3c0, x + szw - f27, y + 1.0f, x + szw + f21 - f27,
+                 y + szh - 1.0f, 0xff, 0xff, 0xff, 0x80);
+    }
+}
+
+void DispPhotoFrame2_3(int type)
+{
+    float x;
+    float y;
+
+    x = 128.0f;
+    y = 80.0f;
+
+    if (!MikuPan_UsePhotoFrameOverlay())
+    {
+        {
+            DISP_SPRT ds;
+            SPRT_DAT sd = {
+                .tex0 = 0,
+                .u = 0,
+                .v = 0,
+                .w = 640,
+                .h = 224,
+                .x = 0,
+                .y = 0,
+                .pri = 0,
+                .alpha = 0x80,
+            };
+
+            LocalCopyBtoL(0, 0x1a40);
+
+            CopySprDToSpr(&ds, &sd);
+
+            ds.tex0 =
+                SCE_GS_SET_TEX0_1(0x1a40, 10, SCE_GS_PSMCT32, 10, 8, 0,
+                                  SCE_GS_MODULATE, 0, SCE_GS_PSMCT32, 0, 0, 1);
+            ds.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 1);
+            ds.test =
+                SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_ALWAYS, 0, SCE_GS_AFAIL_KEEP,
+                                  0, 0, 1, SCE_GS_DEPTH_ALWAYS);
+            ds.alphar = SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                           SCE_GS_ALPHA_AS, SCE_GS_ALPHA_CD, 0);
+
+            ds.r = 0x80;
+            ds.g = 0x80;
+            ds.b = 0x80;
+
+            ds.pri = 0x430;
+            ds.z = 0xfffffff - ds.pri;
+
+            ds.alpha = 0x80;
+
+            ds.x = 0.0f;
+            ds.y = 0.0f;
+
+            ds.u = 0;
+            ds.v = 0;
+
+            ds.w = 640;
+            ds.h = 40;
+
+            ds.scw = 1.0f;
+            ds.sch = 2.0f;
+
+            ds.csx = 0.0f;
+            ds.csy = 0.0f;
+
+            DispSprD(&ds);
+
+            ds.x = 0.0f;
+            ds.y = 336.0f;
+
+            ds.u = 0;
+            ds.v = 168;
+
+            ds.w = 640;
+            ds.h = 56;
+
+            ds.scw = 1.0f;
+            ds.sch = 2.0f;
+
+            ds.csx = 0.0f;
+            ds.csy = 336.0f;
+
+            DispSprD(&ds);
+
+            ds.x = 0.0f;
+            ds.y = y;
+
+            ds.u = 0;
+            ds.v = 40;
+
+            ds.w = 128;
+            ds.h = 128;
+
+            ds.scw = 1.0f;
+            ds.sch = 2.0f;
+
+            ds.csx = 0.0f;
+            ds.csy = 80.0f;
+
+            DispSprD(&ds);
+
+            ds.x = 512.0f;
+            ds.y = y;
+
+            ds.u = 512;
+            ds.v = 40;
+
+            ds.w = 128;
+            ds.h = 128;
+
+            ds.scw = 1.0f;
+            ds.sch = 2.0f;
+
+            ds.csx = 512.0f;
+            ds.csy = 80.0f;
+
+            DispSprD(&ds);
+        }
+    }
+
+    {
+        {
+            SQAR_DAT sq = {
+                .w = 640,
+                .h = 448,
+                .x = 0,
+                .y = 0,
+                .pri = 0,
+                .r = 0,
+                .g = 0,
+                .b = 0,
+                .alpha = 0x80,
+            };
+            DISP_SQAR dq;
+
+            CopySqrDToSqr(&dq, &sq);
+
+            dq.zbuf = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, 0);
+            dq.test =
+                SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_GREATER, 0, SCE_GS_AFAIL_KEEP,
+                                  0, 0, 1, SCE_GS_DEPTH_GEQUAL);
+            dq.alphar =
+                SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                   SCE_GS_ALPHA_AS, SCE_GS_ALPHA_ZERO, 0);
+
+            {
+                int i;
+
+                for (i = 0; i < 4; i++)
+                {
+                    dq.r[i] = 0x30;
+                    dq.g[i] = 0x30;
+                    dq.b[i] = 0x30;
+                }
+            }
+
+            dq.pri = 0x420;
+            dq.z = 0xfffffff - dq.pri;
+
+            dq.alpha = 0x80;
+
+            if (!MikuPan_UsePhotoFrameOverlay())
+            {
+                dq.x[0] = 0;
+                dq.x[2] = 0;
+
+                dq.y[0] = 0;
+                dq.y[1] = 0;
+
+                dq.x[1] = 640;
+                dq.x[3] = 640;
+
+                dq.y[2] = dq.x[0] + y;
+                dq.y[3] = dq.x[0] + y;
+
+                DispSqrD(&dq);
+
+                dq.x[0] = 0;
+                dq.x[2] = 0;
+
+                dq.y[0] = y + 256;
+                dq.y[1] = y + 256;
+
+                dq.x[1] = 640;
+                dq.x[3] = 640;
+
+                dq.y[2] = dq.y[0] + (448 - (y + 256));
+                dq.y[3] = dq.y[0] + (448 - (y + 256));
+
+                DispSqrD(&dq);
+
+                dq.x[0] = 0;
+                dq.x[2] = 0;
+
+                dq.y[0] = y;
+                dq.y[1] = y;
+
+                dq.x[1] = x + dq.x[0];
+                dq.x[3] = x + dq.x[0];
+
+                dq.y[2] = dq.y[0] + 256;
+                dq.y[3] = dq.y[0] + 256;
+
+                DispSqrD(&dq);
+
+                dq.x[0] = x + 384;
+                dq.x[2] = x + 384;
+
+                dq.y[0] = y;
+                dq.y[1] = y;
+
+                dq.x[1] = dq.x[0] + (640 - (x + 384));
+                dq.x[3] = dq.x[0] + (640 - (x + 384));
+
+                dq.y[2] = dq.y[0] + 256;
+                dq.y[3] = dq.y[0] + 256;
+
+                DispSqrD(&dq);
+            }
+
+            MikuPan_RenderPhotoPreviewInFrame();
+
+            SetNegaFilter(type == 0 ? 0 : (type == 1 ? 3 : ers_type));
+
+            if (!MikuPan_UsePhotoFrameOverlay())
+            {
+                SubFadeFrame(0x60, 0x400);
+            }
+
+            if (!MikuPan_UsePhotoFrameOverlay())
+            {
+                float szw;
+                float szh;
+                float f27;
+                float f21;
+
+                szw = 384.0f;
+                szh = 256.0f;
+
+                f27 = 2.0f;
+                f21 = 6.0f;
+
+                SetPanel(0x3c0, x - f21 + f27, y - f21 + 1.0f,
+                         x + szw + f21 - f27, y + 1.0f, 0xff, 0xff, 0xff, 0x80);
+                SetPanel(0x3c0, x - f21 + f27, y + szh - 1.0f,
+                         x + szw + f21 - f27, y + szh + f21 - 1.0f, 0xff, 0xff,
+                         0xff, 0x80);
+                SetPanel(0x3c0, x - f21 + f27, y + 1.0f, x + f27,
+                         y + szh - 1.0f, 0xff, 0xff, 0xff, 0x80);
+                SetPanel(0x3c0, x + szw - f27, y + 1.0f, x + szw + f21 - f27,
+                         y + szh - 1.0f, 0xff, 0xff, 0xff, 0x80);
+            }
+        }
+    }
+}
+
+void SetNegaFilter(int type)
+{
+    float CHANGE_TIME;
+    float x;
+    float y;
+    float y11 = 0.0f;
+    float y12 = 0.0f;
+    float y21 = 0.0f;
+    float y22 = 0.0f;
+    float f;
+    int endf;
+
+    CHANGE_TIME = 1.0f;
+
+    endf = 58;
+
+    x = 128.0f;
+    y = 80.0f;
+
+    switch (type)
+    {
+        case 0:
+        case 3:
+            // do nothing ...
+            break;
+        case 1:
+        case 2:
+            if (plyr_wrk.ap_timer >= 60)
+            {
+                y11 = y;
+                y12 = 0.0f;
+                y21 = y + 256.0f;
+                y22 = 0.0f;
+            }
+            else if (plyr_wrk.ap_timer > endf)
+            {
+                if (type == 1)
+                {
+                    f = 128.0f - (plyr_wrk.ap_timer - endf) * 128 / CHANGE_TIME;
+
+                    y11 = y + 128.0f;
+                    y12 = -f;
+                    y21 = y + 128.0f;
+                    y22 = f;
+                }
+                else
+                {
+                    f = 128.0f - (plyr_wrk.ap_timer - endf) * 128 / CHANGE_TIME;
+
+                    y11 = y;
+                    y12 = f;
+                    y21 = y + 256.0f;
+                    y22 = -f;
+                }
+            }
+            else
+            {
+                y11 = y;
+                y12 = 128.0f;
+                y21 = y + 256.0f;
+                y22 = -y12;
+            }
+            break;
+        case 4:
+        case 5:
+            if (plyr_wrk.ap_timer >= 60)
+            {
+                y11 = y;
+                y12 = 128.0f;
+                y21 = y + 256.0f;
+                y22 = -y12;
+            }
+            else if (plyr_wrk.ap_timer > endf)
+            {
+                if (type == 4)
+                {
+                    f = (plyr_wrk.ap_timer - endf) * 128 / CHANGE_TIME;
+
+                    y11 = y + 128.0f;
+                    y12 = -f;
+                    y21 = y + 128.0f;
+                    y22 = f;
+                }
+                else
+                {
+                    f = (plyr_wrk.ap_timer - endf) * 128 / CHANGE_TIME;
+
+                    y11 = y;
+                    y12 = f;
+                    y21 = y + 256.0f;
+                    y22 = -f;
+                }
+            }
+            else
+            {
+                y11 = y;
+                y12 = 0.0f;
+                y21 = y + 256.0f;
+                y22 = 0.0f;
+            }
+            break;
+    }
+
+    if (CHANGE_TIME)
+    {
+    }// HACK: fixes codegen
+
+    MikuPan_ActivatePhotoNegativeFromSetNegaFilter(type, y12, y22);
+
+    if (MikuPan_UsePhotoFrameOverlay())
+    {
+        return;
+    }
+
+    switch (type)
+    {
+        case 0:
+            // do nothing ...
+            break;
+        case 3:
+        {
+            {
+                SQAR_DAT sq = {
+                    .w = 640,
+                    .h = 448,
+                    .x = 0,
+                    .y = 0,
+                    .pri = 0,
+                    .r = 0,
+                    .g = 0,
+                    .b = 0,
+                    .alpha = 0x80,
+                };
+                DISP_SQAR dq;
+
+                CopySqrDToSqr(&dq, &sq);
+
+                dq.alphar =
+                    SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                       SCE_GS_ALPHA_AS, SCE_GS_ALPHA_ZERO, 0);
+
+                {
+                    /* a1 5 */
+                    int i;
+
+                    for (i = 0; i < 4; i++)
+                    {
+                        dq.r[i] = 0x60;
+                        dq.g[i] = 0x60;
+                        dq.b[i] = 0x60;
+                    }
+                }
+
+                dq.pri = 0x430;
+                dq.z = 0xfffffff - dq.pri;
+
+                dq.x[0] = x;
+                dq.x[2] = x;
+
+                dq.y[0] = y;
+                dq.y[1] = y;
+
+                dq.x[1] = dq.x[0] + 384;
+                dq.x[3] = dq.x[0] + 384;
+
+                dq.y[2] = dq.y[0] + 256;
+                dq.y[3] = dq.y[0] + 256;
+
+                DispSqrD(&dq);
+            }
+        }
+        break;
+        case 1:
+        case 2:
+        case 4:
+        case 5:
+        {
+            {
+                SQAR_DAT sq = {
+                    .w = 640,
+                    .h = 448,
+                    .x = 0,
+                    .y = 0,
+                    .pri = 0,
+                    .r = 0,
+                    .g = 0,
+                    .b = 0,
+                    .alpha = 0x80,
+                };
+                DISP_SQAR dq;
+
+                CopySqrDToSqr(&dq, &sq);
+
+                dq.alphar =
+                    SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                       SCE_GS_ALPHA_AS, SCE_GS_ALPHA_ZERO, 0);
+
+                {
+                    /* a1 5 */
+                    int i;
+
+                    for (i = 0; i < 4; i++)
+                    {
+                        dq.r[i] = 0x60;
+                        dq.g[i] = 0x60;
+                        dq.b[i] = 0x60;
+                    }
+                }
+
+                dq.pri = 0x420;
+                dq.z = 0xfffffff - dq.pri;
+
+                if (y12 != 0.0f)
+                {
+                    dq.x[0] = x;
+                    dq.x[2] = x;
+
+                    dq.y[0] = y11;
+                    dq.y[1] = y11;
+
+                    dq.y[2] = dq.y[0] + y12;
+                    dq.y[3] = dq.y[0] + y12;
+
+                    dq.x[1] = dq.x[0] + 384;
+                    dq.x[3] = dq.x[0] + 384;
+
+                    DispSqrD(&dq);
+                }
+
+                if (y22 != 0.0f)
+                {
+                    dq.x[0] = x;
+                    dq.x[2] = x;
+
+                    dq.y[0] = y21;
+                    dq.y[1] = y21;
+
+                    dq.y[2] = dq.y[0] + y22;
+                    dq.y[3] = dq.y[0] + y22;
+
+                    dq.x[1] = dq.x[0] + 384;
+                    dq.x[3] = dq.x[0] + 384;
+
+                    DispSqrD(&dq);
+                }
+            }
+        }
+        break;
+    }
+
+    MikuPan_RenderPhotoNegativeInFrame();
+}
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+static bool UseLivePhotoReviewPage()
+{
+    // DispPhotoFrame1 samples the live scene when it draws the review
+    // background. Only the fallback sprites consume the raw GS page.
+    // Keep hint transitions and their extra framebuffer copies unchanged.
+    return !hint_2d && !hint_3d && !hint_rea && MikuPan_UsePhotoFrameOverlay();
+}
+#endif
+
+void PhotoMake()
+{
+    int num2;
+
+    if (plyr_wrk.mode != 1)
+    {
+        EffectSubClearDeferredLiveCopy();
+        MikuPan_ResetPhotoFrameOverlay();
+        return;
+    }
+
+    if (photo_wrk.mode >= PHOTO_MODE_MAKE_DISP &&
+        photo_wrk.mode < PHOTO_MODE_END)
+    {
+        MikuPan_ActivatePhotoFrameOverlays();
+    }
+    else
+    {
+        MikuPan_ClearPhotoFrameOverlay();
+    }
+
+    switch (photo_wrk.mode)
+    {
+        case 4:
+            MikuPan_ClearPhotoFrameOverlay();
+            photo_wrk.adr_no = GetSavePhotoNo();
+            break;
+        case 5:
+            if (hint_3d != 0)
+            {
+                if (pic_save_flag != 0)
+                {
+                    if (pic_save_flag == 1 && !MikuPan_HasPhotoCapture())
+                    {
+                        MikuPan_CapturePhotoForLater();
+                        MikuPan_ActivatePhotoFrameOverlays();
+                    }
+
+                    DispPhotoFrame0();
+
+                    if (pic_save_flag == 1)
+                    {
+                        stop_effects = pic_save_flag;
+
+                        LocalCopyEffectFrame();
+
+                        FModeScreenEffect();
+
+                        furn_disp_flg = 0;
+                        pic_save_flag = 2;
+                    }
+                    else if (pic_save_flag == 2)
+                    {
+                        LocalCopyLtoL((sys_wrk.count & 1) * 0x8c0, 0x2d00);
+                        DispPhotoFrame1(0);
+
+                        pic_save_flag = 0;
+                        stop_effects = 0;
+
+                        ingame_wrk.stts |= 0x20;
+                    }
+                }
+                else
+                {
+                    DispPhotoFrame1(1);
+                }
+            }
+            else
+            {
+                if (pic_save_flag == 1)
+                {
+                    if (!MikuPan_HasPhotoCapture())
+                    {
+                        MikuPan_CapturePhotoForLater();
+                        MikuPan_ActivatePhotoFrameOverlays();
+                    }
+                    DispPhotoFrame0();
+#ifdef MIKUPAN_USE_GXM_BACKEND
+                    if (UseLivePhotoReviewPage())
+                        EffectSubDeferLiveCopy(0x2d00);
+                    else
+#endif
+                        LocalCopyLtoL((sys_wrk.count & 1) * 0x8c0, 0x2d00);
+                    DispPhotoFrame1(0);
+                    DispPhotoFrame1(1);
+
+                    pic_save_flag = 0;
+
+                    ingame_wrk.stts |= 0x20;
+                }
+                else
+                {
+                    DispPhotoFrame1(1);
+
+                    if (hint_2d != 0)
+                    {
+                        break;
+                    }
+
+                    if (plyr_wrk.sta & 0x100 || plyr_wrk.sta & 1)
+                    {
+                        break;
+                    }
+
+                    if (pfile_wrk.pic[pfile_wrk.pic_num - 1].subject[0][0] != 0)
+                    {
+                        STR_DAT sd;
+                        DISP_STR ds;
+                        int num;
+
+                        sd.str = GetSubjectNameAddr(
+                            pfile_wrk.pic[pfile_wrk.pic_num - 1].subject[0][0],
+                            pfile_wrk.pic[pfile_wrk.pic_num - 1].subject[0][1],
+                            pfile_wrk.pic[pfile_wrk.pic_num - 1].msn_no);
+
+                        num = GetStrWidth(sd.str);
+
+                        CopyStrDToStr(&ds, &sd);
+
+                        ds.pos_x = 320 - num / 2;
+                        ds.pos_y = 360;
+
+                        ds.r = 0x80;
+                        ds.g = 0x80;
+                        ds.b = 0x80;
+
+                        ds.alpha = 0x80;
+
+                        ds.pri = 0xa0;
+
+                        SetMessageV2(&ds);
+                    }
+                }
+            }
+            break;
+        case 6:
+            DispPhotoFrame1(2);
+
+            if (hint_2d != 0)
+            {
+                num2 = hint_2d_num;
+            }
+            else if (hint_3d != 0)
+            {
+                num2 = hint_3d_num;
+            }
+            else
+            {
+                num2 = 0;
+            }
+
+            if (hint_2d != 0)
+            {
+                DrawPhotoHinttex2(0, 0x470, hint_2d_num);
+            }
+
+            if (hint_rea != 0)
+            {
+                if ((plyr_wrk.sta & 0x100) == 0 && (plyr_wrk.sta & 1) == 0)
+                {
+                    if (pfile_wrk.pic[pfile_wrk.pic_num - 1].subject[0][0] != 0)
+                    {
+                        STR_DAT sd;
+                        DISP_STR ds;
+                        int num;
+
+                        sd.str = GetSubjectNameAddr(
+                            pfile_wrk.pic[pfile_wrk.pic_num - 1].subject[0][0],
+                            pfile_wrk.pic[pfile_wrk.pic_num - 1].subject[0][1],
+                            pfile_wrk.pic[pfile_wrk.pic_num - 1].msn_no);
+
+                        num = GetStrWidth(sd.str);
+
+                        CopyStrDToStr(&ds, &sd);
+
+                        ds.pos_x = 320 - num / 2;
+                        ds.pos_y = 360;
+
+                        ds.r = 0x80;
+                        ds.g = 0x80;
+                        ds.b = 0x80;
+
+                        ds.alpha = 0x80;
+
+                        ds.pri = 0xa0;
+
+                        SetMessageV2(&ds);
+                    }
+                }
+            }
+
+            if (plyr_wrk.ap_timer != 1)
+            {
+                break;
+            }
+
+            if (hint_rea == 0)
+            {
+                u_char *strp;
+                static int fl = 0;
+
+                if (hint_2d != 0)
+                {
+                    poss_file[1][num2] = 2;
+                }
+
+                if (num2 < 100)
+                {
+                    strp =
+                        (u_char *) GetIngameMSGAddr(IGMSG_HINT_2D_MSG1, num2);
+                }
+                else if (num2 - 100 >= 0 && num2 - 100 < 0x32)
+                {
+                    strp = (u_char *) GetIngameMSGAddr(IGMSG_HINT_3D_MSG1,
+                                                       num2 - 100);
+                }
+                else
+                {
+                    strp = (u_char *) GetIngameMSGAddr(IGMSG_HINT_SP_MSG1,
+                                                       num2 - 200);
+                }
+
+                if (fl == 0)
+                {
+                    fl = 1;
+
+                    SetMessageV3_2(strp, 0x50);
+                }
+
+                if (fl != 0)
+                {
+                    SetMessageV3_2(strp, 0x50);
+
+                    if (MesStatusCheck() == 0)
+                    {
+                        fl = 0;
+                    }
+                }
+            }
+            break;
+        case 7:
+            DispPhotoFrame1(2);
+            DrawPhotoHinttex2(1, 0x470, hint_2d_num);
+            break;
+        case 8:
+        {
+            // The CPU album and thumbnail encoders leave the scene untouched.
+            // On a confirmed opaque black clear the restore would just draw
+            // black over black. Keep 0x2d00 live through its final draw. If
+            // the alias moves, the normal path MUST materialize it first:
+            // the raw page can still contain an earlier hint photograph.
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+            const bool live = UseLivePhotoReviewPage() && MikuPan_ResolvePhotoCapture() &&
+                              EffectSubHasDeferredLiveCopy(0x2d00) &&
+                              MikuPan_CanReuseBlackPhotoBackground();
+#else
+            const bool live = false;
+#endif
+            if (!live)
+                LocalCopyLtoL((sys_wrk.count & 1) * 0x8c0, 0x1a40);
+            MikuPan_TakePhotoFromResolvedScreen();
+            MikuPan_ActivatePhotoFrameOverlays();
+            CompPhotoFromWorkArea(photo_wrk.adr_no);
+            MikuPan_ExportAlbumPhotoPng(photo_wrk.adr_no);
+            WaitFrameTop(1);
+            MakeSPhotoFromWorkArea(photo_wrk.adr_no);
+            WaitFrameTop(0);
+            if (!live)
+            {
+                LocalCopyLtoL(0x1a40, ((sys_wrk.count + 1) & 1) * 0x8c0);
+                EffectSubClearDeferredLiveCopy();
+            }
+            DrawAll2D();
+            DispPhotoFrame1(2);
+            if (live)
+                EffectSubForgetLiveFramebufferCopy(0x2d00);
+            DrawAll2D();
+            SetBlurOff();
+
+            ingame_wrk.stts &= ~0x20;
+
+            photo_fade = nullptr;
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+            // Only this sequence starts opaque and keeps alpha opaque.
+            // GS expansion (min(255, 2 * alpha)) is then an identity.
+            if (live && UseLivePhotoReviewPage())
+                photo_fade = MikuPan_CapturePhotoFade((u_char *)MikuPan_GetHostPointer(EFFECT_ADDRESS));
+#endif
+            DispPhotoFrame00(1);
+
+            if (hint_rea != 0)
+            {
+                SetFurnAttrEve(hint_2d_num + 227, 0x20, 0);
+                SetFurnAttrEve(hint_2d_num + 227, 0x80, 0);
+
+                FurnActOffEve(hint_2d_num + 227);
+            }
+            DrawAll2D();
+            MikuPan_QueueResolvedPhotoPreview();
+            break;
+        }
+        case 9:
+            MikuPan_ResetPhotoFrameOverlay();
+            break;
+    }
+}
+
+int hint_2d = 0;
+int hint_rea = 0;
+int hint_3d = 0;
+int hint_2d_num = 0;
+int hint_3d_num = 0;
+int pic_save_flag = 0;
+int pht_finder_off = 0;
+
+void PhotoMake_EneDead()
+{
+    int i;
+    int num1;
+    int num2;
+
+    if (plyr_wrk.mode != 1)
+    {
+        EffectSubClearDeferredLiveCopy();
+        MikuPan_ResetPhotoFrameOverlay();
+        return;
+    }
+
+    if (photo_wrk.mode >= PHOTO_MODE_MAKE_DISP &&
+        photo_wrk.mode < PHOTO_MODE_END)
+    {
+        MikuPan_ActivatePhotoFrameOverlays();
+    }
+    else
+    {
+        MikuPan_ClearPhotoFrameOverlay();
+    }
+
+    switch (photo_wrk.mode)
+    {
+        case 4:
+            MikuPan_ClearPhotoFrameOverlay();
+            photo_wrk.adr_no = GetSavePhotoNo();
+
+            stop_effects = 1;
+
+            FModeScreenEffect();
+            break;
+        case 5:
+            if (pic_save_flag != 0)
+            {
+                if (pic_save_flag == 1 && !MikuPan_HasPhotoCapture())
+                {
+                    MikuPan_CapturePhotoForLater();
+                    MikuPan_ActivatePhotoFrameOverlays();
+                }
+
+                LocalCopyLtoB2(0, ((sys_wrk.count + 1) & 1) * 0x8c0);
+                SetWhiteIn2(1);
+
+                pic_save_flag = 0;
+            }
+
+            FModeScreenEffect();
+            DispPhotoFrame0();
+
+            switch (frm_type)
+            {
+                case 0:
+                    DispPhotoFrame2();
+                    break;
+                case 1:
+                    DispPhotoFrame2_2(-1);
+                    break;
+                case 2:
+                    DispPhotoFrame2_3(-1);
+                    break;
+            }
+            break;
+        case 6:
+            FModeScreenEffect();
+            DispPhotoFrame0();
+
+            if (hint_2d != 0)
+            {
+                for (i = 0; i < 4; i++)
+                {
+                    num1 = photo_wrk.spcl_pht_no[i][0];
+                    num2 = photo_wrk.spcl_pht_no[i][1];
+
+                    if ((num2 >= 0 && num2 < 100) && num1 == 6)
+                    {
+                        DrawPhotoHinttex2(0, 0x470, num2);
+                    }
+                }
+            }
+
+            switch (frm_type)
+            {
+                case 0:
+                    DispPhotoFrame2();
+                    break;
+                case 1:
+                    DispPhotoFrame2_2(1);
+                    break;
+                case 2:
+                    DispPhotoFrame2_3(1);
+                    break;
+            }
+            break;
+        case 8:
+            FModeScreenEffect();
+            LocalCopyLtoL((sys_wrk.count & 1) * 0x8c0, 0x1a40);
+            MikuPan_TakePhotoFromResolvedScreen();
+            MikuPan_ActivatePhotoFrameOverlays();
+            CompPhotoFromWorkArea(photo_wrk.adr_no);
+            MikuPan_ExportAlbumPhotoPng(photo_wrk.adr_no);
+            MakeSPhotoFromWorkArea(photo_wrk.adr_no);
+            LocalCopyLtoL(0x1a40, ((sys_wrk.count + 1) & 1) * 0x8c0);
+            EffectSubClearDeferredLiveCopy();
+            DrawAll2D();
+            FModeScreenEffect();
+            DispPhotoFrame0();
+
+            switch (frm_type)
+            {
+                case 0:
+                    DispPhotoFrame2();
+                    break;
+                case 1:
+                    DispPhotoFrame2_2(1);
+                    break;
+                case 2:
+                    DispPhotoFrame2_3(1);
+                    break;
+            }
+
+            DrawAll2D();
+            MikuPan_QueueResolvedPhotoPreview();
+
+            SetBlurOff();
+            break;
+        case 9:
+            MikuPan_ClearPhotoFrameOverlay();
+            stop_effects = 0;
+            break;
+    }
+}
+
+void PhotoMakeSaveInit()
+{
+    // A soft reset can leave the finder before the normal commit and fade.
+    photo_wrk.mode = PHOTO_MODE_NO_REQ;
+    EffectSubForgetLiveFramebufferCopy(0x2d00);
+    photo_fade = nullptr;
+    pic_save_flag = 0;
+    MikuPan_ResetPhotoFrameOverlay();
+}
+
+void DrawPicture(int pri, int addr, int n, float x, float y, float szw,
+                 float szh, u_char alp)
+{
+    DrawPhotoFromCompress(n, pri, 1, x, y, szw, szh, 128);
+}
+
+void CopyPicture(int addri, int ni, int addro, int no)
+{
+    CopyPhoto(addri, ni, addro, no);
+}
+
+void ReqSavePicture()
+{
+    pic_save_flag = 1;
+}
+
+void PhotoMakeSave()
+{
+    PhotoMake();
+}
+
+void PhotoMakeSave2()
+{
+
+    if (plyr_wrk.mode == PMODE_FINDER)
+    {
+
+        switch (photo_wrk.mode)
+        {
+
+            case 8:
+                RankingChkMem(pfile_wrk.pic[pfile_wrk.pic_num - 1]);
+
+                ReSetGhostList(pfile_wrk.pic[pfile_wrk.pic_num - 1]);
+                break;
+            case 9:
+                MikuPan_ClearPhotoFrameOverlay();
+                FModeScreenEffect();
+                DispPhotoFrame00(0);
+                DrawAll2D();
+                break;
+        }
+    }
+}
+
+MIKUPAN_NAMESPACE_END

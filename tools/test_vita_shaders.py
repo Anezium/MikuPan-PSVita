@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Verify the offline shader bundle without launching an emulator or a Vita."""
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+
+from compile_shaders_gxp import OPAQUE_MUST_NOT_DISCARD, PORT_ROOT, SHADER_DIR
+
+
+class VitaShaderTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        manifest = (SHADER_DIR / "manifest.json").read_text(encoding="utf-8")
+        cls.shaders = json.loads(manifest)["shaders"]
+
+    def test_inventory(self):
+        """A missing optional GXP would silently fall back to a slower shader."""
+        for ext in ("cg", "gxp"):
+            self.assertCountEqual(self.shaders, [p.stem for p in SHADER_DIR.glob("*." + ext)])
+        tool = PORT_ROOT / "tools/shadertool"
+        build = (tool / "CMakeLists.txt").read_text(encoding="utf-8")
+        files = re.search(r"set\(SHADER_FILES\s+([^)]+)\)", build).group(1).split()
+        self.assertCountEqual(self.shaders, files)
+        compiler = (tool / "main.c").read_text(encoding="utf-8")
+        targets = re.findall(r'\{\s*"(\w+)",\s*SHARK_(VERTEX|FRAGMENT)_SHADER\s*\}', compiler)
+        self.assertCountEqual(self.shaders, [name for name, _ in targets])
+        renderer = (PORT_ROOT / "vita/gpu_gxm/mikupan_gpu_gxm.cpp").read_text(encoding="utf-8")
+        for stage, kind in (("Vs", "VERTEX"), ("Fs", "FRAGMENT")):
+            names = re.search(r"k" + stage + r"Names\[\w+\]\s*=\s*\{([^}]+)\}", renderer)
+            self.assertCountEqual(re.findall(r'"(\w+)"', names.group(1)),
+                                  [name for name, shader_type in targets if shader_type == kind])
+
+    def test_compiled_files(self):
+        for name, record in self.shaders.items():
+            with self.subTest(shader=name):
+                cg = (SHADER_DIR / (name + ".cg")).read_bytes()
+                gxp = (SHADER_DIR / (name + ".gxp")).read_bytes()
+                self.assertEqual(hashlib.sha256(cg).hexdigest(), record["cg_sha256"])
+                self.assertEqual(hashlib.sha256(gxp).hexdigest(), record["gxp_sha256"])
+                self.assertEqual(len(gxp), record["gxp_bytes"])
+                self.assertEqual(gxp[:4], b"GXP\0")
+                size, = struct.unpack_from("<I", gxp, 8)
+                self.assertEqual((size + 3) & ~3, len(gxp))
+                self.assertFalse(any(gxp[size:]))
+                self.assertEqual(bool(gxp[20] & 8), record["discard"])
+
+    def test_alpha_rejection(self):
+        for name in OPAQUE_MUST_NOT_DISCARD:
+            self.assertFalse(self.shaders[name]["discard"], name)
+        for name in ("mesh_cutout_spot2_f", "sprite_cutout_f",
+                      "mesh_cutout_spot2du_f",
+                      "mesh_cutout_spot2su_f"):
+            self.assertTrue(self.shaders[name]["discard"], name)
+
+    def shader_interface(self, name):
+        # GXP 1.05 parameter and string offsets are relative to their own fields.
+        binary = (SHADER_DIR / (name + ".gxp")).read_bytes()
+        count, offset = struct.unpack_from("<II", binary, 36)
+        params = {}
+        words = set()
+        for i in range(count):
+            pos = 40 + offset + i * 16
+            ptr, kind, layout, length, slot = struct.unpack_from("<IBBxxII", binary, pos)
+            param = binary[pos + ptr:].split(b"\0", 1)[0].decode("ascii")
+            self.assertNotIn(param, params)
+            if kind == 0:
+                expected_slot = {"aPos": 0, "aNormal": 4, "aUV": 8, "aColor": 12}[param]
+                self.assertEqual((layout, length, slot), (4, 1, expected_slot), param)
+                params[param] = ("attribute", 1)
+            elif kind == 2:
+                self.assertEqual((layout, length, slot), (4, 1, 0), param)
+                params[param] = ("sampler2D", 1)
+            else:
+                self.assertIn(kind, (1, 17), param)
+                self.assertEqual(layout, 0xE4, param)
+                params[param] = ("float4" if kind == 1 else "half4", length)
+                offsets = range(slot, slot + length * (4 if kind == 1 else 2))
+                self.assertTrue(words.isdisjoint(offsets), param)
+                words.update(offsets)
+        self.assertEqual(words, set(range(len(words))))
+        return params
+
+    def test_two_spot_uniforms(self):
+        """Check types, array lengths and sampler slot against UploadDrawUniforms."""
+        expected = {"uFog": ("float4", 1), "uFogColor": ("half4", 1),
+                    "uBwAlpha": ("half4", 1), "uTexture": ("sampler2D", 1)}
+        for suffix in ("Pos", "Dir", "Diff", "Spec", "Int"):
+            kind = "float4" if suffix in ("Pos", "Int") else "half4"
+            expected["uSpot" + suffix] = (kind, 2)
+        for name in ("mesh_opaque_spot2_f", "mesh_cutout_spot2_f"):
+            self.assertEqual(self.shader_interface(name), expected, name)
+        for name in self.shaders:
+            match = re.fullmatch(r"mesh_(opaque|cutout)_spot2([ds])u?_f", name)
+            if match:
+                fields = expected.copy()
+                if match[2] == "d":
+                    del fields["uSpotSpec"]
+                self.assertEqual(self.shader_interface(name), fields, name)
+
+    def test_static_light_vertex_inputs(self):
+        for name in self.shaders:
+            variant = re.fullmatch(r"mesh_(0x2|0xA|0x12)_(amb|diff|par)(?:flat)?_v", name)
+            if not variant:
+                continue
+            mesh, light = variant.groups()
+            expected = {key: ("attribute", 1) for key in ("aPos", "aNormal", "aUV")}
+            if mesh == "0x12":
+                expected["aColor"] = ("attribute", 1)
+            blocks = {"uMvp": 4, "uAmbient": 1, "uFog": 1}
+            if mesh == "0xA":
+                blocks["uView"] = 4
+            else:
+                blocks.update(uModelView=4, uNormalMat=3)
+            if light != "amb":
+                blocks.update(uLightCounts=1, uParDir=3, uParDiffuse=3)
+            if light == "par":
+                blocks.update(uParSpecular=3, uParHalfway=3)
+            expected.update({key: ("float4", count) for key, count in blocks.items()})
+            self.assertEqual(self.shader_interface(name), expected, name)
+
+    def test_heat_variant_uniforms(self):
+        for name, fields in (
+            ("heat_deform_color_f", ("uRenderSize",)),
+            ("heat_particle_color_f", ("uFramebufferUvOffset", "uFramebufferUvScale", "uFramebufferContentUvMax")),
+            ("heat_pair_f", ("uRenderSize",)),
+        ):
+            expected = {"uTexture": ("sampler2D", 1)}
+            expected.update({field: ("float4", 1) for field in fields})
+            self.assertEqual(self.shader_interface(name), expected, name)
+            self.assertEqual(self.shaders[name]["discard"], name not in OPAQUE_MUST_NOT_DISCARD, name)
+
+    def test_post_variants(self):
+        self.assertEqual(self.shader_interface("untex_positive_f"), {})
+        self.assertEqual(self.shader_interface("postprocess_invert128_f"), {"uTexture": ("sampler2D", 1)})
+
+    def test_negative_uniforms(self):
+        self.assertEqual(self.shader_interface("postprocess_negative_f"),
+                         {"uScreenNegative": ("float4", 1), "uTexture": ("sampler2D", 1)})
+        self.assertEqual(self.shader_interface("postprocess_band_f"),
+                         {"uPhotoNegativeContentRect": ("float4", 1), "uTexture": ("sampler2D", 1)})
+
+    @unittest.skipUnless(shutil.which("c++"), "Requires a native C++ compiler")
+    def test_postprocess_selection(self):
+        code = (PORT_ROOT / "vita/gpu_gxm/mikupan_gpu_gxm.cpp").read_text(encoding="utf-8")
+        branches = re.findall(r"case\s+POSTPROCESS_SHADER\s*:(.*?)\bbreak\s*;", code, re.S)
+        branch, = (body for body in branches if "out_fs" in body)
+        program = r"""
+#include <cmath>
+#include <cstdio>
+enum Fs { FS_POSTPROCESS, FS_POSTPROCESS_FAST, FS_POSTPROCESS_NEGATIVE, UNSET };
+struct Block { int uPadFlags[4],uFlags2[4]; float uParams0[4],uParams1[4],uScreenNegative[4]; };
+void select_fs(const Block& g_uniforms, bool g_negative_ready, Fs* out_fs) {
+""" + branch + r"""
+}
+int main() {
+    const auto lo=[](float v){return std::nextafter(v, -INFINITY);};
+    const auto hi=[](float v){return std::nextafter(v, INFINITY);};
+    const float grade[]={lo(.995f), .995f, lo(1.f), 1.f, hi(1.f), 1.005f, hi(1.005f)};
+    const float alpha[]={0.f, lo(.001f), .001f, hi(.001f), 1.f};
+    for(int bits=0;bits<16;bits++) for(float a:alpha)
+    for(float br:grade) for(float gamma:grade) for(float con:grade) {
+        Block g{};
+        g.uPadFlags[0]=bits&1; g.uFlags2[0]=(bits>>1)&1; g.uFlags2[1]=(bits>>2)&1;
+        g.uScreenNegative[3]=a; g.uParams0[2]=br; g.uParams0[3]=gamma; g.uParams1[2]=con;
+        const auto neutral=[](float v){return v>=.995f && v<=1.005f;};
+        Fs expected=FS_POSTPROCESS, actual=UNSET;
+        if(!(bits&7) && neutral(gamma) && neutral(con)) {
+            if(a<=.001f && neutral(br)) expected=FS_POSTPROCESS_FAST;
+            if(a>.001f && br==1.f && (bits&8)) expected=FS_POSTPROCESS_NEGATIVE;
+        }
+        select_fs(g, bits&8, &actual);
+        if(actual!=expected) {
+            std::fprintf(stderr,"flags=%d alpha=%.9g brightness=%.9g gamma=%.9g contrast=%.9g got=%d want=%d\n",
+                         bits,a,br,gamma,con,actual,expected);
+            return 1;
+        }
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            cpp, binary = Path(folder) / "selector.cpp", Path(folder) / "selector"
+            cpp.write_text(program, encoding="utf-8")
+            subprocess.run(["c++", "-std=c++17", str(cpp), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,7 +7,7 @@ Explore Himuro Mansion with the Camera Obscura. This unofficial port by
 It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) and
 [Himuro](https://github.com/Mikompilation/Himuro) by the Mikompilation team.
 
-[Releases](https://github.com/Anezium/MikuPan-PSVita/releases) · [Install](#installation) · [Japanese voices](#japanese-voices-and-movies) · [Controls](#controls) · [Report a problem](#beta-testing)
+[Download v1.00 Beta](https://github.com/Anezium/MikuPan-PSVita/releases/tag/v1.00-beta) · [Install](#installation) · [Japanese voices](#japanese-voices-and-movies) · [Controls](#controls) · [Report a problem](#beta-testing)
 
 <p>
   <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png" alt="A spirit caught in the blue ring of the Camera Obscura"></a>
@@ -51,10 +51,10 @@ the Vita, or **7 GB** with the optional Japanese pack.
 album and settings. If you already have working EU data, install the new VPK
 with VitaShell. It keeps your current frame rate selection.
 
-1. Get the VPK and the data preparation kit from [Releases](https://github.com/Anezium/MikuPan-PSVita/releases).
-   `Project-Zero-EU-25th.vpk` installs the port. `VitaDataKit-EU-25th.zip`
-   prepares the game files on your computer. Check the release list for
-   availability.
+1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.00-beta/Project-Zero-EU-25th.vpk)
+   for the Vita and [VitaDataKit-EU-25th.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.00-beta/VitaDataKit-EU-25th.zip)
+   for your computer. The [installation guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.00-beta/INSTALL.md)
+   is available in English and French.
 2. Extract the kit and install Python 3.10 or later. A texture tool is included
    for Windows x64. On macOS or Linux, install CMake 3.20+ and a C++17
    compiler and use `python3` in place of `py -3`.
@@ -122,9 +122,11 @@ averaged **29.97 FPS** at the default setting. A second run averaged
 per second. These samples used the third-person camera. Results vary by
 room and action. For consistent timing, start with **30 FPS**.
 
-**Known slowdown.** On Night 1, facing the mirror in the hallway can slow
-the game down noticeably. In one run with experimental 60 FPS selected,
-the on-screen counter dipped to 16–21 FPS for about five seconds.
+**Known slowdown.** On Night 1, the hallway mirror can slow down both
+the picture and the game. With 30 FPS selected, we measured **17–20 FPS**
+when Miku appeared in the mirror, with and without the Japanese pack.
+We also saw **16–21 FPS** in experimental mode. The player was able
+to walk through the next door. [Hardware test results](https://github.com/Anezium/MikuPan-PSVita/blob/v1.00-beta/docs/V30-PERFORMANCE.md#night-1-mirror-in-room-002).
 
 We tested selected rooms, photos and cutscenes on hardware and cleared
 Mission 01 in Battle Mode. A full story run is still pending, including
@@ -136,8 +138,8 @@ setting, frame rate mode and what happened. The log is at
 
 ## Source and credits
 
-For this beta, use `Project-Zero-EU-25th-Source.zip` from the release.
-It contains the matching Vita and engine sources, `REBUILD.md` and the
+[Download the matching source](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.00-beta/Project-Zero-EU-25th-Source.zip) or [browse the release tag](https://github.com/Anezium/MikuPan-PSVita/tree/v1.00-beta).
+The archive contains the Vita and engine sources, `REBUILD.md` and the
 hardware test results in `docs/V30-PERFORMANCE.md`.
 
 Thanks to **Mikompilation** for [Himuro](https://github.com/Mikompilation/Himuro),

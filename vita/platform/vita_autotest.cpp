@@ -5,6 +5,7 @@
  * (EngineUS / EngineEU), which this translation unit defines identically
  * to the engine library, so the declarations below match the ABI exactly. */
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "typedefs.h"
 #include "enums.h"
 #include "main/glob.h"
@@ -564,11 +565,19 @@ int MikuPan_AutotestTakeTraceDone(void)
     return done;
 }
 
+#ifdef __vita__
 int MikuPan_VitaFinderUp(void)
 {
     using namespace MIKUPAN_NAMESPACE;
     return sys_wrk.game_mode == GAME_MODE_INGAME && plyr_wrk.mode == PMODE_FINDER;
 }
+
+float MikuPan_VitaGameplayFovDegrees(void)
+{
+    using namespace MIKUPAN_NAMESPACE;
+    return sys_wrk.game_mode == GAME_MODE_INGAME ? camera.fov * (180.0f / 3.14159265358979323846f) : 0.0f;
+}
+#endif
 
 void MikuPan_AutotestFrame(void)
 {

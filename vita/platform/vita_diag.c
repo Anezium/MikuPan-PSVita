@@ -11,6 +11,7 @@
 #ifdef __vita__
 #include <SDL3/SDL_timer.h>
 #include "mikupan/io/mikupan_vita_paths.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/error.h>
@@ -18,6 +19,9 @@
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
+
+unsigned int MikuPan_VitaFinderSkipMask;
+int MikuPan_VitaSuppressFinderHudSprites;
 #endif
 
 static _Atomic char g_last_marker[64] = {'b', 'o', 'o', 't'};
@@ -27,7 +31,7 @@ static _Atomic int g_watchdog_running = 0;
 static _Atomic int g_watchdog_armed = 1;
 static FILE *g_log_file = NULL;
 
-enum { TRACE_CAPACITY = 16384 };
+enum { TRACE_CAPACITY = 16384, TRACE_SCENE_CAPACITY = 65536 };
 typedef struct {
     MikuPan_TraceFrame cpu;
     struct {
@@ -40,7 +44,7 @@ typedef struct {
     struct { uint64_t begin, end; _Atomic uint32_t tag; } io;
 } TraceSlot;
 
-/* File format v1, little-endian. Offset checks keep the Vita and host
+/* File format is little-endian. Size checks keep the Vita and host
  * layouts in step with tools/parse_frametrace.py. */
 typedef struct {
     char magic[8];
@@ -60,10 +64,39 @@ typedef struct {
     uint16_t reserved;
 } TraceRecord;
 
+/* V2 appends this header and stored SceneRecords to each V1 record. The
+ * independently sized scene ring needs no per-frame cap or allocations.
+ * The oldest records in a long trace can outlive their scene details. */
+typedef struct {
+    uint64_t texture_bytes, buffer_bytes;
+    uint32_t count, draws, texture_uploads, buffer_uploads;
+    uint32_t first_stored, stored;
+} TraceSceneHeader;
+
+typedef struct {
+    uint64_t begin, submit, observed;
+    uint32_t target, draws, flags, reserved;
+} TraceSceneRecord;
+
+typedef struct {
+    TraceSceneRecord cpu;
+    uint64_t observed;
+    _Atomic uint32_t tag;
+} TraceSceneSlot;
+
+typedef struct {
+    TraceSceneHeader totals;
+    uint32_t first;
+} TraceFrameScenes;
+
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "trace publication must not lock");
 _Static_assert(sizeof(TraceHeader) == 40 && sizeof(TraceRecord) == 144, "trace ABI");
+_Static_assert(sizeof(TraceSceneHeader) == 40 && sizeof(TraceSceneRecord) == 40, "scene trace ABI");
 
 static TraceSlot *g_trace_slots;
+static TraceSceneSlot *g_scene_slots;
+static TraceFrameScenes *g_frame_scenes;
+static uint32_t g_scene_serial, g_scene_retained;
 static uint64_t g_trace_frequency;
 static uint32_t g_trace_tag;
 static _Atomic uint32_t g_deferred_dropped;
@@ -73,13 +106,35 @@ static TraceSlot *TraceAt(uint32_t tag)
     return &g_trace_slots[(tag - 1) & (TRACE_CAPACITY - 1)];
 }
 
-int MikuPan_TraceInit(uint64_t frequency)
+static TraceSceneSlot *SceneAt(uint32_t scene)
+{
+    return &g_scene_slots[(scene - 1) & (TRACE_SCENE_CAPACITY - 1)];
+}
+
+static TraceFrameScenes *FrameScenesAt(uint32_t tag)
+{
+    return &g_frame_scenes[(tag - 1) & (TRACE_CAPACITY - 1)];
+}
+
+int MikuPan_TraceInit(uint64_t frequency, int scene_markers)
 {
     /* A static ring would exceed the executable's BSS gate. Allocate its
      * full capacity before frames start. No producer allocates or resizes it. */
     g_trace_slots = calloc(TRACE_CAPACITY, sizeof(*g_trace_slots));
     if (!g_trace_slots)
         return 0;
+    if (scene_markers)
+    {
+        g_scene_slots = calloc(TRACE_SCENE_CAPACITY, sizeof(*g_scene_slots));
+        g_frame_scenes = calloc(TRACE_CAPACITY, sizeof(*g_frame_scenes));
+        if (!g_scene_slots || !g_frame_scenes)
+        {
+            MikuPan_TraceShutdown();
+            return 0;
+        }
+        for (unsigned int i = 0; i < TRACE_SCENE_CAPACITY; ++i)
+            atomic_init(&g_scene_slots[i].tag, 0);
+    }
     for (unsigned int i = 0; i < TRACE_CAPACITY; ++i)
     {
         atomic_init(&g_trace_slots[i].display.tag, 0);
@@ -88,6 +143,7 @@ int MikuPan_TraceInit(uint64_t frequency)
     }
     g_trace_frequency = frequency;
     g_trace_tag = 0;
+    g_scene_serial = g_scene_retained = 0;
     return 1;
 }
 
@@ -96,6 +152,10 @@ void MikuPan_TraceShutdown(void)
     /* Call only after the backend and deferred logger have joined. */
     free(g_trace_slots);
     g_trace_slots = NULL;
+    free(g_scene_slots);
+    g_scene_slots = NULL;
+    free(g_frame_scenes);
+    g_frame_scenes = NULL;
     g_trace_tag = 0;
 }
 
@@ -106,6 +166,8 @@ void MikuPan_TraceBegin(uint32_t frame, uint64_t now)
     g_trace_tag = frame + 1;
     MikuPan_TraceFrame *cpu = &TraceAt(g_trace_tag)->cpu;
     *cpu = (MikuPan_TraceFrame){.frame_begin = now, .tag = g_trace_tag};
+    if (g_frame_scenes)
+        *FrameScenesAt(g_trace_tag) = (TraceFrameScenes){.first = g_scene_serial + 1};
 }
 
 MikuPan_TraceFrame *MikuPan_TraceCurrent(void)
@@ -124,6 +186,63 @@ void MikuPan_TraceGpu(uint32_t tag, uint64_t observed)
     TraceSlot *slot = TraceAt(tag);
     slot->gpu.observed = observed;
     atomic_store_explicit(&slot->gpu.tag, tag, memory_order_release);
+}
+
+uint32_t MikuPan_TraceScene(uint64_t begin, uint64_t submit,
+                           uint32_t target, uint32_t draws, uint32_t flags)
+{
+    if (!g_scene_slots || !g_trace_tag || TraceAt(g_trace_tag)->cpu.queued)
+        return 0;
+    const uint32_t scene = ++g_scene_serial;
+    if (g_scene_retained < TRACE_SCENE_CAPACITY)
+        ++g_scene_retained;
+    SceneAt(scene)->cpu = (TraceSceneRecord){
+        .begin = begin, .submit = submit, .target = target, .draws = draws, .flags = flags,
+    };
+    TraceSceneHeader *totals = &FrameScenesAt(g_trace_tag)->totals;
+    ++totals->count;
+    totals->draws += draws;
+    return scene;
+}
+
+void MikuPan_TraceSceneMonitored(uint32_t scene)
+{
+    SceneAt(scene)->cpu.flags |= MIKUPAN_TRACE_SCENE_MONITORED;
+}
+
+void MikuPan_TraceSceneObserved(uint32_t scene, uint64_t observed)
+{
+    TraceSceneSlot *slot = SceneAt(scene);
+    slot->observed = observed;
+    atomic_store_explicit(&slot->tag, scene, memory_order_release);
+}
+
+void MikuPan_TraceFinalizeScenes(void)
+{
+    MikuPan_TraceFrame *cpu = MikuPan_TraceCurrent();
+    if (!g_frame_scenes || !cpu || !FrameScenesAt(cpu->tag)->totals.count)
+        return;
+    const TraceSceneRecord *last = &SceneAt(g_scene_serial)->cpu;
+    cpu->scene_submit = last->submit;
+    if (last->flags & MIKUPAN_TRACE_SCENE_MONITORED)
+        cpu->flags |= MIKUPAN_TRACE_GPU_NOTIFICATION;
+}
+
+void MikuPan_TraceUpload(int texture, uint32_t bytes)
+{
+    if (!g_frame_scenes || !g_trace_tag || TraceAt(g_trace_tag)->cpu.queued)
+        return;
+    TraceSceneHeader *totals = &FrameScenesAt(g_trace_tag)->totals;
+    if (texture)
+    {
+        ++totals->texture_uploads;
+        totals->texture_bytes += bytes;
+    }
+    else
+    {
+        ++totals->buffer_uploads;
+        totals->buffer_bytes += bytes;
+    }
 }
 
 void MikuPan_TraceDisplay(uint32_t tag, uint64_t entry, uint64_t arm, uint64_t exit,
@@ -175,7 +294,18 @@ static TraceRecord TraceRead(const TraceSlot *slot)
         .frame = tag - 1, .flags = p->flags, .queue_depth = p->queue_depth,
         .ticks = p->ticks, .interval = p->interval,
     };
-    if (atomic_load_explicit(&slot->gpu.tag, memory_order_acquire) == tag)
+    if (g_scene_slots)
+    {
+        const TraceFrameScenes *frame = FrameScenesAt(tag);
+        const uint32_t last = frame->first + frame->totals.count - 1;
+        if (frame->totals.count && g_scene_serial - last < g_scene_retained)
+        {
+            const TraceSceneSlot *scene = SceneAt(last);
+            if (atomic_load_explicit(&scene->tag, memory_order_acquire) == last)
+                r.gpu = scene->observed;
+        }
+    }
+    else if (atomic_load_explicit(&slot->gpu.tag, memory_order_acquire) == tag)
         r.gpu = slot->gpu.observed;
     if (atomic_load_explicit(&slot->display.tag, memory_order_acquire) == tag)
     {
@@ -201,13 +331,46 @@ static TraceRecord TraceRead(const TraceSlot *slot)
     return r;
 }
 
+static int TraceWriteScenes(FILE *file, uint32_t frame_tag, uint64_t last_observed)
+{
+    const TraceFrameScenes *frame = FrameScenesAt(frame_tag);
+    TraceSceneHeader totals = frame->totals;
+    if (totals.count)
+    {
+        const uint32_t age = g_scene_serial - frame->first;
+        if (age >= g_scene_retained)
+        {
+            const uint32_t overwritten = age - g_scene_retained + 1;
+            totals.first_stored = overwritten < totals.count ? overwritten : totals.count;
+        }
+        totals.stored = totals.count - totals.first_stored;
+    }
+    if (fwrite(&totals, sizeof(totals), 1, file) != 1)
+        return 0;
+    for (uint32_t i = totals.first_stored; i < totals.count; ++i)
+    {
+        const uint32_t id = frame->first + i;
+        const TraceSceneSlot *slot = SceneAt(id);
+        TraceSceneRecord r = slot->cpu;
+        // Use the same final observation as the V1-compatible frame fields.
+        if (i + 1 == totals.count)
+            r.observed = last_observed;
+        else if (atomic_load_explicit(&slot->tag, memory_order_acquire) == id)
+            r.observed = slot->observed;
+        if (fwrite(&r, sizeof(r), 1, file) != 1)
+            return 0;
+    }
+    return 1;
+}
+
 int MikuPan_TraceDump(const char *path)
 {
     if (!g_trace_slots)
         return 0;
     const uint32_t span = g_trace_tag < TRACE_CAPACITY ? g_trace_tag : TRACE_CAPACITY;
     TraceHeader header = {
-        .magic = {'F', 'F', 'V', 'T', 'R', 'A', 'C', 'E'}, .version = 1, .header_size = sizeof(TraceHeader),
+        .magic = {'F', 'F', 'V', 'T', 'R', 'A', 'C', 'E'},
+        .version = g_scene_slots ? 2 : 1, .header_size = sizeof(TraceHeader),
         .record_size = sizeof(TraceRecord), .capacity = TRACE_CAPACITY,
         .frequency = g_trace_frequency,
         .dropped_lines = atomic_load_explicit(&g_deferred_dropped, memory_order_relaxed),
@@ -229,6 +392,9 @@ int MikuPan_TraceDump(const char *path)
         {
             const TraceRecord r = TraceRead(slot);
             ok = fwrite(&r, sizeof(r), 1, file) == 1;
+            if (ok && g_scene_slots)
+                ok = TraceWriteScenes(file, slot->cpu.tag,
+                                      r.flags & MIKUPAN_TRACE_GPU_NOTIFICATION ? r.gpu : 0);
         }
     }
     ok = fclose(file) == 0 && ok;
@@ -800,6 +966,10 @@ static void ParseKeyValueLine(MikuPan_StartupConfig *cfg, char *line)
         cfg->presenter_flips = atoi(v);
     else if (strcmp(k, "frame_trace") == 0)
         cfg->frame_trace = strcmp(v, "1") == 0;
+#ifdef __vita__
+    else if (strcmp(k, "gpu_scene_markers") == 0)
+        cfg->gpu_scene_markers = strcmp(v, "1") == 0;
+#endif
     else if (strcmp(k, "perf_log_period") == 0)
     {
         char *end;
@@ -808,6 +978,32 @@ static void ParseKeyValueLine(MikuPan_StartupConfig *cfg, char *line)
         if (end != v && *end == '\0' && !errno && period >= 0 && period <= INT_MAX)
             cfg->perf_log_period = (int)period;
     }
+#ifdef __vita__
+    else
+    {
+        static const struct { const char *key; unsigned int bit; } finder_keys[] = {
+            {"finder_skip_hud", MIKUPAN_FINDER_SKIP_HUD},
+            {"finder_skip_grain", MIKUPAN_FINDER_SKIP_GRAIN},
+            {"finder_skip_contrast", MIKUPAN_FINDER_SKIP_CONTRAST},
+            {"finder_skip_surround", MIKUPAN_FINDER_SKIP_SURROUND},
+            {"finder_skip_dq", MIKUPAN_FINDER_SKIP_DQ},
+            {"finder_skip_ghost", MIKUPAN_FINDER_SKIP_GHOST},
+            {"finder_skip_spot2", MIKUPAN_FINDER_SKIP_SPOT2},
+            {"finder_skip_sprite_cutout", MIKUPAN_FINDER_SKIP_SPRITE_CUTOUT},
+        };
+        for (unsigned int i = 0; i < sizeof(finder_keys) / sizeof(*finder_keys); ++i)
+        {
+            if (strcmp(k, finder_keys[i].key) == 0)
+            {
+                if (strcmp(v, "1") == 0)
+                    cfg->finder_skip_mask |= finder_keys[i].bit;
+                else
+                    cfg->finder_skip_mask &= ~finder_keys[i].bit;
+                break;
+            }
+        }
+    }
+#endif
 }
 
 void MikuPan_DiagLoadStartupConfig(MikuPan_StartupConfig *cfg, int argc, char **argv)
@@ -872,6 +1068,10 @@ void MikuPan_DiagLoadStartupConfig(MikuPan_StartupConfig *cfg, int argc, char **
         }
     }
     cfg->frame_trace |= run_diag;
+    MikuPan_VitaFinderSkipMask = cfg->finder_skip_mask;
+    if (cfg->finder_skip_mask || cfg->gpu_scene_markers)
+        MikuPan_DiagLog("finder diagnostics skip_mask=0x%02x gpu_scene_markers=%d",
+                        cfg->finder_skip_mask, cfg->gpu_scene_markers);
 #endif
 
     for (int i = 1; i < argc; ++i)

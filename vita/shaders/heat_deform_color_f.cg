@@ -1,0 +1,24 @@
+/* heat_haze_f mode 2 with uBlackWhiteMode == 0. Preserve both filtered reads, the half-precision
+ * lerps and the original alpha test. */
+half4 main(
+    float4 vWpos : WPOS,
+    float2 vUV : TEXCOORD0,
+    half4 vColor : TEXCOORD2,
+    uniform sampler2D uTexture,
+    uniform float4 uRenderSize)
+{
+    half mask = saturate(vColor.a);
+    if (mask <= 0.004h)
+        discard;
+
+    float2 screen_uv = saturate(vWpos.xy / max(uRenderSize.xy, float2(1.0f, 1.0f)));
+
+    float2 src_uv = saturate(vUV);
+    float2 dst_uv = screen_uv;
+    half3 src = (half3)tex2D(uTexture, src_uv).rgb;
+    half3 dst = (half3)tex2D(uTexture, dst_uv).rgb;
+    half refract_strength = saturate(max(max(vColor.r, vColor.g), vColor.b));
+    half3 refracted = lerp(dst, src, refract_strength);
+    half3 out_rgb = lerp(dst, refracted, mask);
+    return half4(out_rgb, 1.0h);
+}

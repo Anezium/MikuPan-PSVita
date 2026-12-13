@@ -1,289 +1,150 @@
-# Project Zero — Native PS Vita Port
+# Project Zero (Fatal Frame) for PS Vita
 
-**Project Zero** (*Fatal Frame* in North America, *Zero* in Japan) is a 2001
-survival-horror game by Tecmo, originally released for the PlayStation 2.
+**25th anniversary · v1.00 Beta · European edition · `PZEROEU01`**
 
-This project runs the European release (SLES-50821) **natively on PS Vita
-hardware**, with no emulation and no streaming, as a dedicated PS Vita SELF
-(title ID `PZEROEU01`). Rendering goes through a custom, **direct `sceGxm`
-backend** written for the Vita GPU; there is no VitaGL or OpenGL translation
-layer in the rendering path.
+Explore Himuro Mansion with the Camera Obscura. This unofficial port by
+[Anezium](https://github.com/Anezium) runs directly on PS Vita at **960 × 544**.
+It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) and
+[Himuro](https://github.com/Mikompilation/Himuro) by the Mikompilation team.
 
-The port is built on top of:
+[Releases](https://github.com/Anezium/MikuPan-PSVita/releases) · [Install](#installation) · [Japanese voices](#japanese-voices-and-movies) · [Controls](#controls) · [Report a problem](#beta-testing)
 
-- **[Mikompilation/MikuPan](https://github.com/Mikompilation/MikuPan)**, the
-  native PC/Android port of the game that this repository forks for PS Vita
-  (pinned as a submodule at `engine/MikuPan`).
-- **[Mikompilation/Himuro](https://github.com/Mikompilation/Himuro)**, the
-  100% matching PS2 decompilation of the original game, which MikuPan ports.
-  Every byte of the original executable matches.
+<p>
+  <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png" alt="A spirit caught in the blue ring of the Camera Obscura"></a>
+  <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/armor.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/armor.png" alt="Miku shines her flashlight between two suits of armor"></a>
+  <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/himuro.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/himuro.png" alt="Miku beside a torn screen in the Entrance Hall"></a>
+  <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/final-shot.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/final-shot.png" alt="The final hit in Mission 01 deals 120 damage"></a>
+</p>
 
-**This is the foundation of the entire port and is used with full credit and
-gratitude to the Mikompilation team.**
+*Captured on a PS Vita. [View all eight screenshots](https://github.com/Anezium/MikuPan-PSVita/tree/media/screenshots).*
 
-Further reading:
+## What’s new
 
-- [docs/00-audit-mikupan.md](docs/00-audit-mikupan.md): initial technical
-  audit of MikuPan for PS Vita feasibility.
-- [docs/01-architecture.md](docs/01-architecture.md): frozen PS Vita
-  architecture and the spike roadmap.
-- [DECISIONS.md](DECISIONS.md): architecture and spike decision log.
-
-## Current Status
-
-**Work in progress / pre-release.** The game boots, runs and is playable from
-the title screen through the in-game chapters on real hardware at
-**444 / 222 MHz**.
-
-The figures below were measured with v26, before the 30 FPS mode existed: the
-game ran one logic tick per displayed frame, so it slowed down whenever the
-frame rate dropped below 60.
-
-| Scenario (`672×384` internal scene, `960×544` output) | Result |
-| --- | --- |
-| Title screen (live 3D room, 401 draws) | **53.8 – 55.0 FPS** |
-| Pause menu (`Triangle`) | **59.7 FPS** (locked 60 FPS, 4.3 ms) |
-| FMV cutscenes (`.pss` MPEG-2, 3 slice threads) | **59.7 FPS** (13.6 ms) |
-| RmlUi menus (Load / Options) | **48.5 – 59.8 FPS** |
-| Prologue (`R000`) | **47.2 FPS** steady (max **57.2 FPS**, 9.0 ms CPU) |
-| Night 1 Entrance Hall (`R000`) | **48.1 FPS** steady (max **55.7 FPS**) |
-| Himuro Courtyard (`R016`) | **42.8 FPS** steady (max **55.9 FPS**) |
-| Camera Obscura viewfinder + hardware depth visibility (`sceGxm` visibility buffer) | **Verified on hardware** (`vis=1, occ=0`, **36.0 FPS** steady w/ finder raised, **33.5 FPS** photo review, **38.8 FPS** Night 1 steady) |
-| Battle Mode (570 draws/frame, ghost deform + aura) | **32.1 FPS** (`30.6 ms` CPU) |
-| Static `.bss` footprint | **44.14 MiB** (within the 45 MiB gate, `ATTRIBUTE2=12` extended memory) |
-
-### Frame Rate option
-
-`Options > Display > Frame Rate` chooses between:
-
-- **Uncapped (Variable Speed)**, the default: one game tick per displayed
-  frame, as above.
-- **30 FPS (Full Speed)**: in 3D gameplay the game runs two ticks per
-  displayed frame and draws only the second, so it keeps the PS2's speed at a
-  steady 30 FPS. Menus, the pause screen, FMVs and the title screen stay at
-  60 FPS. When a heavy fight cannot hold 30 FPS, the game falls back to
-  variable speed for a few seconds and then tries again.
-
-The 30 FPS mode has not been measured on hardware yet.
-
-### Remaining work
-
-- Hardware validation of the 30 FPS mode (timing, input, gyro, photos,
-  Battle Mode fallback).
-- End-to-end save/load round-trip QA at save lanterns on `ux0:`.
-- Full playthrough QA pass over all chapters, puzzles, mirrors, and endings.
+- **Native 960 × 544.** The 3D scene now fills the Vita screen at its native
+  resolution. The Vita renderer uses `sceGxm` directly. The VPK includes
+  all 60 compiled shaders.
+- **30 FPS by default.** Gameplay targets 60 updates per second at normal
+  speed. Try **60 FPS (Experimental)** in **Settings → Display → Frame Rate**.
+  It can catch up after a missed refresh. Both modes use the same resolution.
+  **Uncapped** ties game speed to frame rate.
+- **Gyro aiming.** Enable **Settings → Controls → Gyro Aiming**. Use the
+  stick for a quick turn and tilt the Vita to line up a shot. You can adjust
+  sensitivity, choose yaw or roll, and invert either axis.
+- **Five languages and optional Japanese audio.** Choose English, French,
+  German, Italian or Spanish at startup. Your menus and subtitles keep that
+  language when you turn on Japanese audio.
+- **Exploration and photos.** In **Settings → Game**, try the mini map,
+  improved movement collisions, numbered buttons for door puzzles or PNG
+  copies of album photos. You can also keep the finder raised during
+  apparitions.
+- **Performance fixes.** The renderer reuses more of the scene during photo
+  review and transitions to black and white. Audio mixing blocks the game
+  less often during combat. The beta also includes the upstream room item fix.
 
 ## Installation
 
-> **No copyrighted game files or Sony proprietary binaries are included or
-> distributed with this project.** You must provide your own legally dumped
-> copy of the game.
+You need your own European PS2 copy of **Project Zero** (`SLES-50821`).
+Only the European edition is supported as the base game. Allow **5 GB** on
+the Vita, or **7 GB** with the optional Japanese pack.
 
-1. Install `MikuPanVita.vpk` with VitaShell. The bubble is named
-   **Project Zero**.
-2. Copy the data of your own **Project Zero** disc (SLES-50821) to
-   `ux0:data/MikuPan/`:
-   - `IMG_HD.BIN` and `IMG_BD.BIN`;
-   - the `MOVIE/` to `MOVIE5/` folders, beside the two files, to play the
-     cutscenes;
-   - `IMG_TEX_EU.BIN`, the texture pack baked from the same `IMG_HD.BIN` and
-     `IMG_BD.BIN` (see below).
-3. Run the game. If something is missing or comes from another release, the
-   game says which file to copy and exits when you press X or START.
+**Already playing the EU port?** Back up `ux0:data/MikuPan/` with your saves,
+album and settings. If you already have working EU data, install the new VPK
+with VitaShell. It keeps your current frame rate selection.
 
-The PS Vita cannot bake the texture pack itself. Bake it once on a PC, either
-by starting desktop MikuPan (EU build) with the same game data, or offline
-with [sgdstitch](engine/MikuPan/tools/sgdstitch/README.md):
+1. Get the VPK and the data preparation kit from [Releases](https://github.com/Anezium/MikuPan-PSVita/releases).
+   `Project-Zero-EU-25th.vpk` installs the port. `VitaDataKit-EU-25th.zip`
+   prepares the game files on your computer. Check the release list for
+   availability.
+2. Extract the kit and install Python 3.10 or later. A texture tool is included
+   for Windows x64. On macOS or Linux, install CMake 3.20+ and a C++17
+   compiler and use `python3` in place of `py -3`.
+3. Open a terminal in the `VitaDataKit` folder. Choose **one** command and
+   substitute the paths to your uncompressed ISOs or extracted disc folders.
+   Use a new output folder outside the source folders.
 
-```sh
-sgdstitch bake IMG_HD.BIN IMG_BD.BIN \
-  --names engine/MikuPan/src/os/eeiop/cdvd/fnameee.h --out out/
-mv out/IMG_TEX.BIN out/IMG_TEX_EU.BIN
-```
-
-Where the game looks for its files:
-
-| File | Location |
-| --- | --- |
-| `IMG_HD.BIN` + `IMG_BD.BIN` | The first folder holding both: `ux0:data/MikuPan/`, then `ux0:data/MikuPan/game/`. Paths set in `mikupan.ini` (`iso_path`, `img_hd_path` / `img_bd_path`, `data_folder`) are checked first. |
-| `MOVIE/` to `MOVIE5/` | Beside the `IMG_HD.BIN` / `IMG_BD.BIN` that were found. |
-| `IMG_TEX_EU.BIN` | `ux0:data/MikuPan/`, then `ux0:data/MikuPan/game/`. The undub pack uses the same locations. |
-| `mikupan.ini` (settings) | `ux0:data/MikuPan/mikupan.ini` |
-| Saves | `ux0:data/MikuPan/BASLES-50821zero0/` |
-| Logs | `ux0:data/MikuPan/logs/boot.log`, plus `watchdog.txt` when `run_diag.flag` exists |
-
-Older installs kept the settings and saves in
-`ux0:data/Mikompilation/MikuPan/`. They are moved to `ux0:data/MikuPan/` on
-the first launch. A file that already exists in the new folder is kept, and
-the old copy is left in place.
-
-Saves are written with atomic `.tmp` / `.bak` crash-safe writes. The Vita
-build cannot read PS2 memory cards or save exports itself: import them with
-desktop MikuPan (EU build), which uses the same save codec, then copy its
-`BASLES-50821zero0/` folder to `ux0:data/MikuPan/`.
-
-Normal boots skip the self-tests (ILP32 contract tests, FFmpeg MPEG-2 probe,
-16 MiB storage read benchmark). Create an empty
-`ux0:data/MikuPan/run_diag.flag` to run them and log the results to
-`boot.log`.
-
-Frame tracing is off by default. Enable it with that same flag, with
-`frame_trace=1` in `ux0:data/MikuPan/config/startup.txt`, or with a positive
-`trace_done_after_frames` in `autotest.cfg`. On a tracing run, create
-`ux0:data/MikuPan/trace_dump.flag` to request an on-demand dump. On-demand
-dumps and autotest checkpoints use `logs/frametrace.bin`. Clean exits use
-`logs/frametrace-exit.bin`. Read either with `tools/parse_frametrace.py`.
-
-### Japanese voices (undub)
-
-The undub plays the voices, sound effects and movies of the Japanese
-release, *Zero* (SLPS-25074), and Miku's original model, over your EU game
-data. You need your own dump of the Japanese disc.
-
-1. Make a slim copy and bake its texture pack offline with
-   [sgdstitch](engine/MikuPan/tools/sgdstitch/README.md):
+   **European game**
 
    ```sh
-   python3 tools/make_undub_pack.py /path/to/Zero.iso /path/to/undub \
-     --bake /path/to/EU-game-data --sgdstitch /path/to/sgdstitch \
-     --pack-out /path/to/packs
+   py -3 prepare_data.py "Project Zero (Europe).iso" --out MikuPan
    ```
 
-   Both inputs can be an ISO or a folder of extracted files. The slim copy
-   keeps only the archive entries the undub reads (about 1.3 GiB, or 256 MiB
-   with `--no-movies`). If `sgdstitch` is in PATH, omit `--sgdstitch`. If you
-   omit `--pack-out`, the pack goes next to the slim folder. Both output
-   locations must be outside the Git checkout.
-2. Copy the slim folder to `ux0:data/MikuPan/undub/` and
-   `IMG_TEX_EU_UNDUB.BIN` to `ux0:data/MikuPan/`. The pack only matches that
-   slim folder and the EU game data it was baked from.
-3. On the Vita, open Options > Special, press **Search** under Japanese Disc,
-   and restart the game. Setting `enabled = 1` in the `[undub]` section of
-   `mikupan.ini` does the same.
+   **European game with Japanese audio** · also requires Zero Japan (`SLPS-25074`)
 
-To use the full Japanese disc instead, copy its ISO or its extracted archive
-and movie folders to `ux0:data/MikuPan/undub/`. Bake a matching pack by
-enabling the undub with that data in desktop MikuPan and starting the game
-once. Packs baked for the full disc and the slim folder are not
-interchangeable.
+   ```sh
+   py -3 prepare_data.py "Project Zero (Europe).iso" --japanese "Zero (Japan).iso" --out MikuPan
+   ```
 
-If the pack is missing or stale, the game starts without the undub and
-Options > Special says why.
+4. Copy the generated **MikuPan** folder into **`ux0:data/`**. Check for
+   `ux0:data/MikuPan/IMG_HD.BIN`. If you see two nested `MikuPan` folders,
+   move the contents up one level. Leave the ISO on your computer.
+5. Install the VPK with VitaShell. Open **Project Zero**, choose your language
+   and press **START** during the Wanadoo or Tecmo logo to skip both logos.
 
-The VPK carries the complete English subtitle bank
-(`resources/text/english_subtitles.po`) for the Japanese voices: choose
-English in the game's language menu.
+The kit checks the prepared files. Keep `IMG_HD.BIN`, `IMG_BD.BIN`,
+`IMG_TEX_EU.BIN` and all five movie folders together.
+
+## Japanese voices and movies
+
+1. Prepare both discs with the second command above. If you already have
+   the EU data, add only `undub/` and `IMG_TEX_EU_UNDUB.BIN` to
+   `ux0:data/MikuPan/`. Keep the original `IMG_TEX_EU.BIN`.
+2. From the title screen, open **Settings → Special → Japanese Disc**
+   and select **Search**. A successful search enables **Japanese Undub**.
+3. Leave Settings, close the game and start it again. Choose your usual
+   language. To switch back, turn **Japanese Undub** off and restart.
+
+One switch changes the voices, sound effects, movies and Miku’s model.
+Movies without a Japanese replacement use the European version. The
+credits stay in your chosen language.
 
 ## Controls
 
-| Input | Action |
+| Vita input | Action |
 | --- | --- |
-| Left Stick / D-Pad | Move |
-| Right Stick | Look / aim |
-| R Button | Raise Camera Obscura viewfinder |
-| Cross | Shutter — take photo / confirm |
-| Circle | Cancel / lower viewfinder |
-| Triangle | Pause menu |
-| Start | Skip cutscene / pause |
+| Left stick or D-pad | Move |
+| Circle | Raise or lower the Camera Obscura, cancel in menus |
+| Right stick | Aim with the Modern layout |
+| Cross | Search, confirm or take a photo |
+| R | Take a photo with the finder raised |
+| Triangle | Open the pause menu |
+| START | Pause or skip a cutscene |
 
-## Technical Highlights
+Use **Settings → Controls** to choose Hold or Toggle for the camera.
+Classic uses the left stick for aiming. **D-Pad Film Swap** assigns up and
+down to film changes. For gyro drift, use **Recalibrate Gyro** and rest the
+Vita on a flat surface for a moment.
 
-- **Direct `sceGxm` backend** (`vita/gpu_gxm/`): no VitaGL, no GL-to-GXM
-  translation. All 30 shaders are offline-compiled `.gxp` **FP16** shaders.
-- **Full-speed 30 FPS mode**: two game ticks per displayed frame in 3D
-  gameplay, the first one run without GPU work, with display pacing on every
-  second vblank and an automatic fallback for scenes that cannot hold it.
-- **Hardware Morton-swizzled power-of-two textures** and **32×32 tiled
-  render targets**, matching the Vita GPU's preferred memory layouts.
-- **HSR-friendly opaque/cutout shader split**: opaque geometry avoids
-  `discard` so the hidden-surface-removal (double-speed depth-only) path
-  stays effective.
-- **18 MiB bounded `MeshCache`** with retired GPU buffer block reuse: the
-  streaming mesh pool never grows past a fixed budget.
-- **64-bit `sceIoPread`-backed `SDL_IOStream`** for game data, with
-  suspend/resume recovery (`scePower` callbacks re-open stalled I/O).
-- **ILP32-safe atomic saves**: PS2 save codec hardened for 32-bit ARMv7
-  (`size_t`/pointer width), with `.tmp` + `.bak` + `sceIoSync` write ordering.
-- **Built-in FPS counter**: optional top-left 7-segment overlay toggleable in
-  `Options -> Display -> Show FPS` (single GXM draw call, zero overhead when
-  disabled).
-- **Native PS Vita gyroscope aiming** (`SceMotion`): optional 6-axis Camera
-  Obscura motion aiming toggleable in `Options -> Controls -> Gyro Aim` with
-  sensitivity, axis mode (Yaw/Roll), invert X/Y, and live auto-calibration.
-- **Self-contained VPK**: the RmlUi screens, translations, subtitles and fonts
-  ship in `app0:/resources`; only the game data goes on the memory card.
+## Beta testing
 
-## Building from Source
+On a PS Vita at 444 MHz CPU and 222 MHz GPU, a 69-second Doll Room test
+averaged **29.97 FPS** at the default setting. A second run averaged
+**50.75 FPS** in experimental mode. Both averaged about 60 game updates
+per second. These samples used the third-person camera. Results vary by
+room and action. For consistent timing, start with **30 FPS**.
 
-Requirements: [VitaSDK](https://vitasdk.org/) with `VITASDK` set in your
-environment, CMake 3.25+, Ninja, and Python 3.
+**Known slowdown.** On Night 1, facing the mirror in the hallway can slow
+the game down noticeably. In one run with experimental 60 FPS selected,
+the on-screen counter dipped to 16–21 FPS for about five seconds.
 
-1. **Cross-build FFmpeg for Vita** (MPEG-1/2 video, MPEG-PS demuxing only):
+We tested selected rooms, photos and cutscenes on hardware and cleared
+Mission 01 in Battle Mode. A full story run is still pending, including
+checks of every puzzle, boss, ending and save point. Keep backup saves.
 
-   ```sh
-   tools/build-ffmpeg-vita.sh
-   ```
+When reporting a problem, include the night, room, language, Japanese audio
+setting, frame rate mode and what happened. The log is at
+`ux0:data/MikuPan/logs/boot.log`.
 
-2. **Compile the `.gxp` shaders** (offline, via the shadertool VPK):
+## Source and credits
 
-   ```sh
-   tools/compile_shaders_gxp.py
-   ```
+For this beta, use `Project-Zero-EU-25th-Source.zip` from the release.
+It contains the matching Vita and engine sources, `REBUILD.md` and the
+hardware test results in `docs/V30-PERFORMANCE.md`.
 
-3. **Configure and build** the Vita SELF and VPK:
+Thanks to **Mikompilation** for [Himuro](https://github.com/Mikompilation/Himuro),
+the matching PS2 decompilation, and [MikuPan](https://github.com/Mikompilation/MikuPan),
+the native engine that made this port possible. [PS Vita port by Anezium](https://github.com/Anezium/MikuPan-PSVita).
 
-   ```sh
-   cmake -S vita -B build-vita -G Ninja -DCMAKE_BUILD_TYPE=Release \
-       -DMIKUPAN_PLATFORM=vita -DMIKUPAN_REGION=EU -DMIKUPAN_GPU_BACKEND=gxm
-   cmake --build build-vita
-   ```
-
-   The output is `build-vita/MikuPanVita.vpk`. LiveArea art is not part of
-   the repository: point `-DMIKUPAN_VITA_LIVEAREA_DIR=<folder>` at a folder
-   holding `eu/icon0.png` and `eu/livearea/contents/{bg.png,startup.png,template.xml}`
-   (8-bit indexed PNGs), or the VPK gets the default bubble. Release builds
-   can turn the per-draw timers off with `-DMIKUPAN_VITA_PERF_PROFILE=OFF`.
-
-4. **Sanity-check the image** before installing:
-
-   ```sh
-   python3 tools/check_vita_image.py --region EU \
-       --elf build-vita/MikuPanVita \
-       --engine-lib build-vita/libMikuPanEU.a \
-       --velf build-vita/MikuPanVita.velf \
-       --vpk build-vita/MikuPanVita.vpk \
-       --toolchain-prefix "$VITASDK/bin/arm-vita-eabi-"
-   ```
-
-The US build (`-DMIKUPAN_REGION=US`, *Fatal Frame*, SLUS-20388) still
-compiles and passes the same checks, but it is not released.
-
-## Repository Layout
-
-```text
-vita/               PS Vita port: sceGxm backend, platform layer, shaders,
-                    Vita CMake build (MikuPanVita.vpk)
-engine/MikuPan/     Pinned PS Vita fork of Mikompilation/MikuPan (submodule)
-tools/              Build & QA tooling (FFmpeg cross-build, .gxp shader
-                    compiler, image checker, undub pack tool, autotest harness)
-docs/               Technical audit and frozen architecture documents
-DECISIONS.md        Architecture and spike decision log
-```
-
-## Credits & Acknowledgments
-
-Thanks to the Mikompilation team for both projects that made this port possible:
-
-- **[Himuro](https://github.com/Mikompilation/Himuro)** — the matching decompilation of the original PS2 game.
-- **[MikuPan](https://github.com/Mikompilation/MikuPan)** — the native PC and Android port that this PS Vita version builds on.
-
-## License
-
-**GNU AGPL-3.0**, matching upstream MikuPan.
-
-[NOTICE](NOTICE) sets out the section 7(b) attribution requirement for new
-PS Vita contributions by Anezium. The VPK includes both NOTICE and [LICENSE](LICENSE).
-
-When distributing a VPK, provide its Corresponding Source under section 6,
-including the matching engine sources and build scripts. No game assets or Sony
-proprietary binaries are ever distributed.
+[GNU AGPL-3.0](https://github.com/Anezium/MikuPan-PSVita/blob/main/LICENSE) ·
+[Attribution notice](https://github.com/Anezium/MikuPan-PSVita/blob/main/NOTICE).
+When distributing the VPK, provide the corresponding source, including the
+matching engine and build scripts. Game data comes from your own discs.

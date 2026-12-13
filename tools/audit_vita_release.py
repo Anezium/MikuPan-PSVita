@@ -227,8 +227,14 @@ def main():
     parser.add_argument("--eu", type=Path)
     parser.add_argument("--us", type=Path)
     parser.add_argument("--previous", action="append", type=Path, default=[])
-    parser.add_argument("--version", default="01.00")
+    parser.add_argument("--version", help="expected APP_VER (defaults to the current region build)")
+    parser.add_argument("--update-list", type=Path, help="generate the EU in-game update allowlist")
     args = parser.parse_args()
+    if args.update_list:
+        # The updater never constructs an installation path from a ZIP member.
+        order = sorted(allowed("EU") - {"eboot.bin", SFO}) + [SFO, "eboot.bin"]
+        args.update_list.write_text("".join(json.dumps(name) + ",\n" for name in order), encoding="utf-8")
+        return 0
     packages = {}
     if not (args.eu or args.us):
         parser.error("supply at least one of --eu or --us")
@@ -239,7 +245,8 @@ def main():
         older.append({"file": path.name, "title_id": fields["TITLE_ID"], "app_ver": fields["APP_VER"]})
     for region, file in (("EU", args.eu), ("US", args.us)):
         if file:
-            packages[region] = inspect(file, region, args.root, args.version, older)
+            packages[region] = inspect(file, region, args.root,
+                                       args.version or ("01.01" if region == "EU" else "01.00"), older)
     issues = compare(packages) if len(packages) == 2 else []
     print(json.dumps({"packages": packages, "pair_errors": issues}, sort_keys=True, indent=2))
     return int(bool(issues or any(pkg["errors"] for pkg in packages.values())))
@@ -251,4 +258,3 @@ if __name__ == "__main__":
     except (ValueError, KeyError, OSError, zipfile.BadZipFile, struct.error, zlib.error) as error:
         print("Cannot complete VPK inventory: " + str(error), file=sys.stderr)
         sys.exit(2)
-

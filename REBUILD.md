@@ -1,4 +1,4 @@
-# Rebuild the 25th anniversary EU beta
+# Rebuild Project Zero EU with the in-game updater
 
 The source archive contains both working trees as ordinary files. Keep them together.
 Local changes are part of this source. The commits in `BUILD-INFO.json` identify
@@ -11,10 +11,12 @@ changes since the recorded base need a separate integration review.
 
 ## Build
 
-The tested host was macOS on Apple silicon. Install VitaSDK with SDL3, zlib
-and FreeType, CMake 3.25+, Ninja, Git, Bash and Python 3.10+. See
-`BUILD-INFO.json` for library revisions and the cross compiler used. The first
-two scripts fetch external dependencies. The checked-in GXM programs make a
+The tested host was macOS on Apple silicon. Install VitaSDK with SDL3, zlib,
+zstd, JsonCpp and FreeType, CMake 3.25+, Ninja, Git, Bash, curl, tar and
+Python 3.10+. See `BUILD-INFO.json` for library revisions and the cross compiler.
+The first three scripts fetch external dependencies. The updater script checks
+SHA-256 hashes and puts a matching hard-float curl, Mbed TLS and libzip in
+`$FFV_DEPS_DIR/vita-updater` (override with `FFV_UPDATE_PREFIX`). The checked-in GXM programs make a
 shader compilation step unnecessary for unmodified builds.
 
 ```sh
@@ -22,6 +24,7 @@ export VITASDK="$HOME/vitasdk"
 export PATH="$VITASDK/bin:$PATH"
 bash tools/fetch-vita-deps.sh
 bash tools/build-ffmpeg-vita.sh
+bash tools/build-vita-updater-deps.sh
 bash tools/build-vita-release.sh EU build-vita
 ```
 
@@ -74,7 +77,20 @@ For a build without the LiveArea files, the four missing art files are expected 
 
 ## Selected host checks
 
+For the updater tests, install host development packages for libcurl, libzip,
+JsonCpp and libavutil. The runner uses pkg-config or `UPDATER_TEST_FLAGS`
+for include and link options. With no flags the tests are offline. Use
+`--live` to also read the public feed, and `--sanitize` for ASan and UBSan.
+Use `--upgrade` with two complete EU VPKs to verify the candidate offline.
+The test simulates a failure on the final executable swap, checks rollback,
+then installs the candidate and compares every file in a temporary folder.
+It leaves the supplied VPKs untouched. See [Vita updater](docs/VITA-UPDATER.md)
+for the release checks.
+
 ```sh
+python3 -B tools/test_vita_updater.py --sanitize
+# Optional pre-release check with both packages, including the approved artwork
+python3 -B tools/test_vita_updater.py --sanitize --upgrade previous.vpk candidate.vpk
 python3 -B -m unittest discover -s tools -p 'test_*.py'
 python3 -B tools/vita_data/test_data.py
 python3 -B tools/test_vita_saves.py

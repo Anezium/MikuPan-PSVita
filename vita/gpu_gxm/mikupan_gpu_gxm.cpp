@@ -40,6 +40,9 @@
 #include "gxm_photo_negative.h"
 #include <psp2/display.h>
 #include <psp2/gxm.h>
+#ifdef MIKUPAN_VITA_UPDATER
+#include <psp2/common_dialog.h>
+#endif
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #endif
@@ -627,6 +630,48 @@ static void GxmDisplayCallback(const void *callback_data)
                              vcount, delta, delta_valid);
     g_flips_pending.fetch_sub(1, std::memory_order_release);
 }
+
+#ifdef MIKUPAN_VITA_UPDATER
+// Run only between completed title frames, with the simulation paused. Reuse
+// the display queue and its sync objects. Reapplying the dialog to its own
+// output each frame would progressively darken the title behind the prompt.
+extern "C" bool VitaDialogPresent(void* snapshot, bool capture)
+{
+    if (!g_gxm_inited || !g_ctx || !snapshot)
+        return false;
+    static_assert(kDispStride == 960 && kDispH == 544);
+    constexpr size_t bytes = kDispStride * kDispH * 4;
+    if (capture) {
+        sceGxmFinish(g_ctx);
+        sceGxmDisplayQueueFinish();
+        memcpy(snapshot, g_disp_ptrs[g_front_idx], bytes);
+    }
+    memcpy(g_disp_ptrs[g_back_idx], snapshot, bytes);
+    SceCommonDialogUpdateParam param{};
+    param.renderTarget.colorFormat = SCE_GXM_COLOR_FORMAT_A8B8G8R8;
+    param.renderTarget.surfaceType = SCE_GXM_COLOR_SURFACE_LINEAR;
+    param.renderTarget.width = kDispW;
+    param.renderTarget.height = kDispH;
+    param.renderTarget.strideInPixels = kDispStride;
+    param.renderTarget.colorSurfaceData = g_disp_ptrs[g_back_idx];
+    param.displaySyncObject = g_disp_syncs[g_back_idx];
+    const int result = sceCommonDialogUpdate(&param);
+    if (result < 0) {
+        MikuPan_DiagLog("Update: common dialog frame 0x%08x", unsigned(result));
+        return false;
+    }
+    GxmDisplayData flip{g_disp_ptrs[g_back_idx], 1, 1, 0, g_backoff_epoch, 0};
+    g_flips_pending.fetch_add(1, std::memory_order_relaxed);
+    if (sceGxmDisplayQueueAddEntry(g_disp_syncs[g_front_idx], g_disp_syncs[g_back_idx], &flip) < 0) {
+        g_flips_pending.fetch_sub(1, std::memory_order_relaxed);
+        return false;
+    }
+    g_front_idx = g_back_idx;
+    g_back_idx = (g_back_idx + 1) % kDispBuffers;
+    sceGxmDisplayQueueFinish();
+    return true;
+}
+#endif
 
 /* The notification is a fragment-completion token, not a GPU timestamp.
  * Sample it independently of the display queue so vblank waiting cannot

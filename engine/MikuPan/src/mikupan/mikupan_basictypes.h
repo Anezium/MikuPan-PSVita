@@ -305,6 +305,9 @@ typedef struct
     /// with the Japanese disc image, or IMG_HD.BIN of a folder of its files.
     int undub_enabled;
     char undub_disc_path[512];
+#ifdef MIKUPAN_VITA_UPDATER
+    int vita_updates_disabled;
+#endif
 } MikuPan_Config;
 
 enum MikuPan_PipelineType

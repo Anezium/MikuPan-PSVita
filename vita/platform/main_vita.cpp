@@ -1,4 +1,7 @@
 #include "vita_diag.h"
+#ifdef MIKUPAN_VITA_UPDATER
+#include "../update/update.h"
+#endif
 #include "vita_autotest.h"
 #include "power_cb.h"
 #include "ffmpeg_probe.h"
@@ -618,6 +621,9 @@ int main(int argc, char **argv)
                 MikuPan_DiagLog("gpu_scene_markers inactive without frame tracing");
 #endif
             MikuPan_DiagStartDeferred();
+#ifdef MIKUPAN_VITA_UPDATER
+            VitaUpdate::start();
+#endif
             uint32_t seen_resume_epoch = MikuPan_PowerGetResumeEpoch();
             uint64_t win_start_ticks = SDL_GetPerformanceCounter();
             uint64_t win_work_us = 0;
@@ -716,6 +722,10 @@ int main(int argc, char **argv)
                 if (rc != SDL_APP_CONTINUE)
                     break;
                 rc = engine.iterate(state);
+#ifdef MIKUPAN_VITA_UPDATER
+                if (rc == SDL_APP_CONTINUE)
+                    VitaUpdate::poll();
+#endif
                 MikuPan_AutotestFrame();
                 const uint64_t t1 = SDL_GetPerformanceCounter();
 
@@ -776,6 +786,9 @@ int main(int argc, char **argv)
                 if (rc != SDL_APP_CONTINUE)
                     break;
             }
+#ifdef MIKUPAN_VITA_UPDATER
+            VitaUpdate::shutdown();
+#endif
             MikuPan_DiagStopDeferred();
             LogTimingSummary("work_all", work_us, 0);
             LogTimingSummary("wall_all", wall_us, 0);

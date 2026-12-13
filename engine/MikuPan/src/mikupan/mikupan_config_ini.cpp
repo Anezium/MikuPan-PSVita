@@ -407,6 +407,9 @@ bool TryLoadConfigurationFile(const std::filesystem::path& path)
                 sizeof(mikupan_configuration.img_hd_path));
     ApplyString(ini, "paths", "img_bd_path", mikupan_configuration.img_bd_path,
                 sizeof(mikupan_configuration.img_bd_path));
+#ifdef MIKUPAN_VITA_UPDATER
+    ApplyValue(ini, "vita", "disable_update_check", mikupan_configuration.vita_updates_disabled);
+#endif
     ApplyValue(ini, "undub", "enabled", mikupan_configuration.undub_enabled);
     ApplyString(ini, "undub", "disc_path",
                 mikupan_configuration.undub_disc_path,
@@ -640,6 +643,9 @@ bool TrySaveConfigurationFile(const std::filesystem::path& path)
     ini.sections["paths"]["iso_path"] = mikupan_configuration.iso_path;
     ini.sections["paths"]["img_hd_path"] = mikupan_configuration.img_hd_path;
     ini.sections["paths"]["img_bd_path"] = mikupan_configuration.img_bd_path;
+#ifdef MIKUPAN_VITA_UPDATER
+    SetValue(ini, "vita", "disable_update_check", mikupan_configuration.vita_updates_disabled);
+#endif
     SetValue(ini, "undub", "enabled", mikupan_configuration.undub_enabled);
     ini.sections["undub"]["disc_path"] = mikupan_configuration.undub_disc_path;
 

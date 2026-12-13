@@ -1602,6 +1602,17 @@ Page SpecialPage(void)
     Page page{"special", "Special", {}};
     std::vector<Row>& rows = page.rows;
 
+#ifdef MIKUPAN_VITA_UPDATER
+    rows.push_back(Heading("Updates"));
+    rows.push_back(Toggle(
+        "Check for Updates",
+        Fixed("Check GitHub at startup. You choose whether to download and install a new version."),
+        [] { return mikupan_configuration.vita_updates_disabled == 0; },
+        [](bool on) {
+            mikupan_configuration.vita_updates_disabled = on ? 0 : 1;
+            MarkDirty();
+        }));
+#endif
     rows.push_back(Heading("Undub"));
     rows.push_back(When(
         Toggle("Japanese Undub",

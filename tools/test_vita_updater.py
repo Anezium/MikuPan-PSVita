@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Exercise the actual feed, ZIP validation and transaction code on disposable files."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import struct
+import subprocess
+import tempfile
+import warnings
+import zipfile
+
+from audit_vita_release import allowed, check_names, parse_sfo
+
+ROOT = Path(__file__).resolve().parents[1]
+ASSET = "Project-Zero-EU-25th.vpk"
+SFO = "sce_sys/param.sfo"
+API = "https://github.com/Anezium/MikuPan-PSVita/releases/download"
+
+
+def compile_test(directory, sanitize):
+    out = directory / "check"
+    subprocess.run(["python3", "-B", ROOT / "tools/audit_vita_release.py",
+                    "--update-list", directory / "update_files.inc"], check=True)
+    flags = os.getenv("UPDATER_TEST_FLAGS")
+    if not flags:
+        flags = subprocess.check_output(
+            ["pkg-config", "--cflags", "--libs", "jsoncpp", "libzip", "libcurl", "libavutil"], text=True)
+    update = ROOT / "vita/update"
+    command = [os.getenv("CXX", "c++"), "-std=c++20", "-g", "-O1", "-I", directory, "-I", update,
+               "-Wall", "-Wextra", ROOT / "tools/test_vita_updater.cpp", update / "github.cpp",
+               update / "package.cpp", *shlex.split(flags), "-o", out]
+    if sanitize:
+        command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+    subprocess.run(command, check=True)
+    return out
+
+
+def metadata(version, title="PZEROEU01"):
+    keys = b"TITLE_ID\0APP_VER\0"
+    values = title.encode() + b"\0" + version.encode() + b"\0"
+    return (struct.pack("<4sIIII", b"\0PSF", 0x101, 52, 52 + len(keys), 2)
+            + struct.pack("<HHIII", 0, 0x204, 10, 10, 0)
+            + struct.pack("<HHIII", 9, 0x204, 6, 6, 10) + keys + values)
+
+
+def fake_files(version):
+    payload = {name: b"mock:" + name.encode() for name in sorted(allowed("EU"))}
+    payload[SFO] = metadata(version)
+    header = bytearray(512)
+    header[:4] = b"SCE\0"
+    struct.pack_into("<Q", header, 64, 128)
+    header[128:134] = b"\x7fELF\x01\x01"
+    struct.pack_into("<H", header, 146, 40)
+    payload["eboot.bin"] = bytes(header) + version.encode()
+    payload["resources/lang/fr.po"] += version.encode()
+    return payload
+
+
+def inventory(path):
+    return {f.relative_to(path).as_posix(): f.read_bytes() for f in path.rglob("*") if f.is_file()}
+
+
+def read_vpk(path):
+    if not 1024 <= path.stat().st_size <= 32 * 1024 * 1024:
+        raise ValueError(f"Unexpected download size for {path}")
+    with zipfile.ZipFile(path) as archive:
+        errors = check_names(archive.namelist(), "EU")
+        if errors or sum(entry.file_size for entry in archive.infolist()) > 64 * 1024 * 1024:
+            raise ValueError(f"Invalid EU VPK inventory for {path} {errors}")
+        files = {name: archive.read(name) for name in allowed("EU")}
+    sfo = parse_sfo(files[SFO])
+    if sfo.get("TITLE_ID") != "PZEROEU01" or not re.fullmatch(r"[0-9]{2}\.[0-9]{2}", sfo["APP_VER"]):
+        raise ValueError(f"Unexpected title or version in {path}")
+    return int(sfo["APP_VER"].replace(".", "")), files
+
+
+def exercise_upgrade(work, test, current, candidate):
+    """Run the same transaction on release packages without publishing either one."""
+    installed, old = read_vpk(current)
+    available, new = read_vpk(candidate)
+    if available <= installed or new["eboot.bin"] == old["eboot.bin"]:
+        raise ValueError("The candidate needs a higher APP_VER and a new executable")
+    for payload in old, new:
+        payload["sce_sys/package/head.bin"] = b"system-owned"
+    app = work / "app"
+    for name, data in old.items():
+        dest = app / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+    tag = f"v{available // 100}.{available // 10 % 10}.{available % 10}-beta"
+    asset = dict(name=ASSET, state="uploaded", size=candidate.stat().st_size,
+                 digest="sha256:" + hashlib.sha256(candidate.read_bytes()).hexdigest(),
+                 browser_download_url=f"{API}/{tag}/{ASSET}")
+    feed = [dict(tag_name=tag, prerelease=True, draft=False, assets=[asset])]
+    (work / "feed").write_text(json.dumps(feed), encoding="utf-8")
+    # Each changed file is backed up and then placed. Fail the very last move.
+    moves = 2 * sum(old[name] != data for name, data in new.items())
+    for mode, fail_at, expected in [("rollback", moves, old), ("success", 0, new)]:
+        subprocess.run([test, candidate.resolve(), "feed", mode, str(fail_at), str(installed),
+                        str(available)], cwd=work, check=True)
+        assert not (work / "scratch").exists()
+        assert inventory(app) == expected
+        print(f"PASS {mode}, {len(expected)} files including preserved package/head.bin")
+
+
+def exercise(work, test):
+    old, new = fake_files("01.01"), fake_files("01.02")
+    old["sce_sys/package/head.bin"] = b"system-owned"
+    old["other.bin"] = b"user file"
+    absent = "shaders/untex_v.gxp"
+    del old[absent]
+    for name, data in old.items():
+        dest = work / "app" / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+    sentinel = work / "data/MikuPan/undub/save"
+    sentinel.parent.mkdir(parents=True)
+    sentinel.write_bytes(b"untouched")
+    vpk = work / ASSET
+
+    def package(payload, link=None, duplicate=False):
+        with zipfile.ZipFile(vpk, "w", zipfile.ZIP_DEFLATED) as out:
+            for name, contents in payload.items():
+                info = zipfile.ZipInfo(name)
+                if name == link:
+                    info.external_attr = 0o120777 << 16
+                out.writestr(info, contents, compress_type=zipfile.ZIP_DEFLATED)
+            if duplicate:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    out.writestr("eboot.bin", b"duplicate")
+
+    def row(tag="v1.0.2-beta", **asset):
+        fields = dict(name=ASSET, size=vpk.stat().st_size, state="uploaded",
+                      digest="sha256:" + hashlib.sha256(vpk.read_bytes()).hexdigest(),
+                      browser_download_url=f"{API}/{tag}/{ASSET}")
+        fields.update(asset)
+        return dict(tag_name=tag, prerelease=True, draft=False, assets=[fields])
+
+    checks = 0
+
+    def run(mode, feed=None, expected=102, fail_at=0):
+        nonlocal checks
+        if feed is None:
+            feed = [row()]
+        (work / "feed").write_text(feed if isinstance(feed, str) else json.dumps(feed), encoding="utf-8")
+        args = [test, ASSET, "feed", mode, str(fail_at), "101", str(expected)]
+        subprocess.run(args, cwd=work, check=True, stdout=subprocess.PIPE)
+        assert sentinel.read_bytes() == b"untouched"
+        assert not (work / "outside").exists()
+        if mode not in {"success", "broken-rollback"}:
+            assert inventory(work / "app") == old, (mode, fail_at)
+        if mode not in {"storage", "broken-rollback"}:
+            assert not (work / "scratch").exists()
+        checks += 1
+
+    package(new)
+    run("feed", [row("v1.00-beta"), row("v1.09"), row("v1.1.0"), row("v1.0.2-beta")], 110)
+    run("feed", [row("v1.02")])
+    for bad in ["{", "[] trailing", "[]" + " " * 524288, "{}", [], [None], [row("v1.0.1")],
+                [row("v1.00-beta")], [dict(row(), draft=True)], [row("v1.2.3-rc")],
+                [row(digest=None)], [row(digest="sha256:" + "g" * 64)], [row(size=-1)],
+                [row(size=33 * 1024 * 1024)], [row(name="data.zip")], [row(state="new")],
+                [row(browser_download_url="https://github.com.example.com/elsewhere")],
+                [dict(row(), assets=row()["assets"] * 2)]]:
+        run("feed", bad, 0)
+    run("hash", [row(digest="sha256:" + "0" * 64)])
+    for mode in ("truncate", "offline", "cancel", "busy"):
+        run(mode)
+    (work / "scratch").mkdir()
+    (work / "scratch/old").write_bytes(b"do not delete")
+    run("storage")
+    assert (work / "scratch/old").read_bytes() == b"do not delete"
+    (work / "scratch/old").unlink()
+    (work / "scratch").rmdir()
+
+    # Each possible failure before/during the last eboot swap must undo every earlier move.
+    for index in range(1, 8):
+        run("rollback", fail_at=index)
+    for bad in [metadata("01.03"), metadata("01.02", "FFVSUS001"), b"\0PSF" + b"\xff" * 50,
+                metadata("01.02")[:-1]]:
+        package({**new, SFO: bad})
+        run("invalid")
+    for bad in [b"bad executable", old["eboot.bin"]]:
+        package({**new, "eboot.bin": bad})
+        run("invalid")
+    for name in ("../outside", "ux0:data/evil", "shaders\\bad.gxp"):
+        package({k if k != absent else name: v for k, v in new.items()})
+        run("invalid")
+    package(new, link=absent)
+    run("invalid")
+    package(new, duplicate=True)
+    run("invalid")
+    package(new)
+    run("success")
+    assert inventory(work / "app") == {**old, **new}
+
+    for name in old:
+        (work / "app" / name).write_bytes(old[name])
+    (work / "app" / absent).unlink()
+    run("broken-rollback", fail_at=7)
+    assert (work / "scratch/old-101").read_bytes() == old["eboot.bin"]
+    print(f"PASS {checks} updater cases, including all 7 failed moves and retained recovery files")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--live", action="store_true", help="also read public GitHub release metadata")
+    parser.add_argument("--upgrade", type=Path, nargs=2, metavar=("CURRENT", "CANDIDATE"),
+                        help="also test rollback and installation between two complete EU VPKs offline")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        test = compile_test(work, args.sanitize)
+        exercise(work, test)
+        if args.upgrade:
+            exercise_upgrade(work / "upgrade", test, *args.upgrade)
+        if args.live:
+            subprocess.run([test, "--live"], cwd=work, check=True)
+
+
+if __name__ == "__main__":
+    main()

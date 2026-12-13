@@ -1,0 +1,96 @@
+# Project Zero updates on PS Vita
+
+The first build with this feature is v1.0.1 Beta (Vita version 01.01).
+The original v1.00 Beta needs a manual VPK upgrade. Keep the existing
+`PZEROEU01` bubble and install the new VPK over it with VitaShell.
+
+## What players see
+
+After launch, the EU build checks the public GitHub releases in the background.
+With Wi-Fi off or GitHub unavailable, you can still play. The game only asks
+at the title screen. The native Vita dialog shows both versions and the
+download size. The prompt follows the selected game language. System buttons
+and the confirmation key follow the Vita's regional settings. Choose **No**
+to keep playing, or **Yes** to install and restart. If automatic restart is
+unavailable, reopen the game from LiveArea.
+There is no background plugin or LiveArea service.
+
+To disable future checks, turn off **Settings → Special → Check for Updates**.
+The setting persists in `mikupan.ini` under `[vita]` as
+`disable_update_check=1`. Re-enable it to check on the next launch.
+An enabled check contacts GitHub once per launch without an account or token.
+No game files, settings or save data are sent.
+
+## Release contract
+
+* Use the public [GitHub releases](https://github.com/Anezium/MikuPan-PSVita/releases)
+  of this repository, including prereleases. Drafts are ignored.
+* Keep the exact name `Project-Zero-EU-25th.vpk` and the title ID `PZEROEU01`.
+  Publish only compatible EU packages under this name. The API must provide
+  a SHA-256 digest and size for the uploaded asset.
+* Bump the EU `VITA_VERSION` in `vita/CMakeLists.txt` and the release audit
+  expectation together. The two decimal places are one minor and one patch
+  digit. For example, `01.02` maps to `v1.0.2-beta` or `v1.02-beta`.
+  Both tag formats also work without `-beta`. Never reuse a number. The
+  highest compatible version in the ten most recent releases wins.
+* Package the approved LiveArea files. Run
+  `python3 -B tools/audit_vita_release.py --eu build-vita` before publishing.
+  The updater and the audit share a fixed list of VPK members. Adding, removing
+  or renaming files requires a migration plan for earlier clients.
+* Before uploading, run the [offline upgrade test](../REBUILD.md#selected-host-checks)
+  with the previous and candidate VPKs to verify installation and rollback.
+* Provide matching source with every binary. Keep the game data and Japanese
+  pack separate. Store listings still depend on each store's own update process.
+
+## Installation and recovery
+
+The client validates HTTPS, checks the GitHub asset URL and restricts redirects
+to GitHub's release CDN. It verifies the complete VPK against GitHub's SHA-256
+before opening the archive. This relies on GitHub and control of the repository.
+The digest is not a separate publisher signature.
+
+The maximum download is 32 MiB and the maximum uncompressed size is 64 MiB.
+Leave at least 100 MiB free on `ux0:`. The game creates a fresh
+`ux0:data/PZEROEU01-update` directory. It checks the archive inventory, title
+ID, installed and incoming versions and executable before releasing the
+application mount. It changes only the VPK files that differ in
+`ux0:app/PZEROEU01`, with the SFO and executable last. Files under
+`ux0:data/MikuPan` and the bubble's existing package credentials are outside
+the installer.
+
+Keep the Vita charged and the app open during installation. A failed file
+move triggers a rollback. If the old version was restored after the game
+released its application mount, the game closes when you dismiss the message.
+Start it again from LiveArea. A power loss or a second storage failure can
+interrupt rollback. In that case, keep any remaining update folder until
+you have reinstalled the official VPK over the existing bubble and checked
+the game. Back up or move that folder out of the way before retrying.
+The updater refuses to overwrite an existing recovery directory.
+
+For build instructions and the offline failure tests, see [Rebuild](../REBUILD.md).
+
+## Pre-release checks on hardware
+
+A private 1.0.1 build offered a local 1.0.2 candidate. Declining returned to
+the title screen with all 98 checked files unchanged. Accepting installed
+the candidate and restarted into 1.0.2. A separate test build numbered
+0.9.9 retrieved the public v1.00 Beta from GitHub over HTTPS, verified its
+digest and restarted. Both installations matched all 98 expected files
+on independent readback.
+
+The tests used the installed game files and a separate copy of
+`param.sfo` to preserve the registered bubble metadata. The host test also
+covers the normal SFO path. On Vita, changing one byte in the download
+prevented installation. A forced failure after updating a resource and
+the isolated SFO restored the original files. The check preference also
+survived restart in both states.
+
+## Dependencies
+
+[libcurl](../licenses/curl.txt) uses [Mbed TLS](../licenses/mbedtls.txt)
+and [zstd](../licenses/zstd.txt). [JsonCpp](../licenses/jsoncpp.txt) parses
+GitHub metadata. [libzip](../licenses/libzip.txt) reads the VPK. SHA-256 uses
+the existing FFmpeg libavutil. The selected [Mozilla trust anchors](../vita/update/roots.h)
+are distributed under [MPL 2.0](../licenses/MPL-2.0.txt). Refresh them from
+[Mozilla's CA bundle](https://curl.se/docs/caextract.html) when GitHub's
+certificate chains change.

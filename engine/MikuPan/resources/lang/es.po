@@ -1778,3 +1778,34 @@ msgstr "No se pudo leer ese archivo."
 
 msgid "That file is not IMG_BD.BIN."
 msgstr "Ese archivo no es IMG_BD.BIN."
+
+# --- Vita updates ---
+msgid "Updates"
+msgstr "Actualizaciones"
+
+msgid "Check for Updates"
+msgstr "Buscar actualizaciones"
+
+msgid "Check GitHub at startup. You choose whether to download and install a new version."
+msgstr "Busca actualizaciones en GitHub al iniciar. Tú decides si quieres descargar e instalar la nueva versión."
+
+msgid "Download this update from GitHub and restart the game?"
+msgstr "¿Descargar esta actualización de GitHub y reiniciar el juego?"
+
+msgid "Downloading and verifying the update…"
+msgstr "Descargando y verificando la actualización…"
+
+msgid "Installing the update. Keep the game open."
+msgstr "Instalando la actualización. No cierres el juego."
+
+msgid "Update failed. The previous version was kept."
+msgstr "Error de actualización. Se ha conservado la versión anterior."
+
+msgid "Check free space and the update folder on ux0:."
+msgstr "Comprueba el espacio libre y la carpeta de actualización en ux0:."
+
+msgid "Update interrupted. Reinstall the VPK with VitaShell."
+msgstr "Actualización interrumpida. Reinstala el VPK con VitaShell."
+
+msgid "Update installed. Open Project Zero again."
+msgstr "Actualización instalada. Vuelve a abrir Project Zero."

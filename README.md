@@ -1,6 +1,11 @@
 # Project Zero (Fatal Frame) for PS Vita
 
-**25th anniversary · v1.00 Beta · European edition · `PZEROEU01`**
+**Development branch · v1.0.1 Beta · European edition · `PZEROEU01`**
+
+The download below is still v1.00. This branch adds a fix for the Night 1
+mirror and an optional [in-game updater](docs/VITA-UPDATER.md). Install the
+first update manually when it is released. Later versions can then be
+installed from the title screen.
 
 Explore Himuro Mansion with the Camera Obscura. This unofficial port by
 [Anezium](https://github.com/Anezium) runs directly on PS Vita at **960 × 544**.
@@ -122,11 +127,10 @@ averaged **29.97 FPS** at the default setting. A second run averaged
 per second. These samples used the third-person camera. Results vary by
 room and action. For consistent timing, start with **30 FPS**.
 
-**Known slowdown.** On Night 1, the hallway mirror can slow down both
-the picture and the game. With 30 FPS selected, we measured **17–20 FPS**
-when Miku appeared in the mirror, with and without the Japanese pack.
-We also saw **16–21 FPS** in experimental mode. The player was able
-to walk through the next door. [Hardware test results](https://github.com/Anezium/MikuPan-PSVita/blob/v1.00-beta/docs/V30-PERFORMANCE.md#night-1-mirror-in-room-002).
+**Night 1 mirror.** The original v1.00 release dropped to 17–20 FPS in
+the hallway. The [mirror fix tested on Vita](docs/V30-PERFORMANCE.md#local-mirror-fix-after-v100-beta)
+held 29.97 FPS against the glass with both the EU and Japanese audio packs.
+Experimental mode averaged 36.23 FPS there with Japanese audio.
 
 We tested selected rooms, photos and cutscenes on hardware and cleared
 Mission 01 in Battle Mode. A full story run is still pending, including

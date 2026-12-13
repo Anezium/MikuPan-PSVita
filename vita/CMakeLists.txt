@@ -48,7 +48,7 @@ option(MIKUPAN_VITA_EXTEND_PRESET_RUNS "Merge adjacent preset layouts with ident
 set(MIKUPAN_SANITIZE "" CACHE STRING "Host sanitizers, e.g. address,undefined")
 set(FFV_DEPS_DIR "$ENV{HOME}/vita-j0/fatal-frame/deps" CACHE PATH "Out-of-tree pinned dependency cache")
 set(MIKUPAN_VITA_LIVEAREA_DIR "$ENV{HOME}/vita-j0/fatal-frame/livearea" CACHE PATH "Out-of-tree LiveArea art, one subfolder per region (eu/, us/)")
-set(MIKUPAN_RW_PIN "0x817c0000" CACHE STRING "Explicit .init_array start address for Vita ELF (RX end + >=256 KiB)")
+set(MIKUPAN_RW_PIN "0x81940000" CACHE STRING "Explicit .init_array start address for Vita ELF (RX end + >=256 KiB)")
 
 if(NOT MIKUPAN_REGION STREQUAL "US" AND NOT MIKUPAN_REGION STREQUAL "EU")
     message(FATAL_ERROR "MIKUPAN_REGION must be US or EU, got '${MIKUPAN_REGION}'")
@@ -515,8 +515,36 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
         set(VITA_APP_NAME "Fatal Frame Vita US")
     endif()
     set(VITA_VERSION "01.00")
-    # Keep the on-screen port version in step with the installed package.
-    string(REGEX REPLACE "^0" "" _port_version "${VITA_VERSION}")
+    set(_port_version "1.00")
+    if(MIKUPAN_REGION STREQUAL "EU")
+        set(VITA_VERSION "01.01")
+        # APP_VER 01.01 is displayed as 1.0.1. Use the same version for comparisons.
+        string(REGEX REPLACE "^0?([0-9]+)\\.([0-9])([0-9])$" "\\1.\\2.\\3" _port_version "${VITA_VERSION}")
+        if(MIKUPAN_GPU_BACKEND STREQUAL "gxm")
+            add_custom_command(OUTPUT "${GENERATED_DIR}/update_files.inc"
+                COMMAND "${Python3_EXECUTABLE}" -B "${PORT_ROOT}/tools/audit_vita_release.py"
+                        --update-list "${GENERATED_DIR}/update_files.inc"
+                DEPENDS "${PORT_ROOT}/tools/audit_vita_release.py"
+                VERBATIM)
+            target_sources(${HOST_EXEC_NAME} PRIVATE update/package.cpp update/github.cpp
+                update/dialog.cpp "${GENERATED_DIR}/update_files.inc")
+            target_compile_definitions(${HOST_EXEC_NAME} PRIVATE MIKUPAN_VITA_UPDATER=1
+                MIKUPAN_UPDATE_VERSION="${VITA_VERSION}")
+            target_compile_definitions(${ENGINE_LIB} PRIVATE MIKUPAN_VITA_UPDATER=1)
+            set(FFV_UPDATE_PREFIX "${FFV_DEPS_DIR}/vita-updater" CACHE PATH
+                "Private curl-mbedtls and read-only VPK dependencies for the EU updater")
+            if(NOT EXISTS "${FFV_UPDATE_PREFIX}/lib/libcurl.a")
+                message(FATAL_ERROR "Run tools/build-vita-updater-deps.sh before building Project Zero EU")
+            endif()
+            set_property(SOURCE update/github.cpp update/package.cpp APPEND PROPERTY
+                INCLUDE_DIRECTORIES "${FFV_UPDATE_PREFIX}/include" "${VITASDK_DIR}/arm-vita-eabi/include/jsoncpp")
+            target_link_libraries(${HOST_EXEC_NAME} PRIVATE jsoncpp
+                "${FFV_UPDATE_PREFIX}/lib/libcurl.a" "${FFV_UPDATE_PREFIX}/lib/libzip.a"
+                "${FFV_UPDATE_PREFIX}/lib/libmbedtls.a" "${FFV_UPDATE_PREFIX}/lib/libmbedx509.a"
+                "${FFV_UPDATE_PREFIX}/lib/libmbedcrypto.a" zstd z
+                SceNet_stub SceNetCtl_stub SceAppMgr_stub SceRtc_stub SceSysmodule_stub)
+        endif()
+    endif()
     set_property(SOURCE "${UPSTREAM_ROOT}/src/mikupan/ui/mikupan_rml_title.cpp"
                  APPEND PROPERTY COMPILE_DEFINITIONS MIKUPAN_VITA_PORT_VERSION="${_port_version}")
     set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")

@@ -2,6 +2,59 @@
 
 Project Zero EU on a PS Vita, 11–13 December 2026 UTC. Reference V29 uses port `df8ff08` and engine `3327e5e`. This beta ships **EU only**. Some development tests used a separate headless build with US data. All measurements on Vita use the EU game.
 
+## Local mirror fix after v1.00 Beta
+
+The test VPK has SHA-256 `bbc44564b9062fef8da2fe0781a34b757d5b307d65676bb5422b81efb27e5f6e`.
+The public beta results below still describe the original release.
+
+On 13 December we walked Miku from (22243, 0, 8563) in Night 1 room 002,
+around the obstruction and up to the mirror with the Camera Obscura down.
+We kept pushing toward the glass until Z stopped at 14924. The camera
+showed Miku's reflection in every retained contact shot. A wall stop or a
+direct warp to the mirror can miss the slowdown. The runs used the same
+960 × 544 scene and viewport at 444/222/222/166 MHz. Position samples
+were 15 frames apart. The precise angle and horizontal position varied.
+
+| EU build and setting | X at glass | Approach FPS | At glass FPS | Updates/s at glass | Late at glass / total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Beta, 30, JP | 22530 | 20.28 | 23.66 | 23.66 | 104 / 195 |
+| Reflection batching only, 30, JP | 22657 | 20.72 | 26.25 | 26.30 | 68 / 240 |
+| Batching and lighting, 30, JP | 22397 | 29.97 | 29.97 | 59.94 | 0 / 270 |
+| Batching and lighting, 30, EU | 22474 | 29.97 | 29.97 | 59.94 | 0 / 270 |
+| Batching and lighting, experimental 60, JP | 22275 | 37.39 | 36.23 | 59.94 | 0 / 330 |
+
+JP uses the optional Japanese pack with gamma 1.20. EU uses the original
+assets at gamma 1.00. The approach starts at the last near stop and ends
+at the first sample of the final stationary position. Late means a gap of
+more than two display refreshes in every row, including the experimental
+mode. That mode still misses its one-refresh target. The two fixed 30 FPS
+runs held normal speed throughout the approach and contact, with no gaps
+over two refreshes across 555 JP and 510 EU intervals. The moving and
+stationary intervals are contiguous. No trace records were dropped.
+
+The slowest sustained point in the beta was slightly **before** the glass.
+For 90 intervals near Z 13818, the beta displayed 17.02 FPS. Batching
+compatible geometry brought reflected draws from 294 to 206 and buffer
+uploads across the frame from 437 to 104, but reached only 17.13 FPS.
+The GPU interval between the end of the reflection and the end of the
+next scene was still 43.08 ms at the median. Using fixed light indices and
+vector arithmetic in the three-spot fragment shaders brought that interval
+to 18.37 ms and the display to 29.97 FPS. The reflection itself took about
+5 ms in all three cases. Its dimensions and update rate are unchanged.
+
+A separate diagnostic build replayed eight opaque samples and eight
+repeat controls. Of 2,184,836 pixel comparisons, 59,943 differed by at
+most one RGB step out of 255. Alpha matched throughout. The controls
+matched exactly. These samples do not cover cutout pixels. The two shader
+paths share the lighting formula. Only the cutout shader discards pixels.
+
+The first view of the mirror earlier in the corridor still had a single
+50 ms display interval in each 30 FPS run, including the beta. The first
+frame of that view uploaded 427–439 buffers in the two fixed runs. The
+long view containing the final approach had zero late frames over 1,373
+JP and 1,287 EU intervals. These longer windows include the measurements
+above. Other mirrors and later chapters need separate playtests.
+
 ## 25th anniversary EU beta v1.00
 
 ### Release build

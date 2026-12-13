@@ -54,7 +54,7 @@ class VitaShaderTest(unittest.TestCase):
     def test_alpha_rejection(self):
         for name in OPAQUE_MUST_NOT_DISCARD:
             self.assertFalse(self.shaders[name]["discard"], name)
-        for name in ("mesh_cutout_spot2_f", "sprite_cutout_f",
+        for name in ("mesh_cutout_spot_f", "mesh_cutout_spot2_f", "sprite_cutout_f",
                       "mesh_cutout_spot2du_f",
                       "mesh_cutout_spot2su_f"):
             self.assertTrue(self.shaders[name]["discard"], name)
@@ -86,6 +86,35 @@ class VitaShaderTest(unittest.TestCase):
                 words.update(offsets)
         self.assertEqual(words, set(range(len(words))))
         return params
+
+    def test_three_spot_uniforms(self):
+        """Check the three-light program and the two-light fallback ABI."""
+        expected = {"uFog": ("float4", 1), "uFogColor": ("half4", 1),
+                    "uTexture": ("sampler2D", 1), "uSpotCount": ("float4", 1),
+                    "uMaterialAlpha": ("half4", 1), "uFlags2": ("half4", 1),
+                    "uFlags3": ("half4", 1)}
+        for suffix in ("Pos", "Dir", "Diff", "Spec", "Pow", "Int"):
+            kind = "float4" if suffix in ("Pos", "Pow", "Int") else "half4"
+            expected["uSpot" + suffix] = (kind, 3)
+        for name in ("mesh_opaque_spot_f", "mesh_cutout_spot_f"):
+            self.assertEqual(self.shader_interface(name), expected, name)
+
+    def test_spot_lighting_paths(self):
+        """The two-light fallback may leave stale values in the third slot."""
+        lighting = []
+        for kind in ("opaque", "cutout"):
+            source = (SHADER_DIR / f"mesh_{kind}_spot_f.cg").read_text(encoding="utf-8")
+            body = source.split("half4 main(", 1)[1].split("{", 1)[1]
+            body = re.sub(r"/\*.*?\*/|//[^\n]*", "", body, flags=re.DOTALL)
+            # Indirect fragment uniform fetches were expensive in the Night 1 hall.
+            for field in ("Pos", "Dir", "Diff", "Spec", "Pow", "Int"):
+                indices = re.findall(r"uSpot" + field + r"\s*\[([^\]]+)\]", body)
+                self.assertEqual({i.strip() for i in indices}, {"0", "1", "2"}, field)
+            block = body[body.index("float3 src0"):body.index("half lg")]
+            lighting.append(" ".join(block.split()))
+            self.assertRegex(lighting[-1], r"if \(uSpotCount\.x > 2\.0f\) lightCol \+= "
+                             r"\(uSpotDiff\[2\].*?uSpotSpec\[2\].*?\) \* gate\.z;")
+        self.assertEqual(*lighting)
 
     def test_two_spot_uniforms(self):
         """Check types, array lengths and sampler slot against UploadDrawUniforms."""

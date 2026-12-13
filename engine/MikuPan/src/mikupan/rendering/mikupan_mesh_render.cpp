@@ -414,8 +414,9 @@ static bool StageRoomRun(const RoomNode *nodes, int count, bool soa, bool colors
 }
 
 // Return the number of additional meshes covered, zero for normal handling.
-// The ordinary single-mesh cache is separate, including normals/wireframe,
-// mirror and caster passes. A receiver run uses its own namespace.
+// A reflection can use the same strips as the lit pass. The camera and
+// front-face culling are set per pass, outside of the mesh cache.
+// Receiver runs still have a separate namespace.
 static inline SGDPROCUNITHEADER *NextDrawNode(SGDPROCUNITHEADER *p, bool receiver)
 {
     auto *next = NextRoomNode(p);
@@ -443,8 +444,8 @@ static int TryRoomRun(SGDPROCUNITHEADER *v, SGDPROCUNITHEADER *mesh, int type,
 #ifdef MIKUPAN_VITA_EXTEND_PRESET_RUNS
         if (!vn || (vn->iCategory != 0 && (receiver || type == 0x10 || vn->iCategory != 2)))
             break;
-        if (count == 1 && (MikuPan_IsMirrorReflectionPass() || MikuPan_IsNormalsRendering() ||
-                           MikuPan_IsWireframeRendering())) return 0;
+        if (count == 1 && (MikuPan_IsNormalsRendering() || MikuPan_IsWireframeRendering()))
+            return 0;
         auto *material = vn->iCategory == 2 ? vn : nullptr;
         if (material)
             vn = NextRoomNode(material);
@@ -490,8 +491,7 @@ static int TryRoomRun(SGDPROCUNITHEADER *v, SGDPROCUNITHEADER *mesh, int type,
     if (count < 2 || RoomColorOffset(mesh) <= 0) return 0;
 #else
     if (count < 2 || RoomColorOffset(mesh) <= 0 ||
-        MikuPan_IsMirrorReflectionPass() || MikuPan_IsNormalsRendering() ||
-        MikuPan_IsWireframeRendering()) return 0;
+        MikuPan_IsNormalsRendering() || MikuPan_IsWireframeRendering()) return 0;
 #endif
     MikuPan_DrawSourceState source;
     MikuPan_DrawSourceGetCurrent(&source);
@@ -1578,11 +1578,12 @@ u_int *MikuPan_TryCharacterRun(u_int *vuvn, u_int *first, bool post)
     const auto pipeline = fixed ? POSITION3_NORMAL3_UV2 : POSITION4_NORMAL4_UV2;
     const int kind = MIKUPAN_CHARACTER_PAIR + count - 2;
     auto *entry = MikuPan_MeshCache_Lookup(first, sgd_top_addr, pipeline, kind);
-    if (mirror || !MikuPan_BakedTexture_CanBatchMesh(slot))
+    // Reflections use the same local vertices. Gather the live pose again
+    // and let PrepareMeshDraw select the reflected cull state. Keep the
+    // per-mesh bind/retry sequence for textures that cannot be batched.
+    if (!MikuPan_BakedTexture_CanBatchMesh(slot))
     {
         if (!entry || entry->preset_count != n) return nullptr;
-        // A reflection needs the original draws, as does a newly selected
-        // cold texture. The normal pass has already cached this geometry.
         // Replay with shared buffers to avoid another set of cache entries
         // and a second notification to the loading screen.
         MikuPan_MeshCache_SetEnabled(0);

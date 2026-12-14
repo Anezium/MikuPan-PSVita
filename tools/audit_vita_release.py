@@ -43,9 +43,9 @@ SUBTITLES = "resources/text/english_subtitles.po"
 # the system bubble. The images are supplied separately from the source.
 LIVEAREA = {
     "sce_sys/icon0.png": "0d73158e3350b0190134b99d6adb75abc4a86ff1329c6d81f91c9bf8f62071b1",
-    "sce_sys/livearea/contents/bg.png": "485b7d8fcb8e72c75709b3f325636cdb6b8df6cf0838f85a85c2a9e0d29287fb",
-    "sce_sys/livearea/contents/startup.png": "9bc4dd7744b893dc4ad8f5931c30c9ee8a35234de5a89cbc3e5aa11da09d92b8",
-    "sce_sys/livearea/contents/template.xml": "92d95f5c9276ef89cd34ef25c6578431bfe74418245dc233cbfffcb7e4ed0500",
+    "sce_sys/livearea/contents/bg.png": "a1ee848f80b4d247bceb4e1dc563d4d24b06602807445a520ecfc7f926c7fa9e",
+    "sce_sys/livearea/contents/startup.png": "5179e695a7190ce3281d58eb99876540cce28fc05292cc72b46a58edc2581e0e",
+    "sce_sys/livearea/contents/template.xml": "aa9a707cbc96950a26313a2739ef0c7db0c5b59cb7cf9553b96d0ee8502dbe89",
 }
 HOST_PATH = re.compile(rb"(?:/Users/|/home/|/private/var/|/Volumes/|/opt/homebrew/|/mnt/[a-z]/|[a-zA-Z]:[\\/]Users[\\/])[^\x00-\x1f]{1,384}", re.I)
 MAX_BYTES = 64 * 1024 * 1024
@@ -246,7 +246,7 @@ def main():
     for region, file in (("EU", args.eu), ("US", args.us)):
         if file:
             packages[region] = inspect(file, region, args.root,
-                                       args.version or ("01.10" if region == "EU" else "01.00"), older)
+                                       args.version or ("01.11" if region == "EU" else "01.00"), older)
     issues = compare(packages) if len(packages) == 2 else []
     print(json.dumps({"packages": packages, "pair_errors": issues}, sort_keys=True, indent=2))
     return int(bool(issues or any(pkg["errors"] for pkg in packages.values())))

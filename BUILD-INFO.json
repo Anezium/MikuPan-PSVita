@@ -19,13 +19,13 @@
     "rmlui": "2230d1a6e8e0848ed87a5761e2a5160b2a175ba4",
     "spdlog": "486b55554f11c9cccc913e11a87085b2a91f706f"
   },
-  "note": "Release EU source for v1.1.0 Beta (APP_VER 01.10). Includes Night 1 mirror fix, unified 3D/2D LRU texture eviction, and native PlayStation auto-updater with release-note summaries.",
+  "note": "Release EU source for v1.1.1 Beta (APP_VER 01.11). Includes borderless ad0 LiveArea, Night 1 mirror fix, unified 3D/2D LRU texture eviction, and native PlayStation auto-updater with release-note summaries.",
   "packages": {
-    "eu": "52e513e6c2743f28af2ac526c9ef26bb07ea8441a43548ee00638f3fed88c967"
+    "eu": "6b26ecfa93f32f60bd7372d98802dfefb9cb40e325d1ea1b37fdd39c309a06a2"
   },
   "source_version": "8c81204516d253afebd602c1fee6facb3a7d3333666eb4a8b165b2e6f5debfcb",
   "updater": {
-    "APP_VER": "01.10",
+    "APP_VER": "01.11",
     "curl-mbedtls": "8.23.0-1",
     "libzip": "1.11.4",
     "mbedtls": "3.6.5-1"

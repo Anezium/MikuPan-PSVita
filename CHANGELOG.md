@@ -2,6 +2,17 @@
 
 All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) are documented here.
 
+## v1.1.1 Beta (`APP_VER 01.11`)
+
+- **New borderless LiveArea ("Affiche pure" `ad0`):** Replaces the default Sony silver frame (`a1`) with a clean full-bleed cinema background and a centered clickable **Project ZERO** logo that launches the game directly (`psla:eboot`). Validated on PS Vita firmware 3.74.
+- Includes all fixes and features from **v1.1.0 Beta** (3D/2D LRU VRAM eviction fixing the 1–5 FPS slowdown, Night 1 mirror 30 FPS fix, and native PlayStation auto-updater).
+
+### Upgrade notes (`a1` → `ad0` LiveArea)
+
+- **Updating from v1.00 Beta (or v1.1.0 Beta):** Install `Project-Zero-EU-25th.vpk` with **VitaShell** over the existing `PZEROEU01` bubble. Switching LiveArea style from `a1` to `ad0` requires VPK promotion (`ScePromoterUtil`) so the PS Vita refreshes `ur0:shell/db/app.db` and removes the old silver frame.
+- No changes to `ux0:data/MikuPan/` (`data.zip`, `IMG_TEX_EU.BIN`, saves, album photos, settings, or the optional Japanese audio pack) are required.
+- Future code, shader, and resource updates (`v1.1.2+`) install directly from the title screen via the PlayStation auto-updater.
+
 ## v1.1.0 Beta (`APP_VER 01.10`)
 
 - **Fixed permanent 1–5 FPS slowdown after ~20 minutes / cutscenes:** Added unified LRU texture eviction across the 3D and 2D GPU texture caches with proactive, stall-free CDRAM/LPDDR headroom management and strong CDRAM preference for render/depth targets. Prevents VRAM exhaustion and `sceGxmFinish` sync-stall loops during long sessions, room transitions, and FMVs in both 30 FPS and 60 FPS (Experimental) modes.

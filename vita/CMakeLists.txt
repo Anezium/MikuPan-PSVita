@@ -517,8 +517,8 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
     set(VITA_VERSION "01.00")
     set(_port_version "1.00")
     if(MIKUPAN_REGION STREQUAL "EU")
-        set(VITA_VERSION "01.10")
-        # APP_VER 01.10 is displayed as 1.1.0. Use the same version for comparisons.
+        set(VITA_VERSION "01.11")
+        # APP_VER 01.11 is displayed as 1.1.1. Use the same version for comparisons.
         string(REGEX REPLACE "^0?([0-9]+)\\.([0-9])([0-9])$" "\\1.\\2.\\3" _port_version "${VITA_VERSION}")
         if(MIKUPAN_GPU_BACKEND STREQUAL "gxm")
             add_custom_command(OUTPUT "${GENERATED_DIR}/update_files.inc"

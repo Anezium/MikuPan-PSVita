@@ -21,3 +21,6 @@ sed -n '/^int MikuPan_BakedTexture_IsList(/,/^#endif$/p' "$pack" > "$tmp_dir/pre
 LC_ALL=C sed -n '/^static int ReadFadeDuration(/,/^}/p' "$src/ingame/enemy/move_ctl.cpp" > "$tmp_dir/fade_duration.inc"
 "${CXX:-c++}" "${flags[@]}" -I "$tmp_dir" "$root/tools/test_vita_battle.cpp" -o "$tmp_dir/battle"
 "$tmp_dir/battle"
+
+"${CXX:-c++}" "${flags[@]}" "$root/tools/test_vita_tex_evict.cpp" -o "$tmp_dir/tex_evict"
+"$tmp_dir/tex_evict"

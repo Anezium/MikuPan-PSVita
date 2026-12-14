@@ -1136,6 +1136,12 @@ unsigned int MikuPan_TexSlots_Resolve(uint64_t tex0)
     {
         ReportMiss(tex0);
     }
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    else if (texture != 0)
+    {
+        MikuPan_VitaGpuTouchTexture(texture);
+    }
+#endif
 
     return texture;
 }
@@ -1294,6 +1300,121 @@ void MikuPan_TexSlots_Shutdown(void)
     g_sources.clear();
     g_initialized = false;
 }
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+enum : uint32_t
+{
+    kEvictKindMask = 0xC0000000u,
+    kEvictIndexMask = 0x3FFFFFFFu,
+    kEvictKindId = 0x00000000u,
+    kEvictKindUnstampedClut = 0x40000000u,
+    kEvictKindUnstampedTexel = 0x80000000u,
+    kEvictKindRaw = 0xC0000000u,
+};
+
+void MikuPan_TexSlots_CollectEvictable(
+    void (*callback)(uint32_t key, unsigned int gpu_id, void *userdata),
+    void *userdata)
+{
+    if (!callback)
+    {
+        return;
+    }
+
+    const uint32_t count = (uint32_t)g_textures.size();
+    for (uint32_t id = 0; id < count; ++id)
+    {
+        if (g_textures[id] == 0)
+        {
+            continue;
+        }
+        const Tex2DEntry* e = MikuPanBakedTexture2D::Entry(id);
+        if (e != nullptr
+            && (e->offset != 0
+                || (id < g_sources.size() && !g_sources[id].image.empty())))
+        {
+            callback(kEvictKindId | id, g_textures[id], userdata);
+        }
+    }
+
+    for (uint32_t i = 0; i < (uint32_t)kBlocks; ++i)
+    {
+        if (g_unstamped_clut[i] != nullptr && g_unstamped_clut[i]->texture != 0
+            && !g_unstamped_clut[i]->pixels.empty())
+        {
+            callback(kEvictKindUnstampedClut | i, g_unstamped_clut[i]->texture,
+                     userdata);
+        }
+        if (g_unstamped_texel[i] != nullptr
+            && g_unstamped_texel[i]->texture != 0
+            && !g_unstamped_texel[i]->pixels.empty())
+        {
+            callback(kEvictKindUnstampedTexel | i,
+                     g_unstamped_texel[i]->texture, userdata);
+        }
+        if (g_raw[i] != nullptr && g_raw[i]->texture != 0
+            && !g_raw[i]->data.empty())
+        {
+            callback(kEvictKindRaw | i, g_raw[i]->texture, userdata);
+        }
+    }
+}
+
+int MikuPan_TexSlots_EvictKey(uint32_t key)
+{
+    const uint32_t kind = key & kEvictKindMask;
+    const uint32_t idx = key & kEvictIndexMask;
+
+    if (kind == kEvictKindId)
+    {
+        if (idx >= g_textures.size() || g_textures[idx] == 0)
+        {
+            return 0;
+        }
+        ReleaseTexture(&g_textures[idx]);
+        return 1;
+    }
+
+    if (idx >= (uint32_t)kBlocks)
+    {
+        return 0;
+    }
+
+    if (kind == kEvictKindUnstampedClut)
+    {
+        if (g_unstamped_clut[idx] == nullptr
+            || g_unstamped_clut[idx]->texture == 0)
+        {
+            return 0;
+        }
+        ReleaseTexture(&g_unstamped_clut[idx]->texture);
+        return 1;
+    }
+
+    if (kind == kEvictKindUnstampedTexel)
+    {
+        if (g_unstamped_texel[idx] == nullptr
+            || g_unstamped_texel[idx]->texture == 0)
+        {
+            return 0;
+        }
+        ReleaseTexture(&g_unstamped_texel[idx]->texture);
+        return 1;
+    }
+
+    if (kind == kEvictKindRaw)
+    {
+        if (g_raw[idx] == nullptr || g_raw[idx]->texture == 0)
+        {
+            return 0;
+        }
+        ReleaseTexture(&g_raw[idx]->texture);
+        return 1;
+    }
+
+    return 0;
+}
+#endif
 
 }// MIKUPAN_EXTERN_C
 

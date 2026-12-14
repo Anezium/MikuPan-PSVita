@@ -5,10 +5,13 @@
 
 #include "mikupan/mikupan_region.h"
 #include "mikupan/mikupan_vita_finder_diag.h"
+#include "mikupan/rendering/mikupan_baked_texture.h"
 #include "mikupan/rendering/mikupan_gpu.h"
 #include "mikupan/rendering/mikupan_meshcache.h"
+#include "mikupan/rendering/mikupan_pipeline.h"
 #include "mikupan/rendering/mikupan_renderer.h"
 #include "mikupan/rendering/mikupan_shader.h"
+#include "mikupan/rendering/mikupan_texture_slots.h"
 #include "mikupan/rendering/mikupan_gl_compat.h"
 #include "mikupan/rendering/mikupan_profiler.h"
 #include "graphics/graph3d/sgsu.h"
@@ -18,6 +21,9 @@
 #include "gxm_adaptive.h"
 #include "gxm_alloc.h"
 #include "gxm_spot_bounds.h"
+#include "gxm_tex_evict.h"
+#include <algorithm>
+#include <limits>
 #include <new>
 
 #include <SDL3/SDL_surface.h>
@@ -100,6 +106,8 @@ u_int shader_list[MAX_SHADER_PROGRAMS] = {};
 
 /* Live (non-released) buffer-table slots; read by the perf-detail logger above. */
 static unsigned int g_live_buffers = 0;
+static unsigned int g_live_textures = 0;
+static uint32_t g_next_proactive_evict_frame = 0;
 
 static MikuPan_GPUUniformBlock g_uniforms = {};
 alignas(16) static MikuPan_LightData g_lights = {};
@@ -1512,6 +1520,8 @@ struct TextureEntry
     /* Bumped from g_texture_write_serial whenever something renders into or
      * uploads this texture; lets MikuPan_GPUCopyTexture skip repeat copies. */
     uint32_t write_serial = 0;
+    uint32_t last_used_frame = 0;
+    size_t alloc_bytes = 0;
     void *data = nullptr;
     SceGxmColorSurface color_surf;
     SceGxmDepthStencilSurface depth_surf;
@@ -1824,6 +1834,8 @@ static unsigned int AllocTextureSlot()
         {
             g_textures[i] = TextureEntry{};
             g_textures[i].used = true;
+            g_textures[i].last_used_frame = g_frame_index;
+            ++g_live_textures;
             return i;
         }
     }
@@ -2425,6 +2437,7 @@ static bool BindSamplerSlot(int slot, unsigned int tex_id, bool force_nearest)
     if (id == 0 || !g_textures[id].used)
         return false;
     TextureEntry &t = g_textures[id];
+    t.last_used_frame = g_frame_index;
     const int want_nearest = (force_nearest || g_sampler_nearest_override) ? 1 : 0;
     if (t.last_nearest != want_nearest)
     {
@@ -4651,6 +4664,8 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     }
 
     g_gxm_inited = true;
+    g_live_textures = 0;
+    g_next_proactive_evict_frame = 0;
 
     /* 1x1 white fallback texture */
     static const uint32_t kWhitePx = 0xFFFFFFFFu;
@@ -4686,6 +4701,8 @@ void MikuPan_GPUShutdown(void)
         }
         g_textures[i].used = false;
     }
+    g_live_textures = 0;
+    g_next_proactive_evict_frame = 0;
 
     for (auto &e : g_fp_cache)
         if (e.fp)
@@ -4788,6 +4805,8 @@ float MikuPan_GPUGetHdrSdrWhiteLevel(void) { return 1.0f; }
 float MikuPan_GPUGetHdrHeadroom(void) { return 1.0f; }
 const char *MikuPan_GPUGetDriverName(void) { return "sceGxm"; }
 
+static void MaybeProactiveTextureEvict(void);
+
 void MikuPan_GPUBeginFrame(void)
 {
     g_opaque_grid = {};
@@ -4802,6 +4821,7 @@ void MikuPan_GPUBeginFrame(void)
 #ifdef MIKUPAN_VITA_MESH_REFRESH
     MikuPan_MeshCache_CollectRefresh(0);
 #endif
+    MaybeProactiveTextureEvict();
     dq::BeginFrame();
 }
 
@@ -5273,6 +5293,157 @@ unsigned int MikuPan_GPUGetLiveBufferCount(void) { return g_live_buffers; }
 unsigned int MikuPan_GPUGetFreeBufferSlotCount(void) { return (kMaxBuffers - 1) - g_live_buffers; }
 unsigned int MikuPan_GPUGetMaxBufferCount(void) { return kMaxBuffers - 1; }
 
+static void FlushAllDeferredFreesNow()
+{
+    for (int s = 0; s < kRingSlots; ++s)
+        FlushDeferredFrees((uint32_t)s);
+}
+
+void MikuPan_VitaGpuTouchTexture(unsigned int id)
+{
+    if (id > 0 && id < kMaxTextures && g_textures[id].used)
+        g_textures[id].last_used_frame = g_frame_index;
+}
+
+int MikuPan_VitaGpuGetTextureUsage(unsigned int id, uint32_t *out_last_frame,
+                                   size_t *out_bytes, int *out_is_cdram)
+{
+    if (id == 0 || id >= kMaxTextures || !g_textures[id].used)
+        return 0;
+    const TextureEntry &t = g_textures[id];
+    if (out_last_frame) *out_last_frame = t.last_used_frame;
+    if (out_bytes) *out_bytes = t.alloc_bytes;
+    if (out_is_cdram) *out_is_cdram = t.is_cdram ? 1 : 0;
+    return 1;
+}
+
+uint32_t MikuPan_VitaGpuGetFrameIndex(void)
+{
+    return g_frame_index;
+}
+
+static size_t EvictCachedTextures(size_t target_bytes, uint32_t min_age,
+                                  bool cdram_only, unsigned int min_slots,
+                                  const char *reason,
+                                  unsigned int *out_count = nullptr)
+{
+    static bool s_in_evict = false;
+    if (out_count) *out_count = 0;
+    if (s_in_evict || !g_gxm_inited)
+        return 0;
+    s_in_evict = true;
+
+    struct CollectCtx
+    {
+        std::vector<gxm_tex_evict::Candidate> *list;
+        uint32_t now_frame;
+        uint32_t min_age;
+        bool cdram_only;
+        gxm_tex_evict::CacheKind kind;
+    };
+
+    static std::vector<gxm_tex_evict::Candidate> s_candidates;
+    s_candidates.clear();
+
+    const size_t prepared_freed =
+        MikuPan_BakedTexture_DiscardPreparedForEviction(min_age <= 1U ? 1 : 0);
+    size_t remaining_bytes =
+        target_bytes > prepared_freed ? (target_bytes - prepared_freed) : 0U;
+
+    auto collect = [](uint32_t key, unsigned int gpu_id, void *userdata) {
+        const auto *ctx = static_cast<const CollectCtx *>(userdata);
+        if (gpu_id == 0 || gpu_id >= kMaxTextures || !g_textures[gpu_id].used)
+            return;
+        const TextureEntry &t = g_textures[gpu_id];
+        if (t.is_render_target || t.is_depth)
+            return;
+        if (gpu_id == g_bound_tex[0] || gpu_id == g_bound_tex[1])
+            return;
+        if (ctx->cdram_only && !t.is_cdram)
+            return;
+        const uint32_t age = (uint32_t)(ctx->now_frame - t.last_used_frame);
+        if (age < ctx->min_age)
+            return;
+        ctx->list->push_back({key, age, t.alloc_bytes, gpu_id, ctx->kind, t.is_cdram});
+    };
+
+    gxm_tex_evict::Result res{};
+    if (remaining_bytes > 0 || min_slots > 0)
+    {
+        CollectCtx ctx3d{&s_candidates, g_frame_index, min_age, cdram_only,
+                         gxm_tex_evict::CacheKind::kBaked3D};
+        MikuPan_BakedTexture_CollectEvictable(collect, &ctx3d);
+
+        CollectCtx ctx2d{&s_candidates, g_frame_index, min_age, cdram_only,
+                         gxm_tex_evict::CacheKind::kSlot2D};
+        MikuPan_TexSlots_CollectEvictable(collect, &ctx2d);
+
+        res = gxm_tex_evict::SelectAndEvict(
+            s_candidates, remaining_bytes, min_slots,
+            [](const gxm_tex_evict::Candidate &c) {
+                if (c.kind == gxm_tex_evict::CacheKind::kBaked3D)
+                    return MikuPan_BakedTexture_EvictOwner(c.key) != 0;
+                return MikuPan_TexSlots_EvictKey(c.key) != 0;
+            });
+
+        if (res.evicted_baked_3d)
+            MikuPan_BakedTexture_ClearEvictedAliases();
+    }
+
+    const size_t total_freed = prepared_freed + res.freed_bytes;
+    if (total_freed > 0 || res.freed_count > 0)
+    {
+        MikuPan_ResetGLBindCache();
+        MikuPan_DiagLogDeferred(
+            "tex_evict[%s] count=%u bytes=%.2fMiB prepared=%.2fMiB age>=%u cdram_only=%d",
+            reason ? reason : "evict", res.freed_count,
+            res.freed_bytes / (1024.0 * 1024.0),
+            prepared_freed / (1024.0 * 1024.0),
+            (unsigned)min_age, cdram_only ? 1 : 0);
+    }
+
+    if (out_count) *out_count = res.freed_count;
+    s_in_evict = false;
+    return total_freed;
+}
+
+static void MaybeProactiveTextureEvict(void)
+{
+    if (!g_gxm_inited)
+        return;
+    if ((int32_t)(g_frame_index - g_next_proactive_evict_frame) < 0)
+        return;
+
+    const size_t cdram_free =
+        g_cdram_heap.capacity > g_cdram_heap.used ? (g_cdram_heap.capacity - g_cdram_heap.used) : 0U;
+    const size_t lpddr_free =
+        g_lpddr_heap.capacity > g_lpddr_heap.used ? (g_lpddr_heap.capacity - g_lpddr_heap.used) : 0U;
+    const unsigned int free_slots =
+        (kMaxTextures - 1U) > g_live_textures ? ((kMaxTextures - 1U) - g_live_textures) : 0U;
+
+    size_t cdram_largest = cdram_free;
+    size_t lpddr_largest = lpddr_free;
+    size_t dummy_blocks = 0;
+    if (cdram_free < gxm_tex_evict::Policy::kCdramTargetFree)
+        g_cdram_heap.Stats(&cdram_largest, &dummy_blocks);
+    if (lpddr_free < gxm_tex_evict::Policy::kLpddrTargetFree)
+        g_lpddr_heap.Stats(&lpddr_largest, &dummy_blocks);
+
+    const gxm_tex_evict::Plan plan = gxm_tex_evict::DecideProactive(
+        cdram_free, cdram_largest, lpddr_free, lpddr_largest, free_slots);
+    if (!plan.needed())
+        return;
+
+    unsigned int count = 0;
+    const size_t freed = EvictCachedTextures(
+        plan.target_bytes, gxm_tex_evict::Policy::kProactiveMinAge,
+        plan.cdram_only, plan.target_slots, "proactive", &count);
+    if (freed > 0 || count > 0)
+        g_next_proactive_evict_frame = g_frame_index + (uint32_t)kRingSlots + 1U;
+    else
+        g_next_proactive_evict_frame = g_frame_index + gxm_tex_evict::Policy::kProactiveCooldown;
+}
+
 static void ReclaimGpuMemory()
 {
     MikuPan_GPUFlushRenderPass();
@@ -5282,30 +5453,94 @@ static void ReclaimGpuMemory()
     // currently being rebuilt has already cleared its rebuild flag.
     MikuPan_MeshCache_CollectRefresh(1);
 #endif
-    for (int s = 0; s < kRingSlots; ++s)
-        FlushDeferredFrees((uint32_t)s);
+    FlushAllDeferredFreesNow();
     ReleaseAllRetiredBlocksGpuIdle();
 }
 
-static void *AllocTextureMem(size_t bytes, bool prefer_cdram, size_t align, bool *is_cdram)
+static void *AllocTextureMem(size_t bytes, bool prefer_cdram, size_t align,
+                             bool *is_cdram, bool prefer_cdram_strongly = false)
 {
+    if (prefer_cdram_strongly && prefer_cdram)
+    {
+        if (void *p = g_cdram_heap.Alloc(bytes, align))
+        {
+            *is_cdram = true;
+            return p;
+        }
+        if (g_gxm_inited)
+        {
+            ReclaimGpuMemory();
+            if (void *p = g_cdram_heap.Alloc(bytes, align))
+            {
+                *is_cdram = true;
+                return p;
+            }
+            const size_t want =
+                bytes * 2U > 4U * 1024U * 1024U ? bytes * 2U : 4U * 1024U * 1024U;
+            if (EvictCachedTextures(want, 1U, true, 0U, "rt_cdram") > 0)
+            {
+                FlushAllDeferredFreesNow();
+                if (void *p = g_cdram_heap.Alloc(bytes, align))
+                {
+                    *is_cdram = true;
+                    return p;
+                }
+            }
+            if (EvictCachedTextures(std::numeric_limits<size_t>::max(), 1U, true, 0U,
+                                    "rt_cdram_all") > 0)
+            {
+                FlushAllDeferredFreesNow();
+                if (void *p = g_cdram_heap.Alloc(bytes, align))
+                {
+                    *is_cdram = true;
+                    return p;
+                }
+            }
+        }
+    }
+
     void *p = AllocGpuMem(bytes, prefer_cdram, align, is_cdram);
-#ifdef MIKUPAN_VITA_MESH_REFRESH
     if (!p && g_gxm_inited)
     {
         ReclaimGpuMemory();
         p = AllocGpuMem(bytes, prefer_cdram, align, is_cdram);
         if (!p)
         {
+            const size_t want =
+                bytes * 4U > 6U * 1024U * 1024U ? bytes * 4U : 6U * 1024U * 1024U;
+            if (EvictCachedTextures(want, 1U, false, 0U, "tex_alloc") > 0)
+            {
+                FlushAllDeferredFreesNow();
+                p = AllocGpuMem(bytes, prefer_cdram, align, is_cdram);
+            }
+        }
+        if (!p)
+        {
+            EvictCachedTextures(std::numeric_limits<size_t>::max(), 1U, false, 0U,
+                                "tex_alloc_all");
+#ifdef MIKUPAN_VITA_MESH_REFRESH
             // Small vertex buffers can separate the free ranges. We are
             // still GPU-idle, so these evictions can be reclaimed now.
             MikuPan_MeshCache_TrimIdle();
-            FlushDeferredFrees(g_frame_index % kRingSlots);
+#endif
+            FlushAllDeferredFreesNow();
             p = AllocGpuMem(bytes, prefer_cdram, align, is_cdram);
         }
     }
-#endif
     return p;
+}
+
+static unsigned int AllocTextureSlotOrEvict()
+{
+    unsigned int id = AllocTextureSlot();
+    if (!id && g_gxm_inited)
+    {
+        ReclaimGpuMemory();
+        EvictCachedTextures(0U, 1U, false, 64U, "tex_slots");
+        FlushAllDeferredFreesNow();
+        id = AllocTextureSlot();
+    }
+    return id;
 }
 
 static void RestartStreamRing()
@@ -5416,6 +5651,30 @@ static bool TryUploadBuffer(unsigned int id, unsigned int size, const void *data
             dst = AllocGpuMem(size, false, 16U, &is_cdram);
             if (!dst)
                 dst = AllocGpuMem(size, true, 16U, &is_cdram);
+            if (!dst && g_gxm_inited)
+            {
+                const size_t want =
+                    (size_t)size * 4U > 4U * 1024U * 1024U ? (size_t)size * 4U : 4U * 1024U * 1024U;
+                if (EvictCachedTextures(want, 1U, false, 0U, "buf_alloc") > 0)
+                {
+                    FlushAllDeferredFreesNow();
+                    dst = AllocGpuMem(size, false, 16U, &is_cdram);
+                    if (!dst)
+                        dst = AllocGpuMem(size, true, 16U, &is_cdram);
+                }
+                if (!dst)
+                {
+                    EvictCachedTextures(std::numeric_limits<size_t>::max(), 1U, false, 0U,
+                                        "buf_alloc_all");
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+                    MikuPan_MeshCache_TrimIdle();
+#endif
+                    FlushAllDeferredFreesNow();
+                    dst = AllocGpuMem(size, false, 16U, &is_cdram);
+                    if (!dst)
+                        dst = AllocGpuMem(size, true, 16U, &is_cdram);
+                }
+            }
             dst_cap = size;
             if (!dst && current && size <= b.block_cap)
             {
@@ -5453,8 +5712,8 @@ static bool TryUploadBuffer(unsigned int id, unsigned int size, const void *data
         if (s_upload_fail_logs < 16U)
         {
             ++s_upload_fail_logs;
-            MikuPan_DiagLog("GXM: buffer %u upload of %u B failed (LPDDR and CDRAM full); retained %lu B",
-                            id, size, (unsigned long)b.size);
+            MikuPan_DiagLogDeferred("GXM: buffer %u upload of %u B failed (LPDDR and CDRAM full); retained %lu B",
+                                    id, size, (unsigned long)b.size);
         }
         return false;
     }
@@ -5600,7 +5859,7 @@ static unsigned int CreateTextureInternal(int width, int height, const void *pix
         return 0;
     ++g_stats.texture_creates;
     ++g_perf.texture_creates;
-    unsigned int id = AllocTextureSlot();
+    unsigned int id = AllocTextureSlotOrEvict();
     if (!id)
         return 0;
 
@@ -5630,12 +5889,25 @@ static unsigned int CreateTextureInternal(int width, int height, const void *pix
 
     t.byte_stride = (size_t)t.stride_px * bpp;
     const size_t total_bytes = t.byte_stride * (size_t)height;
+    t.alloc_bytes = total_bytes;
+    t.last_used_frame = g_frame_index;
 
-    t.data = AllocTextureMem(total_bytes, true, (is_render_target || use_pot_swizzled) ? 64U : 16U, &t.is_cdram);
+    t.data = AllocTextureMem(total_bytes, true, (is_render_target || use_pot_swizzled) ? 64U : 16U,
+                             &t.is_cdram, is_render_target);
     if (!t.data)
     {
-        MikuPan_DiagLog("GXM: texture alloc %dx%d (%lu B) failed!", width, height, (unsigned long)total_bytes);
+        static unsigned int s_tex_alloc_fails = 0;
+        static uint32_t s_last_tex_fail_log_frame = 0;
+        ++s_tex_alloc_fails;
+        if (s_tex_alloc_fails <= 8U || (uint32_t)(g_frame_index - s_last_tex_fail_log_frame) >= 300U)
+        {
+            s_last_tex_fail_log_frame = g_frame_index;
+            MikuPan_DiagLogDeferred("GXM: texture alloc %dx%d (%lu B) failed! (total=%u)",
+                                    width, height, (unsigned long)total_bytes, s_tex_alloc_fails);
+        }
         t.used = false;
+        if (g_live_textures > 0)
+            --g_live_textures;
         return 0;
     }
 
@@ -5803,7 +6075,7 @@ unsigned int MikuPan_GPUCreateDepthTexture(int width, int height)
         return 0;
     ++g_stats.texture_creates;
     ++g_perf.texture_creates;
-    unsigned int id = AllocTextureSlot();
+    unsigned int id = AllocTextureSlotOrEvict();
     if (!id)
         return 0;
 
@@ -5816,10 +6088,14 @@ unsigned int MikuPan_GPUCreateDepthTexture(int width, int height)
     t.stride_px = sw;
     t.byte_stride = (size_t)sw * 4U;
     const size_t total = (size_t)sw * (size_t)sh * 4U;
-    t.data = AllocTextureMem(total, true, 64U, &t.is_cdram);
+    t.alloc_bytes = total;
+    t.last_used_frame = g_frame_index;
+    t.data = AllocTextureMem(total, true, 64U, &t.is_cdram, true);
     if (!t.data)
     {
         t.used = false;
+        if (g_live_textures > 0)
+            --g_live_textures;
         return 0;
     }
     sceGxmDepthStencilSurfaceInit(&t.depth_surf,
@@ -5846,7 +6122,15 @@ void MikuPan_GPUReleaseTexture(unsigned int id)
     }
     if (t.data)
         DeferFreeGpuMem(t.data, t.is_cdram);
+    for (int s = 0; s < 2; ++s)
+    {
+        if (g_bound_tex[s] == id)
+            g_bound_tex[s] = 0;
+    }
+    g_dc.tex_valid = 0;
     t = TextureEntry{};
+    if (g_live_textures > 0)
+        --g_live_textures;
 }
 
 void *MikuPan_GPUGetTextureHandle(unsigned int id)
@@ -5898,6 +6182,7 @@ static void UploadTextureRGBA8(unsigned int id, int width, int height,
     ++g_stats.texture_uploads;
     ++g_perf.texture_uploads;
     TextureEntry &t = g_textures[id];
+    t.last_used_frame = g_frame_index;
     if (width != t.width || height != t.height || !t.data)
         return;
     if (g_trace_mark_scenes)
@@ -5930,7 +6215,7 @@ static void UploadTextureRGBA8(unsigned int id, int width, int height,
     if (!t.is_render_target && !t.is_depth && !t.is_r8 && !t.is_tiled)
     {
         bool nb_cdram = false;
-        void *nb = AllocTextureMem(total_bytes, t.is_cdram, 64U, &nb_cdram);
+        void *nb = AllocTextureMem(total_bytes, true, 64U, &nb_cdram, false);
         if (nb)
         {
             dst_mem = nb;
@@ -6927,6 +7212,8 @@ void MikuPan_GPUBindTextureSlot(int slot, unsigned int texture_id)
 {
     if (slot == 0 || slot == 1)
         g_bound_tex[slot] = texture_id;
+    if (texture_id > 0 && texture_id < kMaxTextures && g_textures[texture_id].used)
+        g_textures[texture_id].last_used_frame = g_frame_index;
 }
 
 unsigned int MikuPan_GPUGetBoundTexture0(void) { return g_bound_tex[0]; }

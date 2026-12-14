@@ -2,6 +2,9 @@
 #ifndef MIKUPAN_BAKED_TEXTURE_H
 #define MIKUPAN_BAKED_TEXTURE_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 /// Baked textures (IMG_TEX.BIN, see src/mikupan/bake/
 /// mikupan_bake_format.h). The pack is baked from the user's data on first
 /// launch and kept next to the configuration. The archive entries it
@@ -82,6 +85,18 @@ void MikuPan_BakedTexture_SetPlayerBlackWhite(int black_white);
 
 /// Waits for (or cancels) a running bake and releases the textures.
 void MikuPan_BakedTexture_Shutdown(void);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+/// Discard unused speculative preloads (when not in title preload or forced).
+size_t MikuPan_BakedTexture_DiscardPreparedForEviction(int force);
+/// Visit every live owner texture currently resident in GPU memory.
+void MikuPan_BakedTexture_CollectEvictable(
+    void (*callback)(uint32_t owner, unsigned int gpu_id, void *userdata),
+    void *userdata);
+/// Release one owner texture from GPU memory (re-loaded from the pack on use).
+int MikuPan_BakedTexture_EvictOwner(uint32_t owner);
+/// Clear alias slots whose owner was evicted in the preceding batch.
+void MikuPan_BakedTexture_ClearEvictedAliases(void);
+#endif
 
 #ifdef __cplusplus
 }

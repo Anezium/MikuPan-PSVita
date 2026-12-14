@@ -777,6 +777,10 @@ void MikuPan_BakedTexture_BindMesh(const void* slot)
         return;
     }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    MikuPan_VitaGpuTouchTexture(texture);
+#endif
+
     MikuPan_ActiveTextureCached(GL_TEXTURE0);
     MikuPan_BindTexture2DCached(texture);
 
@@ -1011,6 +1015,21 @@ void MikuPan_BakedTexture_LoadList(const void* list)
 
     const uint8_t* ids = (const uint8_t*)list + sizeof(h);
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // Mark already-resident entries in this list hot first so creating missing
+    // textures later in the same list can never evict an earlier sibling.
+    for (uint32_t i = 0; i < h.count; i++)
+    {
+        uint32_t id;
+        std::memcpy(&id, ids + i * 4, 4);
+
+        if (id < g_textures.size() && g_textures[id] != 0)
+        {
+            MikuPan_VitaGpuTouchTexture(g_textures[id]);
+        }
+    }
+#endif
+
     for (uint32_t i = 0; i < h.count; i++)
     {
         uint32_t id;
@@ -1059,6 +1078,86 @@ void MikuPan_BakedTexture_Shutdown(void)
     g_pack.reset();
     g_state = MIKUPAN_BAKE_IDLE;
 }
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+size_t MikuPan_BakedTexture_DiscardPreparedForEviction(int force)
+{
+    if (!g_pack || (!force && g_pack->preload.title))
+    {
+        return 0;
+    }
+
+    size_t freed = 0;
+    for (unsigned int& id : g_pack->prepared)
+    {
+        if (id == 0)
+        {
+            continue;
+        }
+        uint32_t last_frame = 0;
+        size_t bytes = 0;
+        int is_cdram = 0;
+        if (MikuPan_VitaGpuGetTextureUsage(id, &last_frame, &bytes, &is_cdram))
+        {
+            freed += bytes;
+        }
+        MikuPan_GPUReleaseTexture(id);
+        id = 0;
+    }
+    return freed;
+}
+
+void MikuPan_BakedTexture_CollectEvictable(
+    void (*callback)(uint32_t owner, unsigned int gpu_id, void *userdata),
+    void *userdata)
+{
+    if (!g_pack || !callback)
+    {
+        return;
+    }
+
+    const size_t count = g_textures.size();
+    for (size_t id = 0; id < count; ++id)
+    {
+        if (g_textures[id] != 0 && g_pack->directory[id].owner == id)
+        {
+            callback((uint32_t)id, g_textures[id], userdata);
+        }
+    }
+}
+
+int MikuPan_BakedTexture_EvictOwner(uint32_t owner)
+{
+    if (!g_pack || owner >= g_textures.size()
+        || g_pack->directory[owner].owner != owner || g_textures[owner] == 0)
+    {
+        return 0;
+    }
+
+    const unsigned int gpu_id = g_textures[owner];
+    g_textures[owner] = 0;
+    MikuPan_GPUReleaseTexture(gpu_id);
+    return 1;
+}
+
+void MikuPan_BakedTexture_ClearEvictedAliases(void)
+{
+    if (!g_pack)
+    {
+        return;
+    }
+
+    const size_t count = g_textures.size();
+    for (size_t id = 0; id < count; ++id)
+    {
+        if (g_textures[id] != 0
+            && g_textures[g_pack->directory[id].owner] == 0)
+        {
+            g_textures[id] = 0;
+        }
+    }
+}
+#endif
 
 }// MIKUPAN_EXTERN_C
 

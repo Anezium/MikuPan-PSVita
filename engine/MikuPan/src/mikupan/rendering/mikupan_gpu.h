@@ -213,6 +213,13 @@ unsigned int MikuPan_GPUCreateTextureRGBA8(int width, int height,
 #ifdef MIKUPAN_USE_GXM_BACKEND
 /// Whether one speculative upload fits without reclaiming GPU memory.
 int MikuPan_VitaGpuCanPreloadTexture(int width, int height);
+/// Mark a GXM texture as live on the current frame for LRU cache eviction.
+void MikuPan_VitaGpuTouchTexture(unsigned int id);
+/// Query GXM texture residency metadata. Returns 1 when `id` is live.
+int MikuPan_VitaGpuGetTextureUsage(unsigned int id, uint32_t *out_last_frame,
+                                   size_t *out_bytes, int *out_is_cdram);
+/// Current monotonic GXM frame counter.
+uint32_t MikuPan_VitaGpuGetFrameIndex(void);
 /// Return success independently of an optional deferred readback token.
 int MikuPan_VitaGpuSubmitPhoto(unsigned int source, unsigned int id,
                                const float *vertices, unsigned int *token);

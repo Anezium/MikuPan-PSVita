@@ -17,6 +17,7 @@ struct Release {
     int version = 0; // 01.02 -> 102
     std::string tag;
     std::string sha256;
+    std::string notes;
     size_t bytes = 0;
 };
 
@@ -28,6 +29,9 @@ struct Progress {
 int parseVersion(std::string_view tag);
 std::string displayVersion(int version);
 std::string appVersion(int version);
+std::string formatReleaseNotes(std::string_view body, size_t maxBytes = 260);
+std::string buildUpdatePrompt(int installed, const Release& release, std::string_view question,
+                              size_t maxBytes = 511);
 bool selectRelease(const std::string& json, int installed, Release& selected);
 bool checkGitHub(int installed, Release& selected, Progress& progress);
 bool download(const Release& release, const std::string& path, Progress& progress);

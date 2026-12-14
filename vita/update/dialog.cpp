@@ -199,11 +199,10 @@ void runDialog()
     if (!background)
         return;
     const auto& release = task.release;
-    const auto size = (release.bytes * 10ull + 524288) / 1048576;
-    const std::string prompt = "Project Zero  v" + displayVersion(installed) + "  →  v" +
-        displayVersion(release.version) + "  (" + std::to_string(size / 10) + "." +
-        std::to_string(size % 10) + " MiB)\n\n" +
-        MikuPan_Translate("Download this update from GitHub and restart the game?");
+    const std::string prompt = buildUpdatePrompt(
+        installed, release,
+        MikuPan_Translate("Download this update from GitHub and restart the game?"),
+        SCE_MSG_DIALOG_USER_MSG_SIZE - 1);
     if (!message(background.get(), prompt, true)) {
         MikuPan_DiagLog("Update: declined or dialog unavailable");
         return;

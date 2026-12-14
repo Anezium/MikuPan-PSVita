@@ -134,12 +134,15 @@ def exercise(work, test):
                     warnings.simplefilter("ignore", UserWarning)
                     out.writestr("eboot.bin", b"duplicate")
 
-    def row(tag="v1.0.2-beta", **asset):
+    def row(tag="v1.0.2-beta", body=None, **asset):
         fields = dict(name=ASSET, size=vpk.stat().st_size, state="uploaded",
                       digest="sha256:" + hashlib.sha256(vpk.read_bytes()).hexdigest(),
                       browser_download_url=f"{API}/{tag}/{ASSET}")
         fields.update(asset)
-        return dict(tag_name=tag, prerelease=True, draft=False, assets=[fields])
+        entry = dict(tag_name=tag, prerelease=True, draft=False, assets=[fields])
+        if body is not None:
+            entry["body"] = body
+        return entry
 
     checks = 0
 
@@ -159,8 +162,10 @@ def exercise(work, test):
         checks += 1
 
     package(new)
-    run("feed", [row("v1.00-beta"), row("v1.09"), row("v1.1.0"), row("v1.0.2-beta")], 110)
-    run("feed", [row("v1.02")])
+    run("feed", [row("v1.00-beta"), row("v1.09"),
+                 row("v1.1.0", body="## What's New\n- Fixed mirror performance\n- Fixed 1-5 FPS VRAM leak\n"),
+                 row("v1.0.2-beta")], 110)
+    run("feed", [row("v1.02", body="")])
     for bad in ["{", "[] trailing", "[]" + " " * 524288, "{}", [], [None], [row("v1.0.1")],
                 [row("v1.00-beta")], [dict(row(), draft=True)], [row("v1.2.3-rc")],
                 [row(digest=None)], [row(digest="sha256:" + "g" * 64)], [row(size=-1)],

@@ -246,7 +246,7 @@ def main():
     for region, file in (("EU", args.eu), ("US", args.us)):
         if file:
             packages[region] = inspect(file, region, args.root,
-                                       args.version or ("01.01" if region == "EU" else "01.00"), older)
+                                       args.version or ("01.10" if region == "EU" else "01.00"), older)
     issues = compare(packages) if len(packages) == 2 else []
     print(json.dumps({"packages": packages, "pair_errors": issues}, sort_keys=True, indent=2))
     return int(bool(issues or any(pkg["errors"] for pkg in packages.values())))

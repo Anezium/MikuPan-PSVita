@@ -1,6 +1,6 @@
 # Project Zero updates on PS Vita
 
-The first build with this feature is v1.0.1 Beta (Vita version 01.01).
+The first build with this feature is v1.1.0 Beta (Vita version 01.10).
 The original v1.00 Beta needs a manual VPK upgrade. Keep the existing
 `PZEROEU01` bubble and install the new VPK over it with VitaShell.
 
@@ -8,8 +8,9 @@ The original v1.00 Beta needs a manual VPK upgrade. Keep the existing
 
 After launch, the EU build checks the public GitHub releases in the background.
 With Wi-Fi off or GitHub unavailable, you can still play. The game only asks
-at the title screen. The native Vita dialog shows both versions and the
-download size. The prompt follows the selected game language. System buttons
+at the title screen. The native Vita dialog shows both versions, the download
+size, and a short summary extracted from the GitHub release notes. The prompt
+follows the selected game language. System buttons
 and the confirmation key follow the Vita's regional settings. Choose **No**
 to keep playing, or **Yes** to install and restart. If automatic restart is
 unavailable, reopen the game from LiveArea.

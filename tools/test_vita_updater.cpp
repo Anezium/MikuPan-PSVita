@@ -32,6 +32,98 @@ static bool fetch(const Release&, const std::string& path, Progress& progress)
     return mode != "offline";
 }
 
+static bool isValidUtf8(std::string_view s)
+{
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char b = static_cast<unsigned char>(s[i]);
+        size_t len = 0;
+        if ((b & 0x80) == 0) len = 1;
+        else if ((b & 0xE0) == 0xC0) len = 2;
+        else if ((b & 0xF0) == 0xE0) len = 3;
+        else if ((b & 0xF8) == 0xF0) len = 4;
+        else return false;
+        if (i + len > s.size()) return false;
+        for (size_t k = 1; k < len; ++k) {
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80)
+                return false;
+        }
+        i += len;
+    }
+    return true;
+}
+
+static void checkReleaseNotesAndPrompt()
+{
+    assert(parseVersion("v1.1.0-beta") == 110);
+    assert(parseVersion("v1.10-beta") == 110);
+    assert(displayVersion(110) == "1.1.0" && appVersion(110) == "01.10");
+
+    assert(formatReleaseNotes("").empty());
+    assert(formatReleaseNotes("   \r\n## Heading only\r\n---\r\n").empty());
+
+    const std::string md =
+        "<!-- internal note -->\r\n"
+        "## What's New\r\n"
+        "- **Mirror fix**: stable 30 FPS in Night 1 (`room 26`)\r\n"
+        "* Fixed 1-5 FPS drop after ~20 minutes ([details](https://example.com/pr/1))\r\n"
+        "+ Native PlayStation auto-updater ![badge](https://example.com/a.png)\r\n"
+        "```\n"
+        "- ignored code block bullet\n"
+        "```\n"
+        "## Installation\r\n"
+        "- Should not appear from second section\r\n";
+    const std::string formatted = formatReleaseNotes(md);
+    assert(formatted.find("\xE2\x80\xA2 Mirror fix: stable 30 FPS in Night 1 (room 26)") != std::string::npos);
+    assert(formatted.find("\xE2\x80\xA2 Fixed 1-5 FPS drop after ~20 minutes (details)") != std::string::npos);
+    assert(formatted.find("\xE2\x80\xA2 Native PlayStation auto-updater") != std::string::npos);
+    assert(formatted.find("https://") == std::string::npos);
+    assert(formatted.find("ignored code block") == std::string::npos);
+    assert(formatted.find("second section") == std::string::npos);
+    assert(formatted.find("internal note") == std::string::npos);
+    assert(isValidUtf8(formatted));
+
+    const std::string plain = formatReleaseNotes("Improved stability and fixed rare crash.\nSecond line.");
+    assert(plain == "Improved stability and fixed rare crash.\nSecond line.");
+
+    // Stress UTF-8 truncation at every small/medium byte boundary.
+    const std::string utf8Heavy =
+        "- Amélioration majeure des performances écran/miroir (résolution native 960×544) — zéro saccade\n"
+        "- Correction de la chute à 1–5 FPS après vingt minutes de jeu et cinématiques 🔥\n"
+        "- Mise à jour native PlayStation vérifiée par empreinte SHA-256 côté console\n"
+        "- Quatrième ligne très longue avec des accents éèêëàâçîïôùûü et caractères spéciaux\n";
+    for (size_t limit : {size_t(1), size_t(2), size_t(3), size_t(10), size_t(31), size_t(64), size_t(120), size_t(260)}) {
+        const std::string out = formatReleaseNotes(utf8Heavy, limit);
+        assert(out.size() <= limit);
+        assert(isValidUtf8(out));
+    }
+
+    Release rel;
+    rel.version = 111;
+    rel.bytes = 11515622;
+    const char* questions[] = {
+        "Download this update from GitHub and restart the game?",
+        "Télécharger cette mise à jour depuis GitHub et redémarrer le jeu ?",
+        "Scaricare questo aggiornamento da GitHub e riavviare il gioco?",
+        "¿Descargar esta actualización de GitHub y reiniciar el juego?",
+        "Dieses Update von GitHub herunterladen und das Spiel neu starten?",
+    };
+    // Empty notes -> classic compact 2-section prompt.
+    const std::string noNotes = buildUpdatePrompt(110, rel, questions[0], 511);
+    assert(noNotes == "Project Zero  v1.1.0  \xE2\x86\x92  v1.1.1  (11.0 MiB)\n\n"
+                      "Download this update from GitHub and restart the game?");
+    // Populated notes -> bounded strictly under SCE_MSG_DIALOG_USER_MSG_SIZE (512) in every language.
+    rel.notes = formatReleaseNotes(utf8Heavy, 400);
+    for (const char* q : questions) {
+        const std::string prompt = buildUpdatePrompt(110, rel, q, 511);
+        assert(prompt.size() <= 511);
+        assert(isValidUtf8(prompt));
+        assert(prompt.find("v1.1.0") != std::string::npos);
+        assert(prompt.find("v1.1.1") != std::string::npos);
+        assert(prompt.find(q) != std::string::npos);
+        assert(prompt.find("\xE2\x80\xA2 ") != std::string::npos);
+    }
+}
+
 int main(int argc, char** argv)
 {
     assert(parseVersion("v1.00-beta") == 100);
@@ -42,6 +134,7 @@ int main(int argc, char** argv)
     for (const char* bad : {"", "v", "1.02", "v-1.02", "v1.01.2", "v1.1.10", "v1.2",
                              "v1.02-dev", "v1.02/evil", "v.01", "v0.00", "v01.02"})
         assert(parseVersion(bad) == 0);
+    checkReleaseNotesAndPrompt();
 
     if (argc == 2 && std::string(argv[1]) == "--live") {
         Release release;

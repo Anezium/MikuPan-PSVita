@@ -983,6 +983,7 @@ int64_t PlayerAccessoryInit(int64_t addr)
         }
         else
         {
+            ShadowForgetPlayerCaster();
             pgirlshadow = &tmpp[4];
 
             SgMapUnit(&tmpp[4]);
@@ -1002,6 +1003,7 @@ int64_t PlayerAccessoryInit(int64_t addr)
 
 int64_t SGDLoadInit(u_int *addr, int size)
 {
+    ShadowForgetPlayerCaster();
     pgirlshadow = addr;
 
     SgMapUnit(addr);
@@ -1827,6 +1829,22 @@ void DrawRoomShadow()
     HeaderSection *hs;
     u_int **pprim;
 
+#ifdef __vita__
+    /*
+     * Opt-in Vita dynamic shadows. Every room caster below costs one mid-frame
+     * scene split (a full 960x544 colour+depth store and reload) plus a
+     * receiver re-draw of every room mesh the projector touches, and the walk
+     * itself is what burns ~0.4 ms of CPU here even with its draws gated off.
+     * With shadows off, or in a player-only mode, none of it is needed: the
+     * caller sets the environment on both sides of this call, so no global
+     * state is left behind by returning here.
+     */
+    if (!MikuPan_IsShadowEnabled() || !MikuPan_ShadowRoomCastersEnabled())
+    {
+        return;
+    }
+#endif
+
     if (disp3d_room_shadow == 0)
     {
         return;
@@ -2644,6 +2662,12 @@ int CheckModelBoundingBox(sceVu0FMATRIX lwmtx, sceVu0FVECTOR *bbox)
 
     if (clip_value_check != 0)
     {
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+        if (ClipBoxValueNeon(ed, bbox, tmpvec))
+        {
+            return 0;
+        }
+#else
         clip1 = 0x3f;
 
         for (i = 0; i < 8; i++)
@@ -2655,6 +2679,7 @@ int CheckModelBoundingBox(sceVu0FMATRIX lwmtx, sceVu0FVECTOR *bbox)
         {
             return 0;
         }
+#endif
 
         ymax_flg = 1;
         ymin_flg = 1;
@@ -3185,7 +3210,9 @@ void DrawGirl(int in_mirror)
     shandle.camera = nowcamera;
 
     shadow_source_token = MikuPan_DrawSourcePush(MIKUPAN_DRAW_SOURCE_PLAYER_SHADOW, 0, 0);
-    DrawShadow(&shandle, SetEnvironment);
+    // Both ticks update the pose for the next visible tick's pre-pass.
+    ShadowRememberPlayerCaster(pgirlshadow, girlbox, shandle.direction, shandle.color);
+    DrawShadowPlayer(&shandle, SetEnvironment);
     MikuPan_DrawSourcePop(shadow_source_token);
 
     nowcamera = shandle.camera;

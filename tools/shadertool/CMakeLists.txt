@@ -40,6 +40,11 @@ set(SHADER_FILES
   mesh_0x2_diffflat_v mesh_0xA_diffflat_v mesh_0x12_diffflat_v
   mesh_opaque_spot2du_f mesh_cutout_spot2du_f
   mesh_opaque_spot2su_f mesh_cutout_spot2su_f
+  mesh_opaque_spot3du_f mesh_cutout_spot3du_f
+  mesh_opaque_spot3su_f mesh_cutout_spot3su_f
+  postprocess_grade_f
+  movie_yuv_f
+  mesh_0x2_skin_v mesh_0xA_skin_v mesh_0x2_skin_par_v mesh_0xA_skin_par_v
 )
 
 set(VPK_FILE_ARGS "")

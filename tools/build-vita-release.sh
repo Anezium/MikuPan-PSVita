@@ -2,8 +2,11 @@
 # Build the native-resolution anniversary preset with the installed VitaSDK.
 set -euo pipefail
 
-if [[ $# != 2 || ( "$1" != EU && "$1" != US ) ]]; then
-    echo "Usage: $0 EU|US OUT_OF_TREE_BUILD_DIR" >&2
+qa=OFF
+if [[ $# == 3 && $1 == EU && $3 == --private-qa ]]; then
+    qa=ON
+elif [[ $# != 2 || ( "$1" != EU && "$1" != US ) ]]; then
+    echo "Usage: $0 EU|US OUT_OF_TREE_BUILD_DIR [--private-qa (EU only)]" >&2
     exit 2
 fi
 
@@ -22,10 +25,12 @@ cmake -S "$root/vita" -B "$out" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
     -DCMAKE_BUILD_TYPE=Release -DMIKUPAN_PLATFORM=vita -DMIKUPAN_REGION="$region" \
     -DMIKUPAN_VITA_VERSION_FILE:FILEPATH="$version" \
+    -DMIKUPAN_VITA_QA:BOOL="$qa" \
     -DFFV_UPDATE_PREFIX:PATH="${FFV_UPDATE_PREFIX:-$deps/vita-updater}" \
     -DFFV_DEPS_DIR:PATH="$deps" -DFFV_FFMPEG_PREFIX:PATH="$deps/ffmpeg-vita" \
     -DMIKUPAN_VITA_LIVEAREA_DIR:PATH="${MIKUPAN_VITA_LIVEAREA_DIR-$HOME/vita-j0/fatal-frame/livearea}" \
     -DMIKUPAN_GPU_BACKEND=gxm -DMIKUPAN_RW_PIN=0x81940000 \
+    -DMIKUPAN_VITA_GPU_SKINNING=OFF \
     -DMIKUPAN_VITA_NATIVE_SCENE=ON -DMIKUPAN_VITA_COMPACT_SCENE=OFF \
     -DMIKUPAN_VITA_RENDER_LTO=ON -DMIKUPAN_VITA_PERF_PROFILE=OFF \
     -DMIKUPAN_VITA_GRID_TILE_COPY=ON -DMIKUPAN_VITA_GRID_READ_DEPTH_ONLY=ON \

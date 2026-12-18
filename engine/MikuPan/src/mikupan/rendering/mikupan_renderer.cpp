@@ -1937,6 +1937,32 @@ void MikuPan_GetFrameRenderResolution(float *width, float *height)
     *height = (float)g_frame_render_height;
 }
 
+/* The reflection is sized from the physical scene (MikuPan_GetMirrorTextureSize
+ * feeds it through MikuPan_GetSceneCopyAllocSize), so a 3D Resolution change
+ * leaves it at the old size. Releasing it at the frame boundary keeps the
+ * re-create, and the GPU finish that a render-target release forces, out of
+ * the middle of the next frame: MikuPan_EnsureMirrorTexture would otherwise
+ * notice the mismatch during the reflection pass. */
+static void MikuPan_ReleaseMirrorTarget(void)
+{
+    if (g_mirror_texture_id != 0)
+    {
+        MikuPan_GPUReleaseTexture(g_mirror_texture_id);
+        g_mirror_texture_id = 0;
+    }
+
+    if (g_mirror_depth_id != 0)
+    {
+        MikuPan_GPUReleaseTexture(g_mirror_depth_id);
+        g_mirror_depth_id = 0;
+    }
+
+    g_mirror_texture_width = 0;
+    g_mirror_texture_height = 0;
+    g_mirror_texture_valid = 0;
+    g_mirror_scissor_enabled = 0;
+}
+
 void MikuPan_Clear()
 {
     MikuPan_VitaSectionBegin(MIKUPAN_VITA_SECT_GAME);
@@ -1984,15 +2010,42 @@ void MikuPan_Clear()
     g_frame_render_width = curr_render_width;
     g_frame_render_height = curr_render_height;
 
-    if (render_back_msaa.texture.width != curr_render_width || render_back_msaa.texture.height != curr_render_height || render_back_msaa.msaa != curr_msaa)
+    /* A 3D Resolution change moves the physical GXM scene target, not the
+     * logical render size, so it needs its own mismatch test. Both land
+     * here: the top of the frame, after MikuPan_GPUBeginFrame() and
+     * before any draw, which is the only point where the scene target
+     * can be released without tearing an open render pass (the release
+     * path flushes it first). */
+    const int want_scene_w = (int)MikuPan_GPUGetRequestedSceneWidth();
+    const int want_scene_h = (int)MikuPan_GPUGetRequestedSceneHeight();
+    const bool scene_size_stale =
+        (int)MikuPan_GPUGetSceneWidth() != want_scene_w ||
+        (int)MikuPan_GPUGetSceneHeight() != want_scene_h;
+
+    if (render_back_msaa.texture.width != curr_render_width || render_back_msaa.texture.height != curr_render_height || render_back_msaa.msaa != curr_msaa ||
+        scene_size_stale)
     {
+        if (scene_size_stale)
+        {
+            MikuPan_ReleaseMirrorTarget();
+        }
         MikuPan_DestroyInternalBuffer();
         MikuPan_CreateInternalBuffer(curr_render_width, curr_render_height, curr_msaa);
+        /* The release hands the scene slots back and the create takes
+         * them again at once, so a cached texture id can name a target
+         * with a different size. Drop everything that keyed on ids. */
+        MikuPan_ResetGLBindCache();
+        MikuPan_ResetRenderStateCache();
     }
 }
 
 void MikuPan_BeginRenderedTick(void)
 {
+#ifdef __vita__
+    // The hidden tick, if any, has supplied a fresh pose and discarded its
+    // queues. Render the silhouette before opening the scene's tile pass.
+    MikuPan_ShadowPlayerCasterPrePass();
+#endif
     MikuPan_SetViewportCached(0, 0, render_back_msaa.texture.width, render_back_msaa.texture.height);
     MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE, 1);
     MikuPan_GPUBeginRenderPass();
@@ -2326,6 +2379,27 @@ int MikuPan_GetWindowHeight()
 }
 
 
+/// Half of a mirror attachment side, rounded up to a complete 32x32 GXM tile.
+/// A 544 tall scene gives 272, which is not a multiple of 32, so the surface is
+/// 288 tall; the pass renders those extra 16 rows and they are sampled like any
+/// other row, which keeps the reflection aligned (see MikuPan_BeginMirrorTextureUpdate).
+static int MikuPan_MirrorSurfaceSize(int size)
+{
+    if (size < 2)
+    {
+        return 32;
+    }
+
+    int half = (size + 1) / 2;
+
+    if (half < 32)
+    {
+        half = 32;
+    }
+
+    return (half + 31) & ~31;
+}
+
 static void MikuPan_GetMirrorTextureSize(int *width, int *height)
 {
     int window_w = mikupan_render.width;
@@ -2353,6 +2427,17 @@ static void MikuPan_GetMirrorTextureSize(int *width, int *height)
      * scene size, and its viewport and scissor follow this size, so a mirror
      * target matching the scene provides one sample per pixel. */
     MikuPan_GetSceneCopyAllocSize(*width, *height, width, height);
+    /* Half resolution. The reflection is only ever seen through the dark,
+     * dusty glass quad and is read back with bilinear filtering, so one texel
+     * per 2x2 scene pixels is invisible, while the pass, its clear and its
+     * depth traffic all drop to a quarter. Both attachments have to stay whole
+     * GXM tiles - MikuPan_GPUCreateRenderTextureRGBA8 only takes the tiled
+     * path when both sides are multiples of 32 - so each side is rounded up
+     * instead of halved exactly. The pass still renders the whole surface and
+     * the mirror quad still normalises by the scene size, so the reflection
+     * keeps its screen position: viewport and UV both map NDC 1:1. */
+    *width = MikuPan_MirrorSurfaceSize(*width);
+    *height = MikuPan_MirrorSurfaceSize(*height);
 #endif
 }
 
@@ -2418,7 +2503,8 @@ static int MikuPan_EnsureMirrorTexture(void)
 static int MikuPan_EnableMirrorScissorFromGsBoundsForSize(int xmin, int ymin,
                                                            int xmax, int ymax,
                                                            int render_w,
-                                                           int render_h)
+                                                           int render_h,
+                                                           int guard_px)
 {
     if (render_w <= 0 || render_h <= 0)
     {
@@ -2453,6 +2539,15 @@ static int MikuPan_EnableMirrorScissorFromGsBoundsForSize(int xmin, int ymin,
     int sx1 = (int)(x1 * scale_x + 0.999f);
     int sy0 = (int)(y0 * scale_y);
     int sy1 = (int)(y1 * scale_y + 0.999f);
+
+    /* Each edge truncates toward zero, and at half resolution one texel is
+     * two scene pixels, so the scaled rectangle can sit up to a texel inside
+     * the full resolution one. Growing it by a texel keeps it a superset; the
+     * scissor only ever culls draws outside the game's own GS bounds. */
+    sx0 -= guard_px;
+    sx1 += guard_px;
+    sy0 -= guard_px;
+    sy1 += guard_px;
 
     sx0 = MikuPan_ClampInt(sx0, 0, render_w);
     sx1 = MikuPan_ClampInt(sx1, 0, render_w);
@@ -2492,7 +2587,7 @@ int MikuPan_BeginMirrorTextureUpdate(int xmin, int ymin, int xmax, int ymax)
 
     if (!MikuPan_EnableMirrorScissorFromGsBoundsForSize(xmin, ymin, xmax, ymax,
                                                         g_mirror_texture_width,
-                                                        g_mirror_texture_height))
+                                                        g_mirror_texture_height, 1))
     {
         MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE, 0);
         MikuPan_SetViewportCached(0, 0, render_back_msaa.texture.width,
@@ -2542,7 +2637,7 @@ void MikuPan_EnableMirrorScissorFromGsBounds(int xmin, int ymin, int xmax, int y
 {
     MikuPan_EnableMirrorScissorFromGsBoundsForSize(xmin, ymin, xmax, ymax,
                                                    render_back_msaa.texture.width,
-                                                   render_back_msaa.texture.height);
+                                                   render_back_msaa.texture.height, 0);
 }
 
 void MikuPan_EnableMirrorScissorFromNdcBounds(float minx, float miny, float maxx, float maxy)

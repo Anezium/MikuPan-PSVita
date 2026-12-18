@@ -38,7 +38,7 @@ fi
 for codec in scalar vita; do
     defines=()
     if [[ $codec == vita ]]; then defines+=(-DMIKUPAN_USE_GXM_BACKEND=1); fi
-    "${CXX:-c++}" "${flags[@]}" "${defines[@]}" \
+    "${CXX:-c++}" "${flags[@]}" ${defines[@]+"${defines[@]}"} \
         "$root/tools/test_vita_photo.cpp" "$engine/src/ingame/photo/photo.cpp" \
         "$engine/src/graphics/graph2d/compress.cpp" "$engine/src/graphics/graph3d/sglib.cpp" \
         "${libs[@]}" -o "$tmp_dir/test"

@@ -57,6 +57,92 @@ static int64_t SeekStream(void* opaque, int64_t offset, int whence)
     }
 }
 
+/// Planar 8-bit YUV 4:2:0, the only layout the GPU movie path can sample as
+/// three R8 textures. AV_PIX_FMT_YUVJ420P has the same memory layout with the
+/// full-range flag carried in the pixel format instead of color_range.
+static bool IsYuv420Planar(int format)
+{
+    return format == AV_PIX_FMT_YUV420P || format == AV_PIX_FMT_YUVJ420P;
+}
+
+void VideoDecoder::clearYuvView()
+{
+    yuvReady = false;
+    yuvPlanes[0] = nullptr;
+    yuvPlanes[1] = nullptr;
+    yuvPlanes[2] = nullptr;
+    yuvStrides[0] = 0;
+    yuvStrides[1] = 0;
+    yuvStrides[2] = 0;
+    yuvWidth = 0;
+    yuvHeight = 0;
+    yuvFullRange = 0;
+    yuvBt709 = 0;
+}
+
+void VideoDecoder::updateYuvView()
+{
+    clearYuvView();
+
+    if (!frame || !frame->data[0] || !frame->data[1] || !frame->data[2])
+    {
+        return;
+    }
+
+    if (!IsYuv420Planar(frame->format))
+    {
+        return;
+    }
+
+    const int frameWidth = frame->width;
+    const int frameHeight = frame->height;
+
+    /// 4:2:0 halves both directions, so an odd coded size has no chroma grid.
+    if (frameWidth <= 0 || frameHeight <= 0 || (frameWidth & 1)
+        || (frameHeight & 1))
+    {
+        return;
+    }
+
+    /// Every plane needs a forward row pitch that holds its row. A negative
+    /// pitch is a vertically flipped frame: GXM cannot sample it without a
+    /// copy, and the CPU conversion path is the better answer there.
+    const int chromaWidth = frameWidth / 2;
+
+    if (frame->linesize[0] <= 0 || frame->linesize[1] <= 0
+        || frame->linesize[2] <= 0)
+    {
+        return;
+    }
+
+    if (frame->linesize[0] < frameWidth || frame->linesize[1] < chromaWidth
+        || frame->linesize[2] < chromaWidth)
+    {
+        return;
+    }
+
+    yuvPlanes[0] = frame->data[0];
+    yuvPlanes[1] = frame->data[1];
+    yuvPlanes[2] = frame->data[2];
+    yuvStrides[0] = frame->linesize[0];
+    yuvStrides[1] = frame->linesize[1];
+    yuvStrides[2] = frame->linesize[2];
+    yuvWidth = frameWidth;
+    yuvHeight = frameHeight;
+
+    /// The J formats are full range by definition; plain YUV420P carries it
+    /// in color_range, which MPEG-2 streams leave unspecified (limited).
+    if (frame->format == AV_PIX_FMT_YUVJ420P
+        || frame->color_range == AVCOL_RANGE_JPEG)
+    {
+        yuvFullRange = 1;
+    }
+
+    yuvBt709 = (frame->colorspace == AVCOL_SPC_BT709) ? 1 : 0;
+
+    yuvReady = true;
+}
+
 bool VideoDecoder::open(const char* path, const char** outErr)
 {
     if (outErr)
@@ -208,6 +294,8 @@ bool VideoDecoder::decodeOneFrame(double& outPtsSec, const char** outErr)
 
             rgbaPending = true;
 
+            updateYuvView();
+
             return true;
         }
 
@@ -255,6 +343,7 @@ void VideoDecoder::convertPending()
               rgba->linesize);
 
     av_frame_unref(frame);
+    clearYuvView();
     rgbaPending = false;
 }
 
@@ -320,6 +409,7 @@ void VideoDecoder::close()
     dec = nullptr;
     sws = nullptr;
     rgbaPending = false;
+    clearYuvView();
     sentFlush = false;
 }
 MIKUPAN_NAMESPACE_END

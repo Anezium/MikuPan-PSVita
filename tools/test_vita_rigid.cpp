@@ -13,6 +13,11 @@
 #endif
 #define SG_SKIN_PS2_RAM_BYTES (32u * 1024u * 1024u)
 #define MIKUPAN_MESH_BUFFER_CAPACITY (64 * 1024)
+static inline int MikuPan_GpuSkinMaxBones(void) { return 0; }
+static inline int MikuPan_GpuSkinningEnabled(void) { return 0; }
+static inline int MikuPan_IsShadowPassActive(void) { return 0; }
+static inline int MikuPan_IsShadowReceiverPassActive(void) { return 0; }
+static inline int MikuPan_IsMirrorReflectionPass(void) { return 0; }
 #include "stage.inc"
 
 using u_char = unsigned char;

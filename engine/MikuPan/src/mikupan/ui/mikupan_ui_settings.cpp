@@ -1088,6 +1088,11 @@ void MikuPan_UiSettingsInit(void)
     MikuPan_PopulateGpuDriverList();
 
     MikuPan_SetShadowResolution(mikupan_configuration.renderer.shadow_resolution);
+    /* Opt-in dynamic shadows: the mode owns the silhouette size, so it is
+     * applied after the stored shadow_resolution and overrides it. */
+#ifdef __vita__
+    MikuPan_SetShadowMode(mikupan_configuration.renderer.vita_shadows);
+#endif
     MikuPan_ApplyThirdPersonCameraConfiguration();
     MikuPan_ApplyFirstPersonCameraConfiguration();
     MikuPan_ControllerSetPreferredGamepadIndex(mikupan_configuration.input.selected_gamepad_index);

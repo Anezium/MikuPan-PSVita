@@ -2157,6 +2157,19 @@ int MikuPan_GetListFiles(const char *folder, MikuPan_McTblGetDir *table, int max
 
 std::string MikuPan_GetRelativePath(const char *path)
 {
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+    // Both the RmlUi slot browser and the original memory-card/album code
+    // come through here. Scope reads, recovery, enumeration and writes alike,
+    // including the fallback if the directory cannot be created.
+    std::filesystem::path card("qa");
+    for (const auto& part : std::filesystem::path(path ? path : "").relative_path())
+    {
+        if (!part.empty() && part != "." && part != "..")
+            card /= part;
+    }
+    const std::string test_path = card.generic_string();
+    path = test_path.c_str();
+#endif
     char resolved_path[1024];
     if (MikuPan_ResolveUserPath(path, resolved_path, sizeof(resolved_path)))
     {

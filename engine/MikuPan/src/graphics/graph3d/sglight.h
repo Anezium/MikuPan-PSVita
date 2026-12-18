@@ -10,6 +10,23 @@
 
 MIKUPAN_NAMESPACE_BEGIN
 
+/// Worker threads that shade queued meshes of the light prepass. 0 keeps the
+/// prepass on the calling thread. Defined in sglight.cpp; the platform layer
+/// sets it from its startup configuration.
+#ifndef MIKUPAN_SG_LIGHT_POOL_WORKERS
+#ifdef __vita__
+#define MIKUPAN_SG_LIGHT_POOL_WORKERS 2
+#else
+#define MIKUPAN_SG_LIGHT_POOL_WORKERS 0
+#endif
+#endif
+extern int MikuPan_SgLightPoolWorkers;
+
+/// Waits for every mesh of the current SgPreRender() walk and runs the
+/// original calculation for any mesh the workers rejected. Called by
+/// SgPreRender(); exported for the shutdown path.
+void SgFlushLightPool(void);
+
 void SgPreRenderDbgOn();
 void SgPreRenderDbgOff();
 void QueSetMatrix(sceVu0FMATRIX m, int que, sceVu0FVECTOR v);

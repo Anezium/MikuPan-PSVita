@@ -1,13 +1,13 @@
 # Project Zero (Fatal Frame) for PS Vita
 
-**v1.1.1 Beta · European edition · `PZEROEU01`**
+**v1.2.0 Beta · European edition · `PZEROEU01`**
 
 Explore Himuro Mansion with the Camera Obscura. This unofficial port by
 [Anezium](https://github.com/Anezium) runs directly on PS Vita at **960 × 544**.
 It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) and
 [Himuro](https://github.com/Mikompilation/Himuro) by the Mikompilation team.
 
-[Download v1.1.1 Beta](https://github.com/Anezium/MikuPan-PSVita/releases/tag/v1.1.1-beta) · [Changelog](https://github.com/Anezium/MikuPan-PSVita/blob/v1.1.1-beta/CHANGELOG.md) · [Install](#installation) · [Japanese voices](#japanese-voices-and-movies) · [Controls](#controls) · [Report a problem](#beta-testing)
+[Download v1.2.0 Beta](https://github.com/Anezium/MikuPan-PSVita/releases/tag/v1.2.0-beta) · [Changelog](https://github.com/Anezium/MikuPan-PSVita/blob/v1.2.0-beta/CHANGELOG.md) · [Install](#installation) · [Japanese voices](#japanese-voices-and-movies) · [Controls](#controls) · [Report a problem](#beta-testing)
 
 <p>
   <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png" alt="A spirit caught in the blue ring of the Camera Obscura"></a>
@@ -20,9 +20,21 @@ It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) and
 
 ## What’s new
 
-- **Native 960 × 544.** The 3D scene now fills the Vita screen at its native
-  resolution. The Vita renderer uses `sceGxm` directly. The VPK includes
-  all 60 compiled shaders.
+- **Native 960 × 544 + Runtime 3D Resolution (v1.2.0).** The 3D scene fills
+  the Vita screen at its native resolution by default using `sceGxm` directly
+  (70 compiled shaders: 60 in the VPK + 10 embedded in `eboot.bin`). In
+  **Settings → Display → 3D Resolution**, you can switch live between **Native
+  (960 × 544)**, **Balanced (768 × 448)**, **Performance (672 × 384)**, and
+  **Compact (576 × 320)** while keeping the HUD crisp at 960 × 544.
+- **Opt-in Dynamic Shadows (v1.2.0).** Enable Miku's projected silhouette
+  shadow in **Settings → Display → Dynamic Shadows** (**Off** / **Low 128px** /
+  **High 256px**). Uses a zero-split pre-scene pass (`3` GXM scenes/frame).
+- **Mirror, FMV & grading optimizations (v1.2.0).** Half-resolution
+  tile-aligned mirror target + dedicated 3-spotlight shaders raise the Night 1
+  hallway mirror to **~55.5 FPS** in 60 FPS Experimental mode; GPU YUV420p FMV
+  decoding cuts movie VRAM from 5.47 MiB to 2.05 MiB at 59–60 FPS; dedicated
+  float32 gamma/brightness/contrast shader and parallel monochrome light
+  prepass keep frame pacing smooth.
 - **30 FPS by default.** Gameplay targets 60 updates per second at normal
   speed. Try **60 FPS (Experimental)** in **Settings → Display → Frame Rate**.
   It can catch up after a missed refresh. Both modes use the same resolution.
@@ -47,7 +59,7 @@ It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) and
   GitHub releases at launch and shows a native Vita update dialog with release
   notes, SHA-256 verification and automatic rollback (toggle in **Settings →
   Special → Check for Updates**). Includes a clean borderless `ad0` LiveArea.
-  See [updater guide](https://github.com/Anezium/MikuPan-PSVita/blob/v1.1.1-beta/docs/VITA-UPDATER.md).
+  See [updater guide](https://github.com/Anezium/MikuPan-PSVita/blob/v1.2.0-beta/docs/VITA-UPDATER.md).
 
 ## Installation
 
@@ -59,9 +71,9 @@ the Vita, or **7 GB** with the optional Japanese pack.
 album and settings. If you already have working EU data, install the new VPK
 with VitaShell. It keeps your current frame rate selection.
 
-1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.1.1-beta/Project-Zero-EU-25th.vpk)
-   for the Vita and [VitaDataKit-EU-25th.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.1.1-beta/VitaDataKit-EU-25th.zip)
-   for your computer. The [installation guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.1.1-beta/INSTALL.md)
+1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.0-beta/Project-Zero-EU-25th.vpk)
+   for the Vita and [VitaDataKit-EU-25th.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.0-beta/VitaDataKit-EU-25th.zip)
+   for your computer. The [installation guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.0-beta/INSTALL.md)
    is available in English and French.
 2. Extract the kit and install Python 3.10 or later. A texture tool is included
    for Windows x64. On macOS or Linux, install CMake 3.20+ and a C++17
@@ -132,11 +144,12 @@ room and action. For consistent timing, start with **30 FPS**.
 
 **Night 1 mirror & long-session stability.** The original v1.00 release
 dropped to 17–20 FPS in front of the hallway mirror and could drop to 1–5 FPS
-after ~20 minutes when VRAM filled up. In **v1.1.x**, the [mirror fix tested on Vita](https://github.com/Anezium/MikuPan-PSVita/blob/v1.1.1-beta/docs/V30-PERFORMANCE.md#local-mirror-fix-after-v100-beta)
-holds 30 FPS against the glass (with both EU and Japanese audio packs), and
-unified 3D/2D LRU texture eviction held locked 30 FPS / smooth 60 FPS across
-28-stop Night 1 room and FMV stress runs with zero texture failures or GPU sync
-stalls.
+after ~20 minutes when VRAM filled up. In **v1.2.0**, the [mirror & lighting optimizations](https://github.com/Anezium/MikuPan-PSVita/blob/v1.2.0-beta/docs/V30-PERFORMANCE.md#local-mirror-fix-after-v100-beta)
+hold **~55.5 FPS** right against the glass in 60 FPS Experimental mode (locked
+30 FPS in default mode), Battle Stage 0 runs at **56.4 FPS**, dynamic shadows
+(`High 256px`) + Gamma 1.20 hold locked **30.0 FPS** / **59.9 FPS** with zero
+mid-frame scene split, and unified 3D/2D LRU texture eviction keeps VRAM
+bounded across long room and FMV loops.
 
 We tested selected rooms, photos and cutscenes on hardware and cleared
 Mission 01 in Battle Mode. A full story run is still pending, including
@@ -148,7 +161,7 @@ setting, frame rate mode and what happened. The log is at
 
 ## Source and credits
 
-[Download the matching source](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.1.1-beta/Project-Zero-EU-25th-Source.zip) or [browse the release tag](https://github.com/Anezium/MikuPan-PSVita/tree/v1.1.1-beta).
+[Download the matching source](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.0-beta/Project-Zero-EU-25th-Source.zip) or [browse the release tag](https://github.com/Anezium/MikuPan-PSVita/tree/v1.2.0-beta).
 The archive contains the Vita and engine sources, `REBUILD.md`, `CHANGELOG.md`
 and the hardware test results in `docs/V30-PERFORMANCE.md`.
 

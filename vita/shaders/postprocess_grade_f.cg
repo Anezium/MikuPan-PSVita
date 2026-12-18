@@ -1,0 +1,43 @@
+/* Branch-free brightness / contrast / gamma pass.
+ *
+ * FS_POSTPROCESS spends five uniform-predicated blocks and two sampler
+ * bindings on features that are off for every ordinary frame. This program is
+ * only selected when all of them are provably off (see the FS_POSTPROCESS_GRADE
+ * case in mikupan_gpu_gxm.cpp): PS2 feedback, monochrome, photo negative and
+ * screen negative. What is left of postprocess_f.cg is
+ *
+ *     color  = source.rgb * brightness
+ *     color  = (color - 0.5) * max(contrast, 0) + 0.5     (skipped at 1.0)
+ *     color  = pow(max(color, 0), 1 / max(gamma, 0.01))   (skipped at 1.0)
+ *     return saturate(color), source.a
+ *
+ * The CPU folds both "skipped at 1.0" decisions, the brightness multiply, the
+ * contrast scale and the inverse gamma into one float4, so the shader has no
+ * per-pixel compare, no division and no branch:
+ *
+ *     uGrade.x = brightness * contrast     contrast capped at >= 0, or 1.0
+ *     uGrade.y = 0.5 - 0.5 * contrast      so uGrade.y is 0 when contrast is 1
+ *     uGrade.z = 1 / max(gamma, 0.01)      or 1.0 when gamma is 1
+ *
+ * The multiply-add is deliberately float32, not half. Folding the 0.5 offset
+ * in means the result can cancel to near zero (a dark pixel with contrast 2.0
+ * and brightness 0.75 lands at 1.5 * source - 0.5), and the gamma that
+ * follows multiplies any absolute error there by up to ~20x. Measured over all
+ * 256 input levels: an f16 chain peaks at 6/255 of output error, float32 at
+ * 0/255. See test_spot3_grade.cpp.
+ *
+ * pow() keeps the exact form postprocess_f.cg uses, so the 8-bit result is the
+ * same for every input level and every reachable grade. */
+float4 main(
+    float2 vUV : TEXCOORD0,
+    float4 vColor : TEXCOORD2,
+    uniform sampler2D uTexture,
+    uniform float4 uGrade)
+{
+    float4 source = tex2D(uTexture, vUV) * vColor;
+    float3 graded = source.rgb * uGrade.x + uGrade.y;
+    float invGamma = uGrade.z;
+    float3 color = pow(max(graded, float3(0.0f, 0.0f, 0.0f)),
+                       float3(invGamma, invGamma, invGamma));
+    return float4(saturate(color), source.a);
+}

@@ -598,6 +598,100 @@ void MikuPan_RenderSprite(MikuPan_Rect src, MikuPan_Rect dst, u_char r,
     MikuPan_RenderSpriteInternal(src, dst, r, g, b, a, texture_info, 0.0f, 0);
 }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+/*
+ * YUV420p movie quad. The sprite batch keys its state on one texture id, so a
+ * three-plane draw goes straight through the pipeline instead: same geometry,
+ * half-texel inset, fade colour and 2D render state as the batched RGBA path,
+ * which keeps the letterbox, the fade-in ramp and the subtitles drawn after it
+ * byte-identical to the sws_scale path.
+ */
+void MikuPan_RenderMovieSprite(MikuPan_Rect src, MikuPan_Rect dst, u_char r,
+                               u_char g, u_char b, u_char a,
+                               MikuPan_TextureInfo *y_info,
+                               unsigned int u_texture, unsigned int v_texture)
+{
+    MIKUPAN_PERF_SCOPE(PERF_SECT_SPRITE_RENDER);
+
+    if (y_info == NULL || y_info->id == 0 || u_texture == 0 || v_texture == 0 ||
+        y_info->width <= 0 || y_info->height <= 0)
+    {
+        info_log("Cannot render YUV movie frame");
+        return;
+    }
+
+    float ndc[4] = {0};
+    float render_w;
+    float render_h;
+    MikuPan_GetFrameRenderResolution(&render_w, &render_h);
+    MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(ndc, render_w, render_h, dst.x, dst.y);
+    MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(&ndc[2], render_w, render_h, dst.x + dst.w, dst.y + dst.h);
+
+    /* The inset is half a luma texel, exactly as the RGBA path computes it.
+     * On the half-size chroma planes the same normalised offset is one chroma
+     * texel, which only trims the outermost half pixel. */
+    const float texW = (float) (y_info->width);
+    const float texH = (float) (y_info->height);
+    const float halfU = 0.5f / texW;
+    const float halfV = 0.5f / texH;
+
+    const float u0 = (src.x / texW) + halfU;
+    const float v0 = (src.y / texH) + halfV;
+    const float u1 = ((src.x + src.w) / texW) - halfU;
+    const float v1 = ((src.y + src.h) / texH) - halfV;
+
+    const float c0 = MikuPan_ConvertScaleColor(r);
+    const float c1 = MikuPan_ConvertScaleColor(g);
+    const float c2 = MikuPan_ConvertScaleColor(b);
+    const float c3 = MikuPan_ConvertScaleColor(a);
+
+    float verts[6][12];
+
+    #define WRITE_MOVIE_VERT(idx, vu, vv, vx, vy) do { \
+        float *p = verts[(idx)]; \
+        p[0] = (vu); p[1] = (vv); p[2] = 0.0f; p[3] = 0.0f; \
+        p[4] = c0;   p[5] = c1;   p[6] = c2;   p[7] = c3;   \
+        p[8] = (vx); p[9] = (vy); p[10] = 0.0f; p[11] = 1.0f; \
+    } while (0)
+
+    WRITE_MOVIE_VERT(0, u0, v0, ndc[0], ndc[1]);  // TL
+    WRITE_MOVIE_VERT(1, u0, v1, ndc[0], ndc[3]);  // BL
+    WRITE_MOVIE_VERT(2, u1, v0, ndc[2], ndc[1]);  // TR
+    WRITE_MOVIE_VERT(3, u1, v0, ndc[2], ndc[1]);  // TR
+    WRITE_MOVIE_VERT(4, u0, v1, ndc[0], ndc[3]);  // BL
+    WRITE_MOVIE_VERT(5, u1, v1, ndc[2], ndc[3]);  // BR
+
+    #undef WRITE_MOVIE_VERT
+
+    MikuPan_FlushTexturedSpriteBatch();
+
+    MikuPan_SetCurrentShaderProgram(MOVIE_YUV_SHADER);
+    MikuPan_PipelineInfo *pipeline = MikuPan_GetPipelineInfo(UV4_COLOUR4_POSITION4);
+    MikuPan_BindVAO(pipeline->vao);
+    MikuPan_SetRenderState2D();
+
+    MikuPan_BindTextureSlotCached(0, y_info->id);
+    MikuPan_BindTextureSlotCached(1, u_texture);
+    MikuPan_BindTextureSlotCached(2, v_texture);
+
+    MikuPan_StreamUploadFull(GL_ARRAY_BUFFER, pipeline->buffers[0].id,
+                             (GLsizeiptr)sizeof(verts), &verts[0][0]);
+
+    MikuPan_GPUSetBlendMode(1, MIKUPAN_GPU_BLEND_NORMAL);
+
+    const int mode = MikuPan_IsWireframeRendering() ? GL_LINES : GL_TRIANGLES;
+    MikuPan_TimedDrawArrays(mode, 0, 6);
+
+    /* Unbind auxiliary chroma slots so freed movie ring IDs are never retained
+     * in the engine bind cache after teardown. */
+    MikuPan_BindTextureSlotCached(1, 0);
+    MikuPan_BindTextureSlotCached(2, 0);
+
+    /* Subtitles and the HUD that follow expect the sprite program. */
+    MikuPan_SetCurrentShaderProgram(SPRITE_SHADER);
+}
+#endif
+
 static void MikuPan_RenderSprite2DInternal(sceGsTex0 *tex, float *buffer,
                                            int depth_enabled,
                                            int depth_write,

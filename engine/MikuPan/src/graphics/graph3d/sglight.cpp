@@ -8,6 +8,7 @@
 #include <arm_neon.h>
 #ifdef __vita__
 #include "sg_prerender_neon.h"
+#include "sg_lightpool.h"
 #endif
 #endif
 
@@ -75,6 +76,21 @@ sceVu0FVECTOR __work_vf19; // in vf19, set in load_abmient
 
 //#define SCRATCHPAD ((u_char *)0x70000000)
 #define SCRATCHPAD ((u_char *) ps2_virtual_scratchpad)
+
+/// Worker threads for the light prepass. 0 keeps every mesh on the calling
+/// thread. The platform layer overrides this from its startup configuration
+/// before the first palette change; see MikuPan_SgLightPoolWorkers in
+/// sglight.h.
+int MikuPan_SgLightPoolWorkers = MIKUPAN_SG_LIGHT_POOL_WORKERS;
+
+/// Platform-side setter. Declared for C in vita/platform/vita_diag.h so the
+/// startup configuration can pick the worker count before the first palette
+/// change. Applying it after the pool has started does not take effect until
+/// the next process start: the batch sizes are fixed at Start().
+extern "C" void MikuPan_SetSgLightPoolWorkers(int workers)
+{
+    MikuPan_SgLightPoolWorkers = workers < 0 ? 0 : (workers > 2 ? 2 : workers);
+}
 
 void SgPreRenderDbgOn()
 {
@@ -1890,6 +1906,11 @@ void SetPreRenderTYPE2F(int gloops, u_int *prim)
 }
 
 #ifdef __vita__
+/// Close the deferred batch and run the original calculation for any mesh
+/// whose shading range checks failed on a worker. Defined after
+/// SetPreRenderMeshData.
+void SgFlushLightPool(void);
+
 inline static bool PreRenderSameXYZ(const float *a, const float *b)
 {
     u_int x[3], y[3];
@@ -1964,15 +1985,62 @@ struct alignas(16) Quad
     float p[12], n[12];
 };
 
+// The points, directions and colours of the material that is in effect for
+// one mesh. The scratchpad copies are rewritten by the next material, so a
+// mesh that is queued for another core keeps its own bit copy.
+// The field order mirrors SgVULightPoint/SgVULightSpot in the scratchpad.
+// _CalcPointA<true>() treats rows 1..3 of the btimes vector as the point
+// diffuse table and row 4 as the first row of the specular table, so btimes
+// has to be followed by exactly three rows of DColor and then SColor for the
+// copy to behave like the original memory.
+struct alignas(16) LightState
+{
+    sceVu0FVECTOR Point_pos[3];     // LMATRIX
+    sceVu0FVECTOR Spot_pos[3];      // LMATRIX
+    sceVu0FVECTOR Spot_dir[3];      // LMATRIX (Spot_WDLightMtx)
+    sceVu0FVECTOR Spot_intens;
+    sceVu0FVECTOR Spot_intens_b;
+    sceVu0FVECTOR Point_btimes;
+    sceVu0FVECTOR Point_DColor[3];  // LMATRIX
+    sceVu0FVECTOR Point_SColor[3];  // LMATRIX
+    sceVu0FVECTOR Spot_btimes;
+    sceVu0FVECTOR Spot_DColor[3];   // LMATRIX
+    sceVu0FVECTOR Spot_SColor[3];   // LMATRIX
+};
+
 struct alignas(16) Batch
 {
     Quad vertices[kMaxVertices / 4];
     u_int *destination[kMaxVertices];
+    LightState light;
+    float last[3][4];
+    sceVu0FVECTOR lastPosition;
+    sceVu0FVECTOR lastNormal;
+    float wm0[3][4];
+    float wm1[4][4];
+    u_int *head;
+    u_int *prim;
+    u_int *vuvn;
+    int count;
+    int spots;
+    int gloops;
+    int type;
+    int point_groups;
+    int spot_groups;
+    bool kick;
+    bool gray;
+    bool resetColors;
+    bool failed;
+};
+
+// Per-worker temporaries. One instance is reused for every item that a
+// worker handles, so the weight and colour tables stay out of the item
+// array that the producer and the workers hand over.
+struct alignas(16) Scratch
+{
     Vec point[3][kMaxVertices / 4];
     Vec diffuse[3][kMaxVertices / 4];
     Vec shiny[3][kMaxVertices / 4];
-    float last[3][4];
-    int count;
 };
 
 static inline bool CompatibleMode()
@@ -2086,11 +2154,11 @@ static bool Gather(Batch &batch, u_int *prim, int gloops, int type,
 // Keep one light in registers and shade four independent vertices at a time.
 // Accumulate the distance checks before touching any emulated memory.
 template<bool projector>
-static __attribute__((noinline)) bool Weights(Batch &batch, int slot)
+static __attribute__((noinline)) bool Weights(Batch &batch, Scratch &scratch, int slot)
 {
-    const auto &coord = *SgLightCoordp;
+    const auto &coord = batch.light;
     const auto *pos = projector ? coord.Spot_pos[slot] : coord.Point_pos[slot];
-    const auto power = projector ? SgLightSpotp->Spot_btimes[slot] : SgLightPointp->Point_btimes[slot];
+    const auto power = projector ? coord.Spot_btimes[slot] : coord.Point_btimes[slot];
     const auto cutoff = vreinterpretq_u32_f32(vdupq_n_f32(projector ? 0.0f : pos[3]));
     auto invalid = vdupq_n_u32(0);
     const int groups = (batch.count + 3) / 4;
@@ -2112,38 +2180,40 @@ static __attribute__((noinline)) bool Weights(Batch &batch, int slot)
         invalid = vorrq_u32(invalid, vcgeq_u32(magnitude, vdupq_n_u32(190U << 23)));
         if (projector)
         {
-            const auto *dir = coord.Spot_WDLightMtx[slot];
+            const auto *dir = coord.Spot_dir[slot];
             const auto proj = Positive(vaddq_f32(vaddq_f32(vmulq_n_f32(x, dir[0]), vmulq_n_f32(y, dir[1])),
                                                  vmulq_n_f32(z, dir[2])));
             const auto cone = vsubq_f32(vmulq_f32(vmulq_f32(proj, proj), inv),
                                          vdupq_n_f32(coord.Spot_intens[slot]));
             const auto scale = vmulq_n_f32(Positive(cone), coord.Spot_intens_b[slot]);
             const auto f = Saturate(Positive(vmulq_n_f32(vmulq_f32(Positive(dot), inv), power)));
-            batch.diffuse[slot][i] = vmulq_f32(f, scale);
-            batch.shiny[slot][i] = vmulq_f32(EighthPower(f), scale);
+            scratch.diffuse[slot][i] = vmulq_f32(f, scale);
+            scratch.shiny[slot][i] = vmulq_f32(EighthPower(f), scale);
         }
         else
         {
             const auto keep = vcgeq_u32(vreinterpretq_u32_f32(inv), cutoff);
             const auto incident = vmulq_f32(Positive(vmulq_n_f32(dot, power)), inv);
-            batch.point[slot][i] = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(Saturate(incident)), keep));
+            scratch.point[slot][i] = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(Saturate(incident)), keep));
         }
     }
     return !Any(invalid);
 }
 
 template<bool gray>
-static __attribute__((noinline)) bool Finish(Batch &batch, int spots, bool kick)
+static __attribute__((noinline)) bool Finish(Batch &batch, Scratch &scratch)
 {
-    const auto &point = *SgLightPointp;
-    const auto *projector = SgLightSpotp;
+    const auto &point = batch.light;
+    const auto *projector = &batch.light;
+    const int spots = batch.spots;
+    const bool kick = batch.kick;
     const auto one = vdupq_n_u32(1);
     const auto limit = vdupq_n_u32(0x437f0000U); // 255.0
     auto largest = vdupq_n_u32(0);
     const int groups = (batch.count + 3) / 4;
     for (int i = 0; i < groups; ++i)
     {
-        const auto a = batch.point[0][i], b = batch.point[1][i], c = batch.point[2][i];
+        const auto a = scratch.point[0][i], b = scratch.point[1][i], c = scratch.point[2][i];
         // All three specular colours use the first point's weight.
         const auto specular = EighthPower(a);
         float32x4x3_t colors;
@@ -2159,11 +2229,11 @@ static __attribute__((noinline)) bool Finish(Batch &batch, int spots, bool kick)
             {
                 const auto &sd = projector->Spot_DColor;
                 const auto &ss = projector->Spot_SColor;
-                Vec sum = vmulq_n_f32(batch.diffuse[0][i], sd[0][k]);
+                Vec sum = vmulq_n_f32(scratch.diffuse[0][i], sd[0][k]);
                 for (int j = 1; j < spots; ++j)
-                    sum = vaddq_f32(sum, vmulq_n_f32(batch.diffuse[j][i], sd[j][k]));
+                    sum = vaddq_f32(sum, vmulq_n_f32(scratch.diffuse[j][i], sd[j][k]));
                 for (int j = 0; j < spots; ++j)
-                    sum = vaddq_f32(sum, vmulq_n_f32(batch.shiny[j][i], ss[j][k]));
+                    sum = vaddq_f32(sum, vmulq_n_f32(scratch.shiny[j][i], ss[j][k]));
                 intensity = vaddq_f32(intensity, sum);
             }
             // Only finite nonnegative intensities can use the integer clamp.
@@ -2223,36 +2293,246 @@ static int LightCount(bool spot)
     return count;
 }
 
-static __attribute__((noinline)) bool Shade(int gloops, int type, u_int *prim, bool spot)
+// Copy the material lighting out of the scratchpad. The next material
+// rewrites those bytes, so a queued mesh must keep its own copy.
+static void CaptureLightState(LightState &out)
 {
-    const int spots = LightCount(spot);
-    Batch batch;
-    sceVu0FVECTOR position = {0, 0, 0, 1}, normal = {0, 0, 0, 1};
-    if (spots < 0 || !Gather(batch, prim, gloops, type, position, normal)) return false;
-    for (int j = 0; j < 3; ++j)
-        if (!Weights<false>(batch, j)) return false;
-    for (int j = 0; j < spots; ++j)
-        if (!Weights<true>(batch, j)) return false;
-    const bool kick = type != 0x10;
-    if (!(loadbw_flg ? Finish<true>(batch, spots, kick) : Finish<false>(batch, spots, kick)))
-        return false;
+    if (SgLightCoordp)
+    {
+        memcpy(out.Point_pos, SgLightCoordp->Point_pos, sizeof(out.Point_pos));
+        memcpy(out.Spot_pos, SgLightCoordp->Spot_pos, sizeof(out.Spot_pos));
+        memcpy(out.Spot_dir, SgLightCoordp->Spot_WDLightMtx, sizeof(out.Spot_dir));
+        memcpy(out.Spot_intens, SgLightCoordp->Spot_intens, sizeof(out.Spot_intens));
+        memcpy(out.Spot_intens_b, SgLightCoordp->Spot_intens_b, sizeof(out.Spot_intens_b));
+    }
+    if (SgLightPointp)
+    {
+        memcpy(out.Point_btimes, SgLightPointp->Point_btimes, sizeof(out.Point_btimes));
+        memcpy(out.Point_DColor, SgLightPointp->Point_DColor, sizeof(out.Point_DColor));
+        memcpy(out.Point_SColor, SgLightPointp->Point_SColor, sizeof(out.Point_SColor));
+    }
+    if (SgLightSpotp)
+    {
+        memcpy(out.Spot_btimes, SgLightSpotp->Spot_btimes, sizeof(out.Spot_btimes));
+        memcpy(out.Spot_DColor, SgLightSpotp->Spot_DColor, sizeof(out.Spot_DColor));
+        memcpy(out.Spot_SColor, SgLightSpotp->Spot_SColor, sizeof(out.Spot_SColor));
+    }
+}
 
-    // Publish exactly the VU state of the last unmarked vertex, including
-    // the unclipped point weights and the colours before division by 255.
-    Vu0RowMajorMatrixMultiply(normal, position);
-    sceVu0FVECTOR length;
-    _CalcPointA<true>(SgLightCoordp->Point_pos, SgLightPointp->Point_btimes, length);
-    for (int k = 0; k < 3; ++k)
-        __work_vf18[k] = batch.last[loadbw_flg ? 0 : k][(batch.count - 1) & 3];
-    __work_vf18[3] = 0.0f;
+// Shade one gathered mesh. Every input is inside `batch` and every output is
+// one of that batch's own destination vertices, so no two items ever touch
+// the same bytes. `scratch` belongs to the thread that runs this item.
+static bool ShadeItem(Batch &batch, Scratch &scratch)
+{
+    for (int j = 0; j < 3; ++j)
+        if (!Weights<false>(batch, scratch, j)) return false;
+    for (int j = 0; j < batch.spots; ++j)
+        if (!Weights<true>(batch, scratch, j)) return false;
+    if (!(batch.gray ? Finish<true>(batch, scratch) : Finish<false>(batch, scratch)))
+        return false;
     for (int i = 0; i < batch.count; ++i)
         memcpy(batch.destination[i], batch.vertices[i / 4].p + (i % 4) * 3, 12);
+    return true;
+}
+
+// Publish exactly the VU state of the last unmarked vertex, including the
+// unclipped point weights and the colours before division by 255.
+static void PublishLastVertex(Batch &batch)
+{
+    Vu0RowMajorMatrixMultiply(batch.lastNormal, batch.lastPosition);
+    sceVu0FVECTOR length;
+    _CalcPointA<true>(batch.light.Point_pos, batch.light.Point_btimes, length);
+    for (int k = 0; k < 3; ++k)
+        __work_vf18[k] = batch.last[batch.gray ? 0 : k][(batch.count - 1) & 3];
+    __work_vf18[3] = 0.0f;
+}
+
+// --- Deferred shading on the spare cores ----------------------------------
+//
+// A mesh's colours depend only on its own packets and on the light state
+// captured with it, so the main thread can keep walking primitive chains
+// while the pool shades the meshes it has already published. The order in
+// which meshes are shaded is not observable: every VU register mirror that
+// these helpers touch is written by the same call chain before it is read
+// (__work_vf18, __work_vf17, __work_vf12/13, __work_matrix_2/3) or constant
+// for a whole prepass (__work_vf19, __work_matrix_0/1). Only the vertex
+// colours reach memory, and each item owns its own destinations.
+//
+// A range check that fails inside Weights()/Finish() still has to fall back
+// to the original calculation. The item records that, and the fallback runs
+// on the main thread when the batch closes, before anything can draw.
+
+constexpr int kDeferredItems = 64;
+alignas(16) Batch g_deferred[kDeferredItems];
+Scratch g_scratch[MikuPanLightPool::kMaxWorkers];
+// The producer never shares a worker's scratch: a mesh can fall back to the
+// inline path while a batch is still open.
+alignas(16) Scratch g_inline_scratch;
+bool g_deferred_open = false;
+bool g_deferred_inline = false;   // set while a fallback re-enters the walk
+
+// A colour word that two items of one prepass both write has to be written in
+// walk order, because the later item's value is the one the frame draws. The
+// walk usually names every word once, but a repeated block head or a shared
+// mesh can name one twice, so every gathered item records its destinations
+// here and a second item that reaches the same word closes the batch first.
+// Sized above kDeferredItems * kMaxVertices so a full batch always fits.
+constexpr int kAliasSlots = 8192;
+u_int *g_alias[kAliasSlots];
+unsigned g_alias_stamp[kAliasSlots];
+unsigned g_alias_generation;
+
+void ResetAlias()
+{
+    ++g_alias_generation;
+    if (g_alias_generation == 0)
+    {
+        // Wrapped: the stamps are all valid again, so clear them by hand.
+        memset(g_alias_stamp, 0, sizeof(g_alias_stamp));
+        g_alias_generation = 1;
+    }
+}
+
+static inline unsigned AliasHash(const u_int *p)
+{
+    return (unsigned)(((uintptr_t)p >> 2) * 2654435761U) & (unsigned)(kAliasSlots - 1);
+}
+
+// False when a destination of this item is already claimed by an item that is
+// still in flight. Entries are left behind on conflict and dropped with the
+// next ResetAlias().
+bool ClaimDestinations(Batch &batch)
+{
+    const unsigned gen = g_alias_generation;
+    for (int i = 0; i < batch.count; ++i)
+    {
+        u_int *const p = batch.destination[i];
+        unsigned h = AliasHash(p);
+        for (;;)
+        {
+            if (g_alias_stamp[h] != gen)
+            {
+                g_alias_stamp[h] = gen;
+                g_alias[h] = p;
+                break;
+            }
+            if (g_alias[h] == p)
+                return false;
+            h = (h + 1) & (unsigned)(kAliasSlots - 1);
+        }
+    }
+    return true;
+}
+
+static void RunDeferred(void *ctx, int worker, int index)
+{
+    (void)ctx;
+    Batch &batch = g_deferred[index];
+    Scratch &scratch = (worker >= 0 && worker < MikuPanLightPool::kMaxWorkers)
+                           ? g_scratch[worker]
+                           : g_inline_scratch;
+    batch.failed = !ShadeItem(batch, scratch);
+}
+
+// Gather one mesh. Everything the shading step or a later fallback needs is
+// copied into the item, including the chain-wide state that the walk changes
+// between blocks (vuvnprim, reset_preset_colors, the two work matrices).
+static bool Prepare(Batch &batch, int gloops, int type, u_int *head, u_int *prim, int spots)
+{
+    batch.head = head;
+    batch.prim = prim;
+    batch.vuvn = vuvnprim;
+    batch.gloops = gloops;
+    batch.type = type;
+    batch.spots = spots;
+    batch.point_groups = SgPointGroupNum;
+    batch.spot_groups = SgSpotGroupNum;
+    batch.kick = type != 0x10;
+    batch.gray = loadbw_flg != 0;
+    batch.resetColors = reset_preset_colors;
+    memcpy(batch.wm0, __work_matrix_0, sizeof(batch.wm0));
+    memcpy(batch.wm1, __work_matrix_1, sizeof(batch.wm1));
+    if (!Gather(batch, prim, gloops, type, batch.lastPosition, batch.lastNormal))
+        return false;
+    CaptureLightState(batch.light);
+    return true;
+}
+
+// Fill one item and publish it. Returns 0 when the mesh has to take the
+// original path, which is also what an exhausted pool does.
+static bool QueueDeferred(int gloops, int type, u_int *head, u_int *prim, int spots)
+{
+    if (g_deferred_inline)
+        return false;
+
+    // Two attempts: the second runs on an empty batch, where a conflict with
+    // an item still in flight is impossible. SgFlushLightPool() is the only
+    // place this path can block.
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        if (!g_deferred_open)
+        {
+            if (MikuPanLightPool::Start(MikuPan_SgLightPoolWorkers) == 0)
+                return false;
+            ResetAlias();
+            MikuPanLightPool::Open(RunDeferred, nullptr, kDeferredItems);
+            g_deferred_open = true;
+        }
+
+        int index = MikuPanLightPool::Alloc();
+        if (index < 0)
+        {
+            SgFlushLightPool();
+            if (MikuPanLightPool::Workers() == 0)
+                return false;
+            continue;
+        }
+
+        Batch &batch = g_deferred[index];
+        batch.failed = false;
+        if (!Prepare(batch, gloops, type, head, prim, spots))
+            return false;
+        if (ClaimDestinations(batch))
+        {
+            MikuPanLightPool::Publish(index);
+            return true;
+        }
+        // An earlier item that is still in flight writes the same colour
+        // words. Close the batch so its writes land first, then gather this
+        // mesh again into the batch that follows.
+        SgFlushLightPool();
+    }
+    return false;
+}
+
+static bool Shade(int gloops, int type, u_int *head, u_int *prim, bool spot)
+{
+    const int spots = LightCount(spot);
+    if (spots < 0) return false;
+
+    if (QueueDeferred(gloops, type, head, prim, spots))
+        return true;
+
+    // This mesh adds to colours the walk has already written, so nothing may
+    // still be in flight. Only the first inline mesh after a deferred run
+    // reaches an open batch.
+    if (g_deferred_open)
+        SgFlushLightPool();
+
+    Batch batch;
+    batch.failed = false;
+    if (!Prepare(batch, gloops, type, head, prim, spots))
+        return false;
+    if (!ShadeItem(batch, g_inline_scratch))
+        return false;
+    PublishLastVertex(batch);
     return true;
 }
 } // namespace PreRenderBatch
 
 static bool TryPreRenderMesh(int gloops, int type, u_int *prim)
 {
+    u_int *const head = prim;
     const int offset = ((short *)prim)[11];
     if (!offset || gloops <= 0)
         return true;
@@ -2276,7 +2556,7 @@ static bool TryPreRenderMesh(int gloops, int type, u_int *prim)
     }
 
     if (point && vuvnprim && SgLightCoordp && SgLightPointp && (!spot || SgLightSpotp) &&
-        PreRenderBatch::Shade(gloops, type, prim, spot))
+        PreRenderBatch::Shade(gloops, type, head, prim, spot))
         return true;
     if (!loadbw_flg)
         return false;
@@ -2377,6 +2657,98 @@ void SetPreRenderMeshData(u_int *prim)
             SetPreRenderTYPE2F(gloops, prim);
             break;
     }
+}
+
+void SgFlushLightPool(void)
+{
+#ifdef __vita__
+    if (!PreRenderBatch::g_deferred_open)
+        return;
+
+    PreRenderBatch::g_deferred_open = false;
+    const int count = MikuPanLightPool::Close();
+
+    /* Restore the per-item light state snapshot too when a mesh falls back:
+     * later materials in the same walk overwrote the scratchpad lighting. */
+    for (int i = 0; i < count; ++i)
+    {
+        PreRenderBatch::Batch &item = PreRenderBatch::g_deferred[i];
+        if (!item.failed)
+            continue;
+
+        PreRenderBatch::LightState saved_light;
+        PreRenderBatch::CaptureLightState(saved_light);
+        if (SgLightCoordp)
+        {
+            memcpy(SgLightCoordp->Point_pos, item.light.Point_pos, sizeof(item.light.Point_pos));
+            memcpy(SgLightCoordp->Spot_pos, item.light.Spot_pos, sizeof(item.light.Spot_pos));
+            memcpy(SgLightCoordp->Spot_WDLightMtx, item.light.Spot_dir, sizeof(item.light.Spot_dir));
+            memcpy(SgLightCoordp->Spot_intens, item.light.Spot_intens, sizeof(item.light.Spot_intens));
+            memcpy(SgLightCoordp->Spot_intens_b, item.light.Spot_intens_b, sizeof(item.light.Spot_intens_b));
+        }
+        if (SgLightPointp)
+        {
+            memcpy(SgLightPointp->Point_btimes, item.light.Point_btimes, sizeof(item.light.Point_btimes));
+            memcpy(SgLightPointp->Point_DColor, item.light.Point_DColor, sizeof(item.light.Point_DColor));
+            memcpy(SgLightPointp->Point_SColor, item.light.Point_SColor, sizeof(item.light.Point_SColor));
+        }
+        if (SgLightSpotp)
+        {
+            memcpy(SgLightSpotp->Spot_btimes, item.light.Spot_btimes, sizeof(item.light.Spot_btimes));
+            memcpy(SgLightSpotp->Spot_DColor, item.light.Spot_DColor, sizeof(item.light.Spot_DColor));
+            memcpy(SgLightSpotp->Spot_SColor, item.light.Spot_SColor, sizeof(item.light.Spot_SColor));
+        }
+
+        u_int *const saved_vuvn = vuvnprim;
+        const bool saved_reset = reset_preset_colors;
+        const int saved_pnum = SgPointGroupNum;
+        const int saved_snum = SgSpotGroupNum;
+        float saved_wm0[3][4];
+        float saved_wm1[4][4];
+        memcpy(saved_wm0, __work_matrix_0, sizeof(saved_wm0));
+        memcpy(saved_wm1, __work_matrix_1, sizeof(saved_wm1));
+        vuvnprim = item.vuvn;
+        reset_preset_colors = item.resetColors;
+        SgPointGroupNum = item.point_groups;
+        SgSpotGroupNum = item.spot_groups;
+        memcpy(__work_matrix_0, item.wm0, sizeof(saved_wm0));
+        memcpy(__work_matrix_1, item.wm1, sizeof(saved_wm1));
+        PreRenderBatch::g_deferred_inline = true;
+        SetPreRenderMeshData(item.head);
+        PreRenderBatch::g_deferred_inline = false;
+        memcpy(__work_matrix_0, saved_wm0, sizeof(saved_wm0));
+        memcpy(__work_matrix_1, saved_wm1, sizeof(saved_wm1));
+        SgSpotGroupNum = saved_snum;
+        SgPointGroupNum = saved_pnum;
+        reset_preset_colors = saved_reset;
+        vuvnprim = saved_vuvn;
+
+        if (SgLightCoordp)
+        {
+            memcpy(SgLightCoordp->Point_pos, saved_light.Point_pos, sizeof(saved_light.Point_pos));
+            memcpy(SgLightCoordp->Spot_pos, saved_light.Spot_pos, sizeof(saved_light.Spot_pos));
+            memcpy(SgLightCoordp->Spot_WDLightMtx, saved_light.Spot_dir, sizeof(saved_light.Spot_dir));
+            memcpy(SgLightCoordp->Spot_intens, saved_light.Spot_intens, sizeof(saved_light.Spot_intens));
+            memcpy(SgLightCoordp->Spot_intens_b, saved_light.Spot_intens_b, sizeof(saved_light.Spot_intens_b));
+        }
+        if (SgLightPointp)
+        {
+            memcpy(SgLightPointp->Point_btimes, saved_light.Point_btimes, sizeof(saved_light.Point_btimes));
+            memcpy(SgLightPointp->Point_DColor, saved_light.Point_DColor, sizeof(saved_light.Point_DColor));
+            memcpy(SgLightPointp->Point_SColor, saved_light.Point_SColor, sizeof(saved_light.Point_SColor));
+        }
+        if (SgLightSpotp)
+        {
+            memcpy(SgLightSpotp->Spot_btimes, saved_light.Spot_btimes, sizeof(saved_light.Spot_btimes));
+            memcpy(SgLightSpotp->Spot_DColor, saved_light.Spot_DColor, sizeof(saved_light.Spot_DColor));
+            memcpy(SgLightSpotp->Spot_SColor, saved_light.Spot_SColor, sizeof(saved_light.Spot_SColor));
+        }
+    }
+    if (count > 0 && !PreRenderBatch::g_deferred[count - 1].failed)
+        PreRenderBatch::PublishLastVertex(PreRenderBatch::g_deferred[count - 1]);
+#else
+    /* No deferred path on this target: nothing can be pending. */
+#endif
 }
 
 static void _SetSpotPos(sceVu0FVECTOR pos, sceVu0FVECTOR dir)
@@ -2700,6 +3072,13 @@ void SgPreRender(void *sgd_top, int pnum)
         //SgPreRenderPrim((u_int *)pk[pnum]);
         SgPreRenderPrim(GetTopProcUnitHeaderPtr(hs, pnum));
     }
+
+#ifdef __vita__
+    /* The walk is done. Wait for the queued meshes before the caller can
+     * sample, copy or draw their colours. This is one handshake per model,
+     * not one per mesh. */
+    SgFlushLightPool();
+#endif
 }
 
 void SgResetPreRender(void *sgd_top)

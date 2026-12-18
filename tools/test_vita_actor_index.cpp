@@ -29,6 +29,11 @@ static unsigned char *objworkdbuf[2] = {ps2_virtual_ram + OBJ_WRK_ADDRESS, ps2_v
 static int vnbuf_size = 2000, model_buffer_size = 0x17830;
 #define GET_NUM_MESH(mesh) 1
 #include "strips.inc"
+static inline int MikuPan_GpuSkinMaxBones(void) { return 0; }
+static inline int MikuPan_GpuSkinningEnabled(void) { return 0; }
+static inline int MikuPan_IsShadowPassActive(void) { return 0; }
+static inline int MikuPan_IsShadowReceiverPassActive(void) { return 0; }
+static inline int MikuPan_IsMirrorReflectionPass(void) { return 0; }
 #include "stage.inc"
 
 static RoomNode nodes[2];

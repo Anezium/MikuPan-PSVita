@@ -7,11 +7,11 @@ extern "C" {
 #include <zip.h>
 #include <zlib.h>
 #include <algorithm>
-#include <array>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <vector>
 #ifdef __vita__
 #include <psp2/io/fcntl.h>
@@ -21,13 +21,9 @@ namespace VitaUpdate {
 namespace {
 namespace fs = std::filesystem;
 
-// Generated from exactly the same EU allowlist as the release audit. The last
-// two entries are param.sfo and eboot.bin. No archive name is used as a path.
-constexpr const char* kFiles[] = {
-#include "update_files.inc"
-};
-constexpr auto kSfo = std::size(kFiles) - 2;
-constexpr auto kEboot = std::size(kFiles) - 1;
+constexpr char kSfo[] = "sce_sys/param.sfo";
+constexpr char kEboot[] = "eboot.bin";
+constexpr zip_int64_t kMaxEntries = 512;
 using File = std::unique_ptr<FILE, decltype(&std::fclose)>;
 using Bytes = std::vector<unsigned char>;
 
@@ -164,57 +160,122 @@ Result unpack(zip_t* zip, zip_uint64_t index, size_t length, const std::string& 
     return std::fclose(file.release()) == 0 ? Result::Success : Result::Storage;
 }
 
+bool isSafePackagePath(std::string_view name)
+{
+    if (name.empty() || name.size() > 220 || name.find_first_of("\\:\"<>|?*") != name.npos)
+        return false;
+    for (unsigned char c : name)
+        if (c < 0x20 || c > 0x7e)
+            return false;
+
+    // Exclude traversal, empty components and trailing dot/space aliases.
+    auto rest = name;
+    for (;;) {
+        const auto slash = rest.find('/');
+        const auto part = rest.substr(0, slash);
+        if (part.empty() || part.back() == '.' || part.back() == ' ')
+            return false;
+        if (slash == rest.npos)
+            break;
+        rest.remove_prefix(slash + 1);
+    }
+    if (name == kEboot || name == kSfo || name == "sce_sys/icon0.png" || name.starts_with("resources/"))
+        return true;
+    const auto parent = name.substr(0, name.size() - rest.size());
+    if (parent == "shaders/")
+        return rest.size() > 4 && rest.ends_with(".gxp");
+    return parent == "sce_sys/livearea/contents/" && rest.size() > 4 &&
+           (rest.ends_with(".png") || rest.ends_with(".xml"));
+}
+
+struct Member {
+    std::string name;
+    zip_uint64_t index;
+    size_t size;
+    zip_uint32_t crc;
+
+    int order() const { return name == kEboot ? 2 : name == kSfo ? 1 : 0; }
+};
+
 Result stage(const Install& paths, const std::string& vpk, int version,
              std::vector<Entry>& changes, Progress& progress)
 {
     std::unique_ptr<zip_t, decltype(&zip_discard)> zip(
         zip_open(vpk.c_str(), ZIP_RDONLY | ZIP_CHECKCONS, nullptr), zip_discard);
-    if (!zip || zip_get_num_entries(zip.get(), 0) != std::size(kFiles))
+    const auto count = zip ? zip_get_num_entries(zip.get(), 0) : -1;
+    if (count < 2 || count > kMaxEntries)
         return Result::Invalid;
+    std::vector<Member> members;
+    std::set<std::string> names;
     size_t total = 0;
-    Bytes buf(64 * 1024);
-    for (size_t i = 0; i < std::size(kFiles); ++i) {
-        const char* name = kFiles[i];
+    for (zip_int64_t i = 0; i < count; ++i) {
+        const char* name = zip_get_name(zip.get(), i, ZIP_FL_ENC_RAW);
+        if (!name || !isSafePackagePath(name))
+            return Result::Invalid;
+        std::string folded(name);
+        for (char& c : folded)
+            if (c >= 'A' && c <= 'Z')
+                c += 'a' - 'A';
+        if (!names.insert(std::move(folded)).second)
+            return Result::Invalid;
+
         zip_stat_t stat{};
-        // Exact count + successful lookup of every distinct expected name also
-        // rejects duplicate, missing, case-swapped and extra entries.
-        if (zip_stat(zip.get(), name, 0, &stat) != 0 || !(stat.valid & ZIP_STAT_CRC) || !stat.size ||
+        constexpr auto required = ZIP_STAT_CRC | ZIP_STAT_SIZE | ZIP_STAT_ENCRYPTION_METHOD | ZIP_STAT_COMP_METHOD;
+        if (zip_stat_index(zip.get(), i, 0, &stat) != 0 || (stat.valid & required) != required || !stat.size ||
             stat.size > kMaxInstalled - total || stat.encryption_method != ZIP_EM_NONE ||
             (stat.comp_method != ZIP_CM_STORE && stat.comp_method != ZIP_CM_DEFLATE))
             return Result::Invalid;
         zip_uint8_t os;
         zip_uint32_t attr;
-        if (zip_file_get_external_attributes(zip.get(), stat.index, 0, &os, &attr) != 0 ||
+        if (zip_file_get_external_attributes(zip.get(), i, 0, &os, &attr) != 0 || (attr & 0x10) ||
             (os == ZIP_OPSYS_UNIX && ((attr >> 16) & 0170000) &&
              ((attr >> 16) & 0170000) != 0100000))
             return Result::Invalid;
         total += stat.size;
+        members.push_back({name, zip_uint64_t(i), size_t(stat.size), stat.crc});
+    }
+    if (!names.contains(kSfo) || !names.contains(kEboot))
+        return Result::Invalid;
+    std::sort(members.begin(), members.end(), [](const Member& a, const Member& b) {
+        return a.order() != b.order() ? a.order() < b.order() : a.name < b.name;
+    });
+
+    Bytes buf(64 * 1024);
+    for (size_t i = 0; i < members.size(); ++i) {
+        const auto& member = members[i];
+        const auto& name = member.name;
+        // Never follow a symlink out of the installation or create directories
+        // on the live mount. New files can only use existing directories.
+        for (auto slash = name.find('/'); slash != name.npos; slash = name.find('/', slash + 1)) {
+            const auto parent = paths.app + "/" + name.substr(0, slash);
+            if (!fs::is_directory(fs::symlink_status(parent)))
+                return Result::Invalid;
+        }
         Entry entry{paths.app + "/" + name, paths.scratch + "/new-" + std::to_string(i),
                     paths.scratch + "/old-" + std::to_string(i)};
-        const auto result = unpack(zip.get(), stat.index, stat.size, entry.staged, buf, progress);
+        const auto result = unpack(zip.get(), member.index, member.size, entry.staged, buf, progress);
         if (result != Result::Success)
             return result;
-        if ((i == kSfo && !validSfo(entry.staged, version)) ||
-            (i == kEboot && !validSelf(entry.staged)))
+        if ((name == kSfo && !validSfo(entry.staged, version)) ||
+            (name == kEboot && !validSelf(entry.staged)))
             return Result::Invalid;
         const auto status = fs::symlink_status(entry.destination);
         entry.existed = fs::exists(status);
         if (entry.existed && !fs::is_regular_file(status))
             return Result::Invalid;
-        if (!entry.existed && (i >= kSfo || !fs::is_directory(fs::path(entry.destination).parent_path())))
+        if (!entry.existed && (name == kSfo || name == kEboot))
             return Result::Invalid;
         // Verify bytes read back from storage, including the ZIP CRC, before
         // releasing the running application or replacing any old file.
-        const auto newHash = hashFile(entry.staged, stat.size, &stat.crc);
+        const auto newHash = hashFile(entry.staged, member.size, &member.crc);
         if (newHash.empty())
             return Result::Storage;
-        if (!entry.existed || hashFile(entry.destination, stat.size) != newHash)
+        if (!entry.existed || hashFile(entry.destination, member.size) != newHash)
             changes.push_back(std::move(entry));
-        progress.percent.store(72 + unsigned(i * 23 / std::size(kFiles)));
+        else if (name == kEboot)
+            return Result::Invalid; // A version-only repack would prompt again on launch.
+        progress.percent.store(72 + unsigned(i * 23 / members.size()));
     }
-    // A version-only repack would prompt again on the very next launch.
-    if (changes.empty() || !changes.back().destination.ends_with("/eboot.bin"))
-        return Result::Invalid;
     return Result::Success;
 }
 

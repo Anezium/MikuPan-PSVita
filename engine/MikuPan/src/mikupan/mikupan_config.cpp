@@ -10,6 +10,13 @@
 #define MIKUPAN_CONFIG_MSAA_COUNT 4
 #define MIKUPAN_CONFIG_DEFAULT_MSAA_INDEX 3
 
+/* The 3D Resolution preset a fresh configuration starts with.
+ * CMake sets it for builds whose default should not be native; the
+ * live value stays a runtime setting in renderer.vita_render_res. */
+#ifndef MIKUPAN_VITA_RENDER_RES_DEFAULT
+#define MIKUPAN_VITA_RENDER_RES_DEFAULT MIKUPAN_VITA_RENDER_RES_NATIVE
+#endif
+
 
 MIKUPAN_NAMESPACE_BEGIN
 
@@ -60,7 +67,10 @@ MikuPan_Config mikupan_configuration = {
         1,
         MIKUPAN_ASPECT_AUTO,
         16.0f / 9.0f,
-        1
+        1,
+        MIKUPAN_VITA_RENDER_RES_DEFAULT,
+        /* vita_shadows: off until the player opts in. */
+        0
     },
     {
         0,
@@ -223,6 +233,12 @@ static void MikuPan_ConfigurationValidateRenderer(
         renderer->frame_rate_mode = mode > 0 ? MIKUPAN_FRAME_FULL_30 : MIKUPAN_FRAME_VARIABLE;
     }
 
+    /* 3D Resolution (Vita). A value from outside the preset table --
+     * an edited, truncated or foreign mikupan.ini -- falls back to
+     * native so a bad key can never ask GXM for a partial tile. */
+    renderer->vita_render_res =
+        MikuPan_VitaRenderResClamp(renderer->vita_render_res);
+
     if (renderer->lighting_mode < 0 || renderer->lighting_mode > 1)
     {
         renderer->lighting_mode = 0;
@@ -298,6 +314,13 @@ static void MikuPan_ConfigurationValidateRenderer(
     }
     renderer->aspect_custom =
         MikuPan_ClampFloat(renderer->aspect_custom, 1.0f, 4.0f);
+
+    /* MIKUPAN_SHADOW_MODE_*: an unknown mode would leave the renderer without a
+     * silhouette size, so anything outside 0..2 is Off. */
+    if (renderer->vita_shadows < 0 || renderer->vita_shadows > 2)
+    {
+        renderer->vita_shadows = 0;
+    }
 }
 
 static void MikuPan_ConfigurationValidateCrt(MikuPan_ConfigCrt* crt)

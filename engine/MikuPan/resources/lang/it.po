@@ -1659,6 +1659,24 @@ msgstr "Mostra FPS"
 msgid "Show the frame rate in the top-left corner."
 msgstr "Mostra i fotogrammi al secondo in alto a sinistra."
 
+msgid "3D Resolution"
+msgstr "Risoluzione 3D"
+
+msgid "Render the 3D scene at this size. The HUD and menus stay at the screen's own resolution."
+msgstr "Disegna la scena 3D a questa dimensione. HUD e menu restano alla risoluzione dello schermo."
+
+msgid "Native (960 x 544)"
+msgstr "Nativa (960 x 544)"
+
+msgid "Balanced (768 x 448)"
+msgstr "Bilanciata (768 x 448)"
+
+msgid "Performance (672 x 384)"
+msgstr "Prestazioni (672 x 384)"
+
+msgid "Compact (576 x 320)"
+msgstr "Compatta (576 x 320)"
+
 msgid "D-Pad"
 msgstr "Croce dir."
 
@@ -1809,3 +1827,19 @@ msgstr "Aggiornamento interrotto. Reinstalla il VPK con VitaShell."
 
 msgid "Update installed. Open Project Zero again."
 msgstr "Aggiornamento installato. Riavvia Project Zero."
+
+# --- Dynamic Shadows (mikupan_rml_options.cpp) ---
+msgid "Shadows"
+msgstr "Ombre"
+
+msgid "Dynamic Shadows"
+msgstr "Ombre dinamiche"
+
+msgid "Gives Miku a cast shadow. Room objects stay unshadowed: each of their shadow passes reloads the whole 3D frame."
+msgstr "Dona a Miku un'ombra proiettata. Gli oggetti della stanza restano senza ombra: ogni loro passata ricarica l'intera immagine 3D."
+
+msgid "Player (Fast)"
+msgstr "Miku (veloce)"
+
+msgid "Player (Sharp)"
+msgstr "Miku (nitida)"

@@ -30,6 +30,13 @@ enum ShaderPrograms
     FINDER_BLUR_COMPOSITE_SHADER,
     FINDER_DITHER_BOOST_SHADER,
 #endif
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    /// YUV420p FMV: samples three R8 planes and converts BT.601/BT.709 in
+    /// movie_yuv_f.gxp, so the decoder never runs sws_scale and the GPU takes
+    /// W*H*1.5 bytes per frame instead of W*H*4. GXM only; every other
+    /// backend keeps the RGBA movie path.
+    MOVIE_YUV_SHADER,
+#endif
     MAX_SHADER_PROGRAMS
 };
 

@@ -1,3 +1,6 @@
+#ifdef __vita__
+#include "graphics/graph3d/sg_lightpool.h"
+#endif
 #include "vita_diag.h"
 #ifdef MIKUPAN_VITA_UPDATER
 #include "../update/update.h"
@@ -935,6 +938,9 @@ int main(int argc, char **argv)
         SDL_DestroyWindow(window);
     SDL_Quit();
 
+#ifdef __vita__
+    MikuPanLightPool::Stop();
+#endif
     MikuPan_DiagMarker("exit");
     MikuPan_PowerShutdown();
     MikuPan_DiagShutdown();

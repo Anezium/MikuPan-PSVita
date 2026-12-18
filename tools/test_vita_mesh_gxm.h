@@ -66,7 +66,7 @@ static struct {
     const SceGxmVertexProgram *vs;
     const SceGxmFragmentProgram *fs;
     const void *buf[2], *stream[4];
-    SceGxmTexture texture[2];
+    SceGxmTexture texture[3];
     int cull, poly, depth, write, bias;
     unsigned reserved[2], bound[2], sdk_writes;
 } gpu;
@@ -76,9 +76,17 @@ static bool force_sdk;
 static int g_ctx = 1, g_patcher = 1, g_current_shader, g_shader_override, g_sampler_nearest_override;
 static uint32_t g_frame_index;
 static bool g_gxm_inited = true, g_target_has_depth, g_target_is_r8;
+static constexpr int kDispW = 960, kDispH = 544;
 static int g_target_w = 960, g_target_h = 544;
+static int g_scene_w = 960, g_scene_h = 544;
 static MikuPan_GPUTarget g_target;
-static unsigned shader_list[MAX_SHADER_PROGRAMS], g_bound_vao, g_bound_tex[2], g_white_tex_id = 3;
+static unsigned shader_list[MAX_SHADER_PROGRAMS], g_bound_vao, g_bound_tex[3], g_white_tex_id = 3;
+static float g_movie_yuv[4] = {1.f, 0.f, 1.f, -0.5f};
+static float g_movie_yuv_coef[4] = {1.402f, 0.344136f, 0.714136f, 1.772f};
+static void MikuPan_SetGpuSkinMaxBones(int) {}
+static int MikuPan_GpuSkinMaxBones() { return 0; }
+static void MikuPan_SetGpuWeightedSkinningEnabled(int) {}
+static void MikuPan_SetGpuSkinningEnabled(int) {}
 static constexpr unsigned kMaxVaos = 3, kMaxBuffers = 8, kMaxTextures = 5;
 static VaoEntry g_vaos[kMaxVaos];
 static struct { bool used; size_t size; } g_buffers[kMaxBuffers];
@@ -91,7 +99,8 @@ static struct TextureEntry {
     int last_nearest;
     SceGxmTexture gxm_tex;
     unsigned width, height, stride_px, write_serial;
-    bool is_tiled, is_depth, is_r8;
+    uint32_t last_used_frame;
+    bool is_tiled, is_depth, is_r8, is_render_target;
     unsigned char *data;
 } g_textures[kMaxTextures];
 static struct {
@@ -142,7 +151,7 @@ static int sceGxmShaderPatcherCreateVertexProgram(int, SceGxmShaderPatcherId p,
         const SceGxmVertexAttribute *attr, unsigned n, const SceGxmVertexStream *streams,
         unsigned ns, SceGxmVertexProgram **out) {
     if (fault.patch == p->name) return -1;
-    if (string(p->name).find("mesh_") == 0) {
+    if (string(p->name).find("mesh_") == 0 && string(p->name).find("_skin") == string::npos) {
         const bool preset = string(p->name).find("mesh_0x12_") == 0;
         const bool soa = ns == 4;
         assert(n == (preset ? 4u : 3u) && ns == (soa ? 4u : preset ? 3u : 2u));
@@ -179,7 +188,7 @@ static int bind(int s, const void *p) {
     gpu.buf[s] = p;
     return 0;
 }
-alignas(16) static uint8_t reserved[2][2][1024];
+alignas(16) static uint8_t reserved[2][2][8192];
 static int reserve(int s, void **out) {
     if (fault.reserve == s + 1) return -1;
     if (fault.no_reservation) { *out = nullptr; return 0; }
@@ -199,7 +208,7 @@ static int sceGxmSetVertexStream(int, unsigned i, void *p) {
 }
 static int sceGxmSetFragmentTexture(int, unsigned i, const SceGxmTexture *t) {
     if (fault.fail_sampler) return -1;
-    assert(i < 2);
+    assert(i < 3);
     gpu.texture[i] = *t;
     return 0;
 }

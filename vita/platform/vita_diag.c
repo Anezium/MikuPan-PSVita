@@ -970,6 +970,14 @@ static void ParseKeyValueLine(MikuPan_StartupConfig *cfg, char *line)
     else if (strcmp(k, "gpu_scene_markers") == 0)
         cfg->gpu_scene_markers = strcmp(v, "1") == 0;
 #endif
+    else if (strcmp(k, "light_pool") == 0)
+    {
+        char *end;
+        errno = 0;
+        const long workers = strtol(v, &end, 10);
+        if (end != v && *end == '\0' && !errno && workers >= 0 && workers <= 2)
+            cfg->light_pool_workers = (int)workers;
+    }
     else if (strcmp(k, "perf_log_period") == 0)
     {
         char *end;
@@ -1010,12 +1018,14 @@ void MikuPan_DiagLoadStartupConfig(MikuPan_StartupConfig *cfg, int argc, char **
 {
     memset(cfg, 0, sizeof(*cfg));
     cfg->perf_log_period = 300;
+    cfg->light_pool_workers = 2;
 #ifdef __vita__
     cfg->use_gxm_presenter = 1;
     cfg->presenter_flips = 300;
     snprintf(cfg->data_dir, sizeof(cfg->data_dir), "%s", kVitaRoot);
     snprintf(cfg->census_path, sizeof(cfg->census_path), "%s/logs/census.csv", kVitaRoot);
 #else
+    cfg->light_pool_workers = 0;
     cfg->use_gxm_presenter = 0;
     cfg->presenter_flips = 0;
     snprintf(cfg->data_dir, sizeof(cfg->data_dir), ".");
@@ -1068,6 +1078,7 @@ void MikuPan_DiagLoadStartupConfig(MikuPan_StartupConfig *cfg, int argc, char **
         }
     }
     cfg->frame_trace |= run_diag;
+    MikuPan_SetSgLightPoolWorkers(cfg->light_pool_workers);
     MikuPan_VitaFinderSkipMask = cfg->finder_skip_mask;
     if (cfg->finder_skip_mask || cfg->gpu_scene_markers)
         MikuPan_DiagLog("finder diagnostics skip_mask=0x%02x gpu_scene_markers=%d",

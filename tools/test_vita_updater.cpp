@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <vector>
 
 namespace fs = std::filesystem;
 using namespace VitaUpdate;
@@ -11,6 +12,7 @@ static fs::path fixture;
 static int moves = 0, failAt = 0;
 static bool released = false;
 static std::string mode;
+static std::vector<std::string> placed;
 
 static int moveFile(const char* from, const char* to)
 {
@@ -18,6 +20,8 @@ static int moveFile(const char* from, const char* to)
     assert(!fs::exists(to));
     if (++moves == failAt || (mode == "broken-rollback" && moves == failAt + 1))
         return -1;
+    if (std::string_view(from).starts_with("scratch/new-"))
+        placed.emplace_back(to);
     return std::rename(from, to);
 }
 
@@ -169,8 +173,11 @@ int main(int argc, char** argv)
     const Install paths{"app", "scratch", fetch, [] { released = mode != "busy"; return released; }, moveFile};
     const auto result = install(paths, release, installed, progress);
     std::cout << "result=" << int(result) << " moves=" << moves << "\n";
-    if (mode == "success")
+    if (mode == "success") {
         assert(result == Result::Success && progress.percent == 100 && moves >= 4);
+        assert(placed.size() >= 2 && placed.back() == "app/eboot.bin");
+        assert(placed[placed.size() - 2] == "app/sce_sys/param.sfo");
+    }
     else if (mode == "rollback" || mode == "busy")
         assert(result == Result::Failed && (mode == "busy" || moves >= failAt));
     else if (mode == "broken-rollback")

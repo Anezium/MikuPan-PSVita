@@ -1,6 +1,7 @@
 #include "mikupan/mikupan_region.h"
 #include "shadow.h"
 #include "common.h"
+#include "enums.h"
 #include "typedefs.h"
 
 #include "ee/eestruct.h"
@@ -15,6 +16,10 @@
 #include "graphics/graph3d/sgcam.h"
 
 #include "graphics/graph3d/sglib.h"
+#include "graphics/graph3d/gra3d.h"
+#include "ingame/event/ev_main.h"
+#include "main/gamemain.h"
+#include "main/glob.h"
 
 #define SCRATCHPAD ((u_char *) ps2_virtual_scratchpad)
 
@@ -1813,8 +1818,15 @@ void SetShadowCamera(float *center, sceVu0FVECTOR *bbox, SgCOORDUNIT *cp)
     Vu0CopyMatrix(CullingMatrix, tmpmat);
 }
 
-void DrawShadow(ShadowHandle *shandle, EnvFuncCallback env_func)
+static void DrawShadowInternal(ShadowHandle *shandle, EnvFuncCallback env_func,
+                              int use_deferred_caster)
 {
+#ifdef __vita__
+    // DrawGirl already saved the pose. Only the visible tick needs a
+    // projector, a silhouette or a receiver traversal.
+    if (use_deferred_caster && mikupan_hidden_game_tick)
+        return;
+#endif
     SgCOORDUNIT oldcoord;
     sceVu0FMATRIX tmpmat;
     sceVu0FMATRIX quat;
@@ -1842,13 +1854,29 @@ void DrawShadow(ShadowHandle *shandle, EnvFuncCallback env_func)
     {
         MikuPan_ApplyShadowStrengthFromPs2Alpha(shandle->color[3]);
 
-        // scamera.wcv is a PS2 GS-space matrix and is not a valid GL clip
-        // transform. Build the projector's world->clip matrix in GL conventions
-        // (cglm ortho * lookat, NDC [-1,1]) from world-space inputs instead.
-        MikuPan_BeginShadowPass(
-            MikuPan_ComputeShadowClipView((float *)center, ndirection, (float *)wbbox));
-        DrawShadowModel(hs, shandle->smodel_num);
-        MikuPan_EndShadowPass();
+        if (use_deferred_caster && MikuPan_ShadowCasterDeferred() &&
+            MikuPan_ShadowCasterTake())
+        {
+            /*
+             * Opt-in Vita player shadow. MikuPan_ShadowPlayerCasterPrePass()
+             * already rasterised this caster before the frame's scene pass
+             * existed, and its EndShadowPass() left uShadowMatrix,
+             * uShadowStrength and the silhouette map bound for the receiver
+             * traversal below. Do not rebuild the projector here: the map was
+             * fitted with the previous tick's box, and sampling it with a
+             * different matrix would smear the silhouette.
+             */
+        }
+        else
+        {
+            // scamera.wcv is a PS2 GS-space matrix and is not a valid GL clip
+            // transform. Build the projector's world->clip matrix in GL conventions
+            // (cglm ortho * lookat, NDC [-1,1]) from world-space inputs instead.
+            MikuPan_BeginShadowPass(
+                MikuPan_ComputeShadowClipView((float *)center, ndirection, (float *)wbbox));
+            DrawShadowModel(hs, shandle->smodel_num);
+            MikuPan_EndShadowPass();
+        }
     }
 #ifndef __vita__
     else
@@ -1864,6 +1892,176 @@ void DrawShadow(ShadowHandle *shandle, EnvFuncCallback env_func)
     env_func();
 
     CalcShadowMatrix(shandle, center, scamera.ax, scamera.ay);
+}
+
+void DrawShadow(ShadowHandle *shandle, EnvFuncCallback env_func)
+{
+    DrawShadowInternal(shandle, env_func, 0);
+}
+
+void DrawShadowPlayer(ShadowHandle *shandle, EnvFuncCallback env_func)
+{
+    /* The only caller whose caster can already be in the map: Miku's, drawn by
+     * MikuPan_ShadowPlayerCasterPrePass() before the frame's scene pass. */
+    DrawShadowInternal(shandle, env_func, 1);
+}
+
+/*
+ * Opt-in Vita dynamic shadows: the player's caster pass.
+ *
+ * The PS2 engine draws each caster and then immediately re-emits the room as
+ * receiver geometry, which the GXM backend turns into a mid-frame scene split.
+ * At 960x544 RGBA8 + S8D24 that split stores and reloads ~8.4 MB of tiles, so
+ * nine casters per frame cost more than the whole 33 ms frame budget.
+ *
+ * A silhouette only needs one target: the map. The receivers are the room,
+ * which is already on screen. So the caster can run before the frame's scene
+ * pass even exists, and the receiver decals are drawn later, inside the scene,
+ * with no target change at all. That is what this pair does:
+ *
+ *   ShadowRememberPlayerCaster() - DrawGirl hands over what the pass needs.
+ *   MikuPan_ShadowPlayerCasterPrePass() - runs at the start of the visible
+ *     tick, one 16/64 KiB load+store instead of a scene split.
+ *
+ * Use the preceding tick's pose (the hidden tick at 30 FPS or the previous
+ * frame at 60 FPS) and sample with the same matrix that rasterised it.
+ */
+typedef struct
+{
+    int valid;
+    void *shadow_model;
+    int msn_no;
+    int room_no;
+    sceVu0FVECTOR bbox[8];
+    sceVu0FVECTOR direction;
+    int color[4];
+} PlayerShadowCaster;
+
+static PlayerShadowCaster player_caster;
+
+void ShadowForgetPlayerCaster(void)
+{
+    player_caster.valid = 0;
+    player_caster.shadow_model = NULL;
+    (void) MikuPan_ShadowCasterTake(); // A reload can also follow the pre-pass.
+}
+
+void ShadowRememberPlayerCaster(void *shadow_model, sceVu0FVECTOR *bbox,
+                                sceVu0FVECTOR direction, const int *color)
+{
+    int i;
+
+    if (!MikuPan_ShadowCasterDeferred() || shadow_model == NULL || bbox == NULL)
+    {
+        player_caster.valid = 0;
+        return;
+    }
+
+    player_caster.shadow_model = shadow_model;
+    player_caster.msn_no = (int) ingame_wrk.msn_no;
+    player_caster.room_no = (int) map_wrk.now_room;
+
+    for (i = 0; i < 8; i++)
+    {
+        Vu0CopyVector(player_caster.bbox[i], bbox[i]);
+    }
+
+    Vu0CopyVector(player_caster.direction, direction);
+
+    for (i = 0; i < 4; i++)
+    {
+        player_caster.color[i] = color != NULL ? color[i] : 0;
+    }
+
+    player_caster.valid = 1;
+}
+
+int MikuPan_ShadowPlayerCasterPrePass(void)
+{
+    HeaderSection *hs;
+    void *saved_sgd_top;
+    SgCOORDUNIT *saved_lcp;
+    int saved_blocksm;
+    PHEAD *saved_lphead;
+    sceVu0FVECTOR center;
+    int i;
+
+    if (!MikuPan_ShadowCasterDeferred() || !player_caster.valid)
+    {
+        (void) MikuPan_ShadowCasterTake();
+        return 0;
+    }
+
+    /* One pass per request: DrawGirl arms this again when it rebuilds the
+     * handle, so a frame that draws no player never repeats the pass. */
+    player_caster.valid = 0;
+
+    /* Guard against room/mission/mode/FMV transitions and hidden ticks so a
+     * stale pgirlshadow pointer from an earlier room or mode is never walked. */
+    if (sys_wrk.game_mode != GAME_MODE_INGAME || ev_wrk.movie_on != 0 ||
+        mikupan_hidden_game_tick || pgirlshadow == NULL ||
+        player_caster.shadow_model != (void *) pgirlshadow ||
+        player_caster.msn_no != (int) ingame_wrk.msn_no ||
+        player_caster.room_no != (int) map_wrk.now_room)
+    {
+        (void) MikuPan_ShadowCasterTake();
+        return 0;
+    }
+
+    hs = (HeaderSection *) player_caster.shadow_model;
+
+    if (hs == NULL)
+    {
+        (void) MikuPan_ShadowCasterTake();
+        return 0;
+    }
+
+    _NormalizeVector(ndirection, player_caster.direction);
+
+    /*
+     * The world-space caster box and its centre. SetShadowCamera() computes
+     * these too, but it also points nowcamera and the SG matrices at the
+     * projector; this pass runs before the scene exists and must leave both
+     * alone (the old PS2-side scamera/IPMatrix work is not used by the GXM
+     * silhouette or receiver shaders at all).
+     */
+    Vu0LoadMatrix(GetCoordP(hs)->lwmtx);
+
+    for (i = 0; i < 8; i++)
+    {
+        Vu0ApplyVectorInline(wbbox[i], player_caster.bbox[i]);
+    }
+
+    sceVu0AddVector(center, wbbox[0], wbbox[7]);
+    sceVu0ScaleVector(center, center, 0.5f);
+    center[3] = 1.0f;
+
+    MikuPan_ApplyShadowStrengthFromPs2Alpha(player_caster.color[3]);
+
+    /* Restore the SG coordinate and packet state before the visible tick. */
+    saved_sgd_top = sgd_top_addr;
+    saved_lcp = lcp;
+    saved_blocksm = blocksm;
+    saved_lphead = lphead;
+
+    MikuPan_BeginShadowPass(MikuPan_ComputeShadowClipView((float *) center,
+                                                          ndirection,
+                                                          (float *) wbbox));
+    DrawShadowModel(hs, -1);
+    MikuPan_EndShadowPass();
+
+    sgd_top_addr = saved_sgd_top;
+    lcp = saved_lcp;
+    blocksm = saved_blocksm;
+    lphead = saved_lphead;
+
+    if (MikuPan_GetShadowTexture() != 0 && MikuPan_GetShadowMatrix() != NULL)
+    {
+        MikuPan_ShadowCasterMarkReady();
+        return 1;
+    }
+    (void) MikuPan_ShadowCasterTake();
+    return 0;
 }
 
 MIKUPAN_NAMESPACE_END

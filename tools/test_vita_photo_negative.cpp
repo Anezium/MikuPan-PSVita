@@ -31,7 +31,8 @@ enum { GL_TRIANGLE_STRIP, GL_TRIANGLES, GL_LINE_STRIP, SCE_GXM_PRIMITIVE_LINES,
        COLOUR4_POSITION4, POSTPROCESS_SHADER, MIKUPAN_GPU_TARGET_WINDOW };
 enum { SCE_GXM_COLOR_MASK_R = 2, SCE_GXM_COLOR_MASK_G = 4, SCE_GXM_COLOR_MASK_B = 8,
        SCE_GXM_COLOR_MASK_ALL = 15 };
-enum GxmFsId { FS_POSTPROCESS, FS_POSTPROCESS_FAST, FS_POSTPROCESS_NEGATIVE, FS_POSTPROCESS_BAND, FS_COUNT };
+enum GxmFsId { FS_POSTPROCESS, FS_POSTPROCESS_FAST, FS_POSTPROCESS_NEGATIVE, FS_POSTPROCESS_BAND,
+               FS_POSTPROCESS_GRADE, FS_COUNT };
 using GxmVsId = int;
 struct VaoEntry { int pipeline_type; unsigned buffers[1]; bool used; } g_vaos[kMaxVaos];
 struct { size_t size; bool used; } g_buffers[kMaxBuffers];
@@ -44,7 +45,7 @@ struct Uniforms {
           uPhotoNegativeRect[4];
 } g_uniforms, initial;
 int g_current_shader, g_target, g_shader_override, g_viewport[4];
-bool g_skip_draw, g_negative_ready, g_band_ready, g_scissor_enabled, g_sampler_nearest_override;
+bool g_skip_draw, g_negative_ready, g_band_ready, g_grade_ready, g_scissor_enabled, g_sampler_nearest_override;
 unsigned g_bound_tex[2], g_bound_vao;
 void *g_buffer_data[kMaxBuffers];
 uint16_t indices[24], *g_seq_indices = indices;
@@ -236,6 +237,7 @@ void Setup(int aspect = MIKUPAN_ASPECT_AUTO, bool auxiliary = true) {
     g_skip_draw = g_scissor_enabled = g_sampler_nearest_override = false;
     g_shader_override = -1;
     g_negative_ready = g_band_ready = true;
+    g_grade_ready = false;
     g_state = {0, 0, 0, 0, 15};
     g_bound_tex[0] = Scene; g_bound_tex[1] = Aux;
     g_textures[Scene] = g_textures[Aux] = {true, false, false, false};
@@ -247,6 +249,30 @@ void Setup(int aspect = MIKUPAN_ASPECT_AUTO, bool auxiliary = true) {
     g_buffers[1] = {sizeof(uploaded), true};
     failure = None;
     attempts = submitted = fail_at = vertex_count = 0;
+}
+
+GxmFsId SelectedPostprocess(float brightness, float gamma, float contrast,
+                            bool grade_ready, float negative_alpha = 0.f) {
+    Setup();
+    g_uniforms = {};
+    g_uniforms.uParams0[2] = brightness;
+    g_uniforms.uParams0[3] = gamma;
+    g_uniforms.uParams1[2] = contrast;
+    g_uniforms.uScreenNegative[3] = negative_alpha;
+    g_grade_ready = grade_ready;
+    GxmFsId fs = FS_COUNT;
+    SelectPostprocess(&fs);
+    return fs;
+}
+
+void GradeSelection() {
+    assert(SelectedPostprocess(1.f, 1.f, 1.f, true) == FS_POSTPROCESS_FAST);
+    assert(SelectedPostprocess(1.2f, 1.f, 1.f, true) == FS_POSTPROCESS_GRADE);
+    assert(SelectedPostprocess(1.f, 2.2f, 1.f, true) == FS_POSTPROCESS_GRADE);
+    assert(SelectedPostprocess(1.f, 1.f, 1.2f, true) == FS_POSTPROCESS_GRADE);
+    assert(SelectedPostprocess(1.2f, 1.f, 1.f, false) == FS_POSTPROCESS);
+    assert(SelectedPostprocess(1.f, 1.f, 1.f, true, .5f) == FS_POSTPROCESS_NEGATIVE);
+    std::puts("postprocess grade selection OK");
 }
 
 void Dispatch(int draws) {
@@ -393,6 +419,7 @@ int main() {
     SceneCopies();
     PauseCapture();
     NativeViewport();
+    GradeSelection();
     RejectInvalid();
     for (int mode : {MIKUPAN_ASPECT_AUTO, MIKUPAN_ASPECT_4_3, MIKUPAN_ASPECT_16_9})
     for (bool aux : {false, true}) {

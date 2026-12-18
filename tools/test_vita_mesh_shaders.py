@@ -72,8 +72,11 @@ def generate(destination):
     types = read("mikupan_types.h")
     declarations = [
         "#define __vita__ 1",
+        "#define MIKUPAN_USE_GXM_BACKEND 1",
+        "#define MIKUPAN_VITA_GPU_SKINNING 1",
         declaration(read("rendering/mikupan_shader.h"), "enum ShaderPrograms"),
         declaration(read("mikupan_basictypes.h"), "enum MikuPan_PipelineType"),
+        "#undef MIKUPAN_USE_GXM_BACKEND",
         "#undef __vita__",
         "#define MIKUPAN_PACKED",
         *(re.search(r"typedef struct MIKUPAN_PACKED[^}]+} " + name + ";", types)[0]
@@ -106,7 +109,9 @@ def generate(destination):
         section(code, "MikuPan_GPUUniformBlock *MikuPan_GPUUniforms(", "void MikuPan_GPUSetUiHdrOutput("),
         section(code, "struct UniformProbeStats\n{", "u_int MikuPan_SetCurrentShaderProgram("),
     ]
-    if "static inline bool IsMeshVS(" in code:
+    if "static constexpr int VS_SKIN_MAX_BONES" in code:
+        body.insert(0, section(code, "static constexpr int VS_SKIN_MAX_BONES", "static inline int DrawGxm("))
+    elif "static inline bool IsMeshVS(" in code:
         body.insert(0, section(code, "static inline bool IsMeshVS(", "static inline int DrawGxm("))
     (destination / "gxm_renderer.inc").write_text("\n".join(body), encoding="utf-8")
 

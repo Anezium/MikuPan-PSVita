@@ -15,6 +15,7 @@
 #include "mikupan/io/mikupan_undub.h"
 #include "mikupan/io/mikupan_finder_gyro.h"
 #include "mikupan/gameplay/mikupan_item_icon_hud.h"
+#include "mikupan/gameplay/mikupan_vita_qa.h"
 #include "mikupan/mikupan_i18n.h"
 #include "os/key_cnf.h"
 
@@ -176,6 +177,9 @@ struct Row
     /* The window and render size: the arrows move a pending choice, Enter
      * applies it and asks for it to be kept. */
     bool deferred = false;
+#ifdef MIKUPAN_VITA_QA
+    bool session_only = false;
+#endif
     int pending = -1;
 
     /* Slider.  `neutral` puts a tick on the track where the setting sits by
@@ -1303,6 +1307,34 @@ Page DisplayPage(void)
         {"Uncapped", "30 FPS", "60 FPS (Experimental)"},
         [] { return mikupan_configuration.renderer.frame_rate_mode; },
         [](int index) { mikupan_configuration.renderer.frame_rate_mode = index; }));
+    {
+        /* Only the 3D scene target shrinks: the HUD, the menus and the
+         * presentation stay at the display's own resolution. The value
+         * is read at the top of the next frame, where the scene target
+         * can be released without tearing an open render pass. */
+        std::vector<std::string> presets;
+        presets.reserve(MIKUPAN_VITA_RENDER_RES_COUNT);
+        for (int preset = 0; preset < MIKUPAN_VITA_RENDER_RES_COUNT; preset++)
+        {
+            presets.emplace_back(MikuPan_VitaRenderResLabel(preset));
+        }
+        rows.push_back(Choice(
+            "3D Resolution",
+            [] {
+                return T("Render the 3D scene at this size. The HUD and "
+                         "menus stay at the screen's own resolution.")
+                       + RenderSizeNote();
+            },
+            std::move(presets),
+            [] {
+                return MikuPan_VitaRenderResClamp(
+                    mikupan_configuration.renderer.vita_render_res);
+            },
+            [](int index) {
+                mikupan_configuration.renderer.vita_render_res =
+                    MikuPan_VitaRenderResClamp(index);
+            }));
+    }
 #endif
     rows.push_back(Toggle(
         "Show FPS",
@@ -1342,6 +1374,23 @@ Page DisplayPage(void)
 #ifdef __vita__
     /// The Graphics page holds nothing else on PS Vita.
     AddCameraObscuraRows(rows);
+
+    /// Opt-in dynamic shadows. The PS2 projector shadow starts a new scene per
+    /// caster, and each of those stores and reloads the whole 960x544 colour
+    /// and depth surface on SGX543, so only Miku's own shadow is offered here.
+    /// See MIKUPAN_SHADOW_MODE_* and docs/vita-dynamic-shadows.md.
+    rows.push_back(Heading("Shadows"));
+    rows.push_back(Choice(
+        "Dynamic Shadows",
+        Fixed("Gives Miku a cast shadow. Room objects stay unshadowed: each "
+              "of their shadow passes reloads the whole 3D frame."),
+        {"Off", "Player (Fast)", "Player (Sharp)"},
+        [] { return MikuPan_GetShadowMode(); },
+        [](int index) {
+            MikuPan_SetShadowMode(index);
+            mikupan_configuration.renderer.vita_shadows =
+                MikuPan_GetShadowMode();
+        }));
 #else
     rows.push_back(Heading("HDR"));
     rows.push_back(Toggle(
@@ -1597,6 +1646,37 @@ Page GamePage(void)
     return page;
 }
 
+#ifdef MIKUPAN_VITA_QA
+void AddPlaytestRows(std::vector<Row>& rows)
+{
+    const bool fr = MikuPan_GetUiLanguage() == 1;
+    rows.push_back(Heading(fr ? "QA - Sauvegardes de test" : "QA - Separate test saves"));
+    auto add = [&rows](const char* label, const char* help, bool* flag) {
+        Row row = Toggle(label, Fixed(help), [flag] { return *flag; },
+                         [flag](bool enabled) { *flag = enabled; });
+        row.session_only = true;
+        rows.push_back(std::move(row));
+    };
+    add(fr ? "Une photo fatale" : "One-shot ghosts",
+        fr ? "Une photo qui inflige des dégâts suffit. Les protections restent actives."
+           : "One damaging photo defeats a vulnerable ghost. Protected phases still apply.",
+        &MikuPanQA::assists.one_shot);
+    add(fr ? "Protéger les PV" : "Protect HP",
+        fr ? "Les attaques ne retirent plus de PV. Les réactions aux coups restent actives."
+           : "Keep your current HP. Attacks still interrupt you.",
+        &MikuPanQA::assists.protect_hp);
+    add(fr ? "Conserver le film" : "Keep film",
+        fr ? "Ne consomme pas le film chargé. Il faut encore posséder au moins une vue."
+           : "Shots use no film. You still need at least one frame of the selected type.",
+        &MikuPanQA::assists.keep_film);
+    rows.push_back(Action(
+        fr ? "Aides de test" : "Test assists",
+        Fixed(fr ? "Désactive les trois aides. Elles se désactivent aussi à la fermeture du jeu."
+                 : "Turn off all three assists. Closing the game also resets them."),
+        fr ? "Tout désactiver" : "Disable all", [] { MikuPanQA::assists = {}; }));
+}
+#endif
+
 Page SpecialPage(void)
 {
     Page page{"special", "Special", {}};
@@ -1667,6 +1747,9 @@ Page SpecialPage(void)
         const std::string status = MikuPan_Undub_GetStatus();
         return status.empty() ? status : T(status.c_str());
     }));
+#ifdef MIKUPAN_VITA_QA
+    AddPlaytestRows(rows);
+#endif
     return page;
 }
 
@@ -2329,7 +2412,10 @@ void Adjust(Row& row, int direction)
         if (next != current)
         {
             row.set(next);
-            Changed();
+#ifdef MIKUPAN_VITA_QA
+            if (!row.session_only)
+#endif
+                Changed();
             PlayCursor();
         }
     }

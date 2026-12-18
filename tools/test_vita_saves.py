@@ -63,6 +63,8 @@ def snippets(src, out):
 
 
 def main():
+    if sys.argv[1:] not in ([], ["--qa"], ["--eu"]):
+        sys.exit(f"Usage: {sys.argv[0]} [--qa|--eu]")
     root = Path(__file__).resolve().parents[1]
     engine = root / "engine/MikuPan"
     deps = Path(os.environ.get("FFV_DEPS_DIR", Path.home() / "vita-j0/fatal-frame/deps"))
@@ -95,12 +97,14 @@ def main():
                           deps / "cglm/include", deps / "inipp/inipp", root / "vita/platform"):
             flags += ["-I", directory]
         flags += ["-include", base / "platform.h"]
-        for region in ("eu", "us"):
+        for region in (("eu",) if sys.argv[1:] else ("eu", "us")):
             work = base / region
             work.mkdir()
             env = dict(os.environ, HOME=str(work), CFFIXED_USER_HOME=str(work),
                        XDG_CONFIG_HOME=str(work), TMPDIR=str(work))
             defines = ["-DBUILD_EU_VERSION"] if region == "eu" else []
+            if "--qa" in sys.argv:
+                defines.append("-DMIKUPAN_VITA_QA=1")
             subprocess.run(flags + defines + sources + libs + ["-o", work / "test"],
                            cwd=work, env=env, check=True)
             subprocess.run([work / "test"], cwd=work, env=env, check=True)

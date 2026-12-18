@@ -6,6 +6,8 @@ frametrace.bin, parameters.json and anchors.json for the V30 scene protocol.
 Use --shutter on a single ordinary hall photo with a shutter.json marker.
 Use --require-native to verify scene allocation and the first presentation
 rectangle in the adjacent boot.log before accepting a 960x544 comparison.
+Use --require-scene 672x384 (or any other 3D Resolution preset) for the same
+check on a run that rendered the scene below the native size.
 The result is JSON. Timing percentiles are milliseconds unless stated.
 """
 
@@ -19,31 +21,50 @@ import sys
 import parse_frametrace as trace
 
 
-def check_native(log):
-    """Validate measurements from a single boot with the full-screen Auto aspect."""
+DISPLAY_WIDTH = 960
+DISPLAY_HEIGHT = 544
+
+
+def check_geometry(log, scene_w=DISPLAY_WIDTH, scene_h=DISPLAY_HEIGHT):
+    """Validate one boot: one scene allocation and one full-screen Auto present.
+
+    A run that changed the 3D Resolution has more than one allocation, so the
+    set of logical sizes below still has to be a single value and every
+    allocation has to name the size the caller expects.
+    """
     scene = "GXM: scene target "
     present = "GXM: first present "
     logical = set()
     presentations = 0
+    allocations = f"{scene_w}x{scene_h}"
+    pattern = (re.escape(allocations)
+               + r" \(logical ([1-9]\d*x[1-9]\d*)\) color=[1-9]\d* depth=[1-9]\d*")
+    expected_present = (f"{allocations} in 0,0 "
+                        f"{DISPLAY_WIDTH}x{DISPLAY_HEIGHT} on "
+                        f"{DISPLAY_WIDTH}x{DISPLAY_HEIGHT}")
     with log.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
             if scene in line:
                 details = line.partition(scene)[2].strip()
-                found = re.fullmatch(
-                    r"960x544 \(logical ([1-9]\d*x[1-9]\d*)\) color=[1-9]\d* depth=[1-9]\d*",
-                    details)
+                found = re.fullmatch(pattern, details)
                 if not found:
                     raise ValueError(f"unexpected scene allocation in {log}: {details}")
                 logical.add(found[1])
             if present in line:
                 details = line.partition(present)[2].strip()
-                if not logical or details != "960x544 in 0,0 960x544 on 960x544":
+                if not logical or details != expected_present:
                     raise ValueError(f"unexpected first presentation in {log}: {details}")
                 presentations += 1
     if not logical or presentations != 1:
         raise ValueError(f"expected a scene allocation and one first presentation in {log}")
-    return dict(scene="960x544", logical=sorted(logical), first_viewport=[0, 0, 960, 544],
-                display="960x544")
+    return dict(scene=allocations, logical=sorted(logical),
+                first_viewport=[0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT],
+                display=f"{DISPLAY_WIDTH}x{DISPLAY_HEIGHT}")
+
+
+def check_native(log):
+    """Validate measurements from a single boot with the full-screen Auto aspect."""
+    return check_geometry(log)
 
 
 def quantiles(values):
@@ -270,13 +291,25 @@ def main(argv=None):
     parser.add_argument("--shutter", action="store_true", help="measure the ordinary hall photo")
     parser.add_argument("--require-native", action="store_true",
                         help="require a 960x544 scene and full 1:1 first presentation in boot.log")
+    parser.add_argument("--require-scene", metavar="WxH",
+                        help="require this 3D Resolution scene size in boot.log, e.g. 672x384")
     args = parser.parse_args(argv)
     try:
+        wanted = None
+        if args.require_native and args.require_scene:
+            raise ValueError("use either --require-native or --require-scene")
         if args.require_native:
+            wanted = (DISPLAY_WIDTH, DISPLAY_HEIGHT)
+        if args.require_scene:
+            match = re.fullmatch(r"([1-9]\d{1,3})x([1-9]\d{1,3})", args.require_scene)
+            if not match:
+                raise ValueError(f"--require-scene wants WIDTHxHEIGHT, got {args.require_scene}")
+            wanted = (int(match[1]), int(match[2]))
+        if wanted is not None:
             folder = args.capture if args.capture.is_dir() else args.capture.parent
-            geometry = check_native(folder / "boot.log")
+            geometry = check_geometry(folder / "boot.log", *wanted)
         result = analyze(args.capture, args.start, args.count, shutter=args.shutter)
-        if args.require_native:
+        if wanted is not None:
             for window in result.values():
                 window["geometry"] = geometry
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:

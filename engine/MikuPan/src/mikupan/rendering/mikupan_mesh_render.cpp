@@ -88,9 +88,11 @@ static MikuPan_MeshBuffers0x82 g_mesh_buffers_0x82 = {0};
 static MikuPan_MeshBuffers0x2  g_mesh_buffers_0x2  = {0};
 #endif
 
+#ifndef MIKUPAN_VITA_GPU_SKINNING
 static unsigned int        g_skin_palette_buffer = 0;
 static unsigned long long  g_skin_palette_uploaded_hash = 0;
 static int                 g_skin_palette_valid = 0;
+#endif
 
 static void MikuPan_BindSkinPalette(void)
 {
@@ -101,6 +103,12 @@ static void MikuPan_BindSkinPalette(void)
         return;
     }
 
+#ifdef MIKUPAN_VITA_GPU_SKINNING
+    /* GXM has no vertex storage buffer: the palette rides in the vertex default
+     * uniform buffer, so hand the CPU pointer + hash straight to the backend and
+     * skip the storage-buffer upload entirely. */
+    MikuPan_GPUSetSkinPalette(pal, bones, MikuPan_SkinPaletteHash());
+#else
     if (g_skin_palette_buffer == 0)
     {
         g_skin_palette_buffer = MikuPan_GPUCreateBuffer(
@@ -119,6 +127,7 @@ static void MikuPan_BindSkinPalette(void)
     }
 
     MikuPan_GPUSetVertexStorageBuffer(g_skin_palette_buffer);
+#endif
 }
 
 static int MikuPan_GetMeshRenderMode()
@@ -1526,6 +1535,18 @@ static void ExpandIndexedActor(MikuPan_MeshCacheEntry *e, float *uvs)
 }
 #endif
 
+/// True while a backend that indexes a fixed bone palette (GXM) is skinning in
+/// the vertex stage for the pass being drawn. Only such backends set a bone cap,
+/// so desktop behaviour is unchanged.
+static inline bool MikuPan_VertexStageSkinningActive(void)
+{
+    return MikuPan_GpuSkinMaxBones() > 0 &&
+           MikuPan_GpuSkinningEnabled() != 0 &&
+           !MikuPan_IsShadowPassActive() &&
+           !MikuPan_IsShadowReceiverPassActive() &&
+           !MikuPan_IsMirrorReflectionPass();
+}
+
 u_int *MikuPan_TryCharacterRun(u_int *vuvn, u_int *first, bool post)
 {
     const int type = ((const unsigned char *)first)[13];
@@ -1997,6 +2018,7 @@ void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUH
     int cache_on   = MikuPan_CanUseMeshCacheForCurrentPass();
     const int cache_kind = MikuPan_CurrentPassCacheKind();
     MikuPan_MeshCacheEntry *cache_entry = NULL;
+    const void *bind_data = nullptr;
     int need_static_upload = 0;
     int cache_hit = 0;
 
@@ -2005,6 +2027,13 @@ void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUH
         cache_entry = MikuPan_MeshCache_Lookup(pPUHead, sgd_top_addr, pipeline_type, cache_kind);
         if (cache_entry == NULL)
         {
+            // A failed gather must not leave an empty entry for the next frame.
+            if (is_skin)
+            {
+                bind_data = MikuPan_SkinBindData();
+                if (!bind_data)
+                    return;
+            }
             cache_entry = MikuPan_MeshCache_Insert(pPUHead, sgd_top_addr, pipeline_type, cache_kind);
             need_static_upload = 1;
             MikuPan_PerfMeshCacheMissNew();
@@ -2045,9 +2074,13 @@ void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUH
     MikuPan_BindVAO(cache_on ? cache_entry->vao : pipeline->vao);
     MikuPan_PerfEnd(PERF_SECT_SC_VAO, vao_start);
 
-    if (is_skin)
+    if (is_skin && (!cache_on || need_static_upload))
     {
-        const void *bind_data = MikuPan_SkinBindData();
+        /* Only the static upload consumes the gathered bind-pose records. On a
+         * cache hit they already live in the entry's VBO, and rebuilding them
+         * here cost one 64 B memcpy plus two list probes per vertex per pass. */
+        if (!bind_data)
+            bind_data = MikuPan_SkinBindData();
         if (bind_data == NULL)
         {
             return;
@@ -2058,12 +2091,9 @@ void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUH
             pipeline->buffers[0].attributes[0].stride;
         if (cache_on)
         {
-            if (need_static_upload)
-            {
-                int old_context = MikuPan_PerfSetUploadContext(MIKUPAN_PERF_UPLOAD_MESH0X2_GPU_BIND);
-                MikuPan_MeshCache_UploadVbo(cache_entry, 0, bind_bytes, bind_data);
-                MikuPan_PerfSetUploadContext(old_context);
-            }
+            int old_context = MikuPan_PerfSetUploadContext(MIKUPAN_PERF_UPLOAD_MESH0X2_GPU_BIND);
+            MikuPan_MeshCache_UploadVbo(cache_entry, 0, bind_bytes, bind_data);
+            MikuPan_PerfSetUploadContext(old_context);
         }
         else
         {
@@ -2074,9 +2104,9 @@ void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUH
         }
     }
 #ifdef __vita__
-    else if (!hidden_tick)
+    else if (!is_skin && !hidden_tick)
 #else
-    else
+    else if (!is_skin)
 #endif
     {
         if (cache_on)

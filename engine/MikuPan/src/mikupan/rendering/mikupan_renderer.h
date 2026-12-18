@@ -212,6 +212,16 @@ void MikuPan_RenderWorldUntexturedTriangles3D(const sceVu0FVECTOR* vertices, int
 void MikuPan_RenderBoundingBox(sceVu0FVECTOR* vertices);
 void MikuPan_RenderCameraDebug(void);
 void MikuPan_RenderSprite(MikuPan_Rect src, MikuPan_Rect dst, u_char r, u_char g, u_char b, u_char a, MikuPan_TextureInfo* texture_info);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+/// YUV420p movie quad: `y_info` carries the luma plane (its width/height drive
+/// the half-texel inset), `u_texture`/`v_texture` the two half-size chroma
+/// planes. Same rect, aspect mapping, fade colour and 2D state as
+/// MikuPan_RenderSprite; the conversion runs in MOVIE_YUV_SHADER.
+void MikuPan_RenderMovieSprite(MikuPan_Rect src, MikuPan_Rect dst,
+                               u_char r, u_char g, u_char b, u_char a,
+                               MikuPan_TextureInfo* y_info,
+                               unsigned int u_texture, unsigned int v_texture);
+#endif
 int MikuPan_CapturePauseScreen(u_int addr);
 int MikuPan_RenderPauseScreen(u_int addr, u_char r, u_char g, u_char b, u_char a);
 int MikuPan_GetPauseScreenCaptureTexture(u_int addr, unsigned int *texture_id, int *width, int *height);
@@ -588,6 +598,42 @@ const MikuPan_ShadowDebugInfo *MikuPan_GetShadowDebugInfo(void);
 void         MikuPan_ShadowDebugProbeTexture(void);
 void         MikuPan_ShadowDebugRecordCasterMeshType(int mesh_type);
 void         MikuPan_ShadowDebugRecordReceiverMeshType(int mesh_type);
+
+/// ----- Opt-in Vita dynamic shadows ---------------------------------------
+/// The port's PS2 projector shadow re-emits the room as receiver geometry and
+/// starts a new scene for every caster, which on SGX543 means a full
+/// colour+depth tile reload of the 960x544 scene per caster. These modes keep
+/// the player's shadow only, with exactly one caster pass per frame that runs
+/// before the scene opens, so the scene is never split.
+///
+///   0 OFF          - nothing (port default)
+///   1 PLAYER_FAST  - Miku's shadow, 128x128 R8 (16 KiB)
+///   2 PLAYER_SHARP - Miku's shadow, 256x256 R8 (64 KiB)
+enum
+{
+    MIKUPAN_SHADOW_MODE_OFF = 0,
+    MIKUPAN_SHADOW_MODE_PLAYER_FAST = 1,
+    MIKUPAN_SHADOW_MODE_PLAYER_SHARP = 2,
+};
+
+/// Select a mode; also sets the enabled flag and the R8 silhouette size.
+void MikuPan_SetShadowMode(int mode);
+int  MikuPan_GetShadowMode(void);
+/// Side length of the silhouette map a mode uses, 0 for an unknown mode.
+int  MikuPan_ShadowModeResolution(int mode);
+/// 1 when room (non-player) casters may run. Player-only modes return 0.
+int  MikuPan_ShadowRoomCastersEnabled(void);
+/// 1 when the player's caster pass runs before the scene opens.
+int  MikuPan_ShadowCasterDeferred(void);
+/// Marks the deferred silhouette map as freshly written (pre-pass).
+void MikuPan_ShadowCasterMarkReady(void);
+/// Consumes that mark: 1 once per frame, in DrawShadow.
+int  MikuPan_ShadowCasterTake(void);
+/// Rasterises the remembered player caster into the silhouette map. Called
+/// from MikuPan_BeginRenderedTick(), before the scene pass opens, so it
+/// costs one 16/64 KiB load+store instead of a 960x544 scene split.
+/// Returns 1 when the map was written.
+int  MikuPan_ShadowPlayerCasterPrePass(void);
 
 
 MIKUPAN_NAMESPACE_END

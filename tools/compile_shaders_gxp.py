@@ -27,6 +27,11 @@ OPAQUE_MUST_NOT_DISCARD.update({"heat_pair_f"})
 OPAQUE_MUST_NOT_DISCARD.update({
     "mesh_opaque_spot2du_f",
     "mesh_opaque_spot2su_f",
+    "mesh_opaque_spot3du_f",
+    "mesh_opaque_spot3su_f",
+    "postprocess_grade_f",
+    "movie_yuv_f",
+    "shadow_recv_f",
 })
 
 

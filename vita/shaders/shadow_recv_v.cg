@@ -1,3 +1,16 @@
+/*
+ * Shadow receiver decal.
+ *
+ * Drawn over room geometry that the player's silhouette projector touches, in
+ * the main 960x544 scene, with depth writes off and normal (src-alpha,
+ * one-minus-src-alpha) blending. It reuses the PS2 engine's receiver traversal
+ * (AssignShadow in graphics/graph3d/shadow.cpp), so it runs once per caster.
+ *
+ * Changes from the first version, all of them for SGX543:
+ *   - The NDC -> texture transform and the map's y flip are folded in here, so
+ *     the fragment stage no longer subtracts from 1.0 per pixel.
+ *   - z is expressed in [0,1] forward with the same fold.
+ */
 void main(
     float4 aPos : POSITION,
     uniform float4x4 uModel,
@@ -11,5 +24,11 @@ void main(
     float4 clip = mul(localPos, uMvp);
     clip.z = clip.z * 0.5f + clip.w * 0.5f;
     vPos = clip;
+
+    /* Projector space -> [0,1] texture space, with the map's y flipped because
+     * the silhouette target is stored top-down. w is passed through so the
+     * fragment stage can still divide for a perspective projector. */
     vShadowClip = mul(worldPos, uShadowMatrix);
+    vShadowClip = vShadowClip * float4(0.5f, -0.5f, 0.5f, 1.0f)
+                  + vShadowClip.w * float4(0.5f, 0.5f, 0.5f, 0.0f);
 }

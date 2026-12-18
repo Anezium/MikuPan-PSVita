@@ -180,13 +180,25 @@ static void options() {
 
 static std::vector<unsigned int> work;
 static void saves() {
+#ifdef MIKUPAN_VITA_QA
+    const auto cardRoot = currentRoot/"qa";
+    const auto ownerSave = currentRoot/MikuPanSave::NativeFolderName/"MikuPanSave1.dat";
+    const auto ownerAlbum = currentRoot/"BASLES-50821albm1"/"BASLES-50821albm1";
+    puttext(ownerSave,"public save");
+    puttext(ownerAlbum,"public album");
+    assert(!fs::exists(cardRoot));
+    assert(MikuPan_GetRelativePath("/../BASLES-50821zero0/MikuPanSave1.dat")
+           == cardRoot/MikuPanSave::NativeFolderName/"MikuPanSave1.dat");
+#else
+    const auto cardRoot = currentRoot;
+#endif
     work.resize(mc_album_size/4);
     mc_ctrl.work_addr = work.data();
     mc_ctrl.mode = MC_MODE_GAMESAVE;
     mc_ctrl.sel_file = 0;
     auto dir = MikuPan_RmlSaveLoadDirectory().lexically_normal();
-    assert(dir == (currentRoot/MikuPanSave::NativeFolderName/"").lexically_normal() ||
-           dir == (currentRoot/MikuPanSave::NativeFolderName).lexically_normal());
+    assert(dir == (cardRoot/MikuPanSave::NativeFolderName/"").lexically_normal() ||
+           dir == (cardRoot/MikuPanSave::NativeFolderName).lexically_normal());
     fs::create_directories(dir);
     auto slot = dir/"MikuPanSave1.dat";
     auto tmp = MikuPanSave::SaveTemporaryPath(slot), bak = MikuPanSave::SaveBackupPath(slot);
@@ -252,7 +264,7 @@ static void saves() {
     assert(MikuPan_RmlSaveLoadRead({slot}) && stage_wrk[1].best_shot==29);
     assert(!mcIsValidGameFileSize(mc_game_size-1));
     std::puts("PASS legacy stage records");
-    auto albumRoot = currentRoot/"album-test";
+    auto albumRoot = cardRoot/"album-test";
     auto sample = albumRoot/"test";
     putfile(sample,Bytes(67,63));
     unsigned char buf[95]{};
@@ -277,6 +289,7 @@ static void saves() {
     std::puts("PASS native album write, clear, read and compare");
     assert(tr==MikuPanSaveLoadSlotResult::InvalidSize && !shortRead);
     auto album = fs::path(MikuPan_GetRelativePath(mc_ctrl.rw.name));
+    assert(album.parent_path().parent_path()==cardRoot);
     auto prev = MikuPanSave::SaveBackupPath(album);
     auto next = MikuPanSave::SaveTemporaryPath(album);
     auto pristine = readfile(album);
@@ -335,5 +348,12 @@ int main() {
     print_layout();
     options();
     saves();
+#ifdef MIKUPAN_VITA_QA
+    auto save = readfile(currentRoot/MikuPanSave::NativeFolderName/"MikuPanSave1.dat");
+    auto album = readfile(currentRoot/"BASLES-50821albm1"/"BASLES-50821albm1");
+    assert(std::string(save.begin(),save.end())=="public save");
+    assert(std::string(album.begin(),album.end())=="public album");
+    std::puts("PASS private test card isolated from public album and saves");
+#endif
     album_name::check();
 }

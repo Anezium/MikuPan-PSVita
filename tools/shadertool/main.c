@@ -82,7 +82,9 @@ static int compile_one(const char *name, shark_type type)
         {
             for (int i = 0; i < out->diagnosticCount; ++i)
             {
-                log_line("  diag[%d]: %s", out->diagnostics[i].level,
+                const SceShaccCgSourceLocation *loc = out->diagnostics[i].location;
+                log_line("  diag[%d] L%u:%u: %s", out->diagnostics[i].level,
+                         loc ? loc->lineNumber : 0u, loc ? loc->columnNumber : 0u,
                          out->diagnostics[i].message ? out->diagnostics[i].message : "(null)");
             }
         }
@@ -176,6 +178,16 @@ static const ShaderSpec kShaders[] = {
     {"mesh_opaque_spot2su_f", SHARK_FRAGMENT_SHADER},
     {"mesh_cutout_spot2su_f", SHARK_FRAGMENT_SHADER},
     {"postprocess_f",        SHARK_FRAGMENT_SHADER},
+    {"mesh_opaque_spot3du_f", SHARK_FRAGMENT_SHADER},
+    {"mesh_cutout_spot3du_f", SHARK_FRAGMENT_SHADER},
+    {"mesh_opaque_spot3su_f", SHARK_FRAGMENT_SHADER},
+    {"mesh_cutout_spot3su_f", SHARK_FRAGMENT_SHADER},
+    {"postprocess_grade_f",  SHARK_FRAGMENT_SHADER},
+    {"movie_yuv_f",          SHARK_FRAGMENT_SHADER},
+    {"mesh_0x2_skin_v",      SHARK_VERTEX_SHADER},
+    {"mesh_0xA_skin_v",      SHARK_VERTEX_SHADER},
+    {"mesh_0x2_skin_par_v",  SHARK_VERTEX_SHADER},
+    {"mesh_0xA_skin_par_v",  SHARK_VERTEX_SHADER},
 };
 
 int main(void)

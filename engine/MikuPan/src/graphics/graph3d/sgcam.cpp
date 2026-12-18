@@ -466,6 +466,50 @@ static inline int ClipBoxNeon(sceVu0FVECTOR *__restrict ed, const sceVu0FVECTOR 
     const uint32x2_t flags = vpmax_u32(failed, edges);
     return (vget_lane_u32(flags, 0) >> 31) ? -1 : (vget_lane_u32(flags, 1) != 0);
 }
+
+/* The clip_value pass of CheckBoundingBox and CheckModelBoundingBox runs
+ * through the whole mirror reflection walk, where SetClipValue() narrowed
+ * the acceptance window and the scalar path below ran eight corners through
+ * two glm_mat4_mulv products each. This keeps ClipBoxNeon's register
+ * transforms and plane tests; only the divided coordinates stay scalar,
+ * with BoundClipQ's exact x * (1/w) arithmetic (a correctly rounded
+ * reciprocal), so the min/max window test that follows sees bit-identical
+ * values. ed receives the same edge-space corners the scalar loop wrote.
+ * The return value is the scalar clip1 != 0 decision: every corner failed
+ * the same plane on the same side. As in ClipBoxNeon, only bit 31 of the
+ * accumulated masks participates (the failed-plane side), so the unsigned
+ * max reduces the six side flags with one shift. */
+int ClipBoxValueNeon(sceVu0FVECTOR *ed, const sceVu0FVECTOR *corners,
+                     sceVu0FVECTOR *div)
+{
+    const auto model = vld1q_f32_x4(work_matrix_0[0]);
+    const auto edge  = vld1q_f32_x4(work_matrix_1[0]);
+    uint32x4_t all_pos = vdupq_n_u32(~0u);
+    uint32x4_t all_neg = vdupq_n_u32(~0u);
+    for (int i = 0; i < 8; ++i)
+    {
+        const float32x4_t v = vld1q_f32(corners[i]);
+        const float32x4_t p = ClipTransformNeon(model, v);
+        vst1q_f32(ed[i], ClipTransformNeon(edge, v));
+        const float32x4_t w = vdupq_lane_f32(vget_high_f32(p), 1);
+        const uint32x4_t failed = vcagtq_f32(p, w);
+        const uint32x4_t bits = vreinterpretq_u32_f32(p);
+        all_pos = vandq_u32(all_pos, vbicq_u32(failed, bits));
+        all_neg = vandq_u32(all_neg, vandq_u32(failed, bits));
+        const float px = vgetq_lane_f32(p, 0);
+        const float py = vgetq_lane_f32(p, 1);
+        const float pz = vgetq_lane_f32(p, 2);
+        const float pw = vgetq_lane_f32(p, 3);
+        const float r = 1.0f / pw;
+        div[i][0] = px * r;
+        div[i][1] = py * r;
+        div[i][2] = pz * r;
+        div[i][3] = pw;
+    }
+    const uint32x4_t outside = vorrq_u32(all_pos, all_neg);
+    const uint32x2_t o = vorr_u32(vget_low_u32(outside), vget_high_u32(outside));
+    return (vget_lane_u32(vpmax_u32(o, o), 0) >> 31) != 0;
+}
 #endif
 
 #if SG_CLIP_NEON && !CGLM_ARM64
@@ -476,17 +520,43 @@ __attribute__((noinline))
 static void asm_1__CheckBoundingBox(sceVu0FMATRIX m0, sceVu0FMATRIX m1,
                                     sceVu0FMATRIX lw)
 {
+    /* Every bounding-box check of one camera pass passes the same m0 and m1
+     * (the clip view and SgCMtx); only lw changes per node. The shared m0 * m1
+     * product is therefore recomputed only when an input actually changed,
+     * and a hit restores the cached bytes, so work_matrix_1 holds exactly
+     * what a recompute would have written for every later reader. Other
+     * writers of the row in between (the shadow skinning pair, the mirror
+     * perspective matrix) are unaffected: this call always rewrites it. */
+    static sceVu0FMATRIX cached_m0, cached_m1, cached_out;
+    static int cached_valid = 0;
+    const int shared_same = cached_valid &&
+        memcmp(cached_m0, m0, sizeof(cached_m0)) == 0 &&
+        memcmp(cached_m1, m1, sizeof(cached_m1)) == 0;
 #if SG_CLIP_NEON && !CGLM_ARM64
     const auto view = vld4q_f32(m0[0]);
     ClipMatMulNeon(view, lw, work_matrix_0);
+    if (shared_same)
+    {
+        memcpy(work_matrix_1, cached_out, sizeof(work_matrix_1));
+        return;
+    }
     ClipMatMulNeon(view, m1, work_matrix_1);
 #else
     sceVu0FVECTOR *wk0 = work_matrix_0;// in [vf4:vf7]
     sceVu0FVECTOR *wk1 = work_matrix_1;// in [vf8:vf11]
 
     glm_mat4_mul(m0, lw, wk0);
+    if (shared_same)
+    {
+        memcpy(work_matrix_1, cached_out, sizeof(work_matrix_1));
+        return;
+    }
     glm_mat4_mul(m0, m1, wk1);
 #endif
+    memcpy(cached_m0, m0, sizeof(cached_m0));
+    memcpy(cached_m1, m1, sizeof(cached_m1));
+    memcpy(cached_out, work_matrix_1, sizeof(cached_out));
+    cached_valid = 1;
 }
 
 int CheckBoundingBox(u_int *prim)
@@ -531,6 +601,12 @@ int CheckBoundingBox(u_int *prim)
 
     if (clip_value_check != 0)
     {
+#if SG_CLIP_NEON
+        if (ClipBoxValueNeon(ed, pvec, tmpvec))
+        {
+            return 0;
+        }
+#else
         clip1 = 0x3f;
 
         for (i = 0; i < 8; i++, pvec++)
@@ -542,6 +618,7 @@ int CheckBoundingBox(u_int *prim)
         {
             return 0;
         }
+#endif
 
         ymax_flg = 1;
         ymin_flg = 1;

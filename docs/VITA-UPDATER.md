@@ -36,8 +36,11 @@ No game files, settings or save data are sent.
   highest compatible version in the ten most recent releases wins.
 * Package the approved LiveArea files. Run
   `python3 -B tools/audit_vita_release.py --eu build-vita` before publishing.
-  The updater and the audit share a fixed list of VPK members. Adding, removing
-  or renaming files requires a migration plan for earlier clients.
+  Clients on `v1.1.0`/`v1.1.1` expect the original 102-file VPK inventory;
+  `v1.2.0` embeds its 10 new GXM shaders in `eboot.bin` to remain 100%
+  compatible with `v1.1.x` clients while introducing safe dynamic inventory
+  validation (`shaders/*.gxp`, `resources/**`, `sce_sys/livearea/contents/*`)
+  for `v1.2.0+` upgrades.
 * Before uploading, run the [offline upgrade test](../REBUILD.md#selected-host-checks)
   with the previous and candidate VPKs to verify installation and rollback.
 * Provide matching source with every binary. Keep the game data and Japanese

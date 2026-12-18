@@ -13,7 +13,7 @@ import tempfile
 import warnings
 import zipfile
 
-from audit_vita_release import allowed, check_names, parse_sfo
+from audit_vita_release import allowed, parse_sfo
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET = "Project-Zero-EU-25th.vpk"
@@ -23,12 +23,10 @@ API = "https://github.com/Anezium/MikuPan-PSVita/releases/download"
 
 def compile_test(directory, sanitize):
     out = directory / "check"
-    subprocess.run(["python3", "-B", ROOT / "tools/audit_vita_release.py",
-                    "--update-list", directory / "update_files.inc"], check=True)
     flags = os.getenv("UPDATER_TEST_FLAGS")
     if not flags:
         flags = subprocess.check_output(
-            ["pkg-config", "--cflags", "--libs", "jsoncpp", "libzip", "libcurl", "libavutil"], text=True)
+            ["pkg-config", "--cflags", "--libs", "jsoncpp", "libzip", "libcurl", "libavutil", "zlib"], text=True)
     update = ROOT / "vita/update"
     command = [os.getenv("CXX", "c++"), "-std=c++20", "-g", "-O1", "-I", directory, "-I", update,
                "-Wall", "-Wextra", ROOT / "tools/test_vita_updater.cpp", update / "github.cpp",
@@ -68,10 +66,13 @@ def read_vpk(path):
     if not 1024 <= path.stat().st_size <= 32 * 1024 * 1024:
         raise ValueError(f"Unexpected download size for {path}")
     with zipfile.ZipFile(path) as archive:
-        errors = check_names(archive.namelist(), "EU")
-        if errors or sum(entry.file_size for entry in archive.infolist()) > 64 * 1024 * 1024:
-            raise ValueError(f"Invalid EU VPK inventory for {path} {errors}")
-        files = {name: archive.read(name) for name in allowed("EU")}
+        names = archive.namelist()
+        if (len(names) > 512 or len(set(n.lower() for n in names)) != len(names)
+                or any(not n or n.startswith("/") or "\\" in n or ":" in n
+                       or any(p in ("", ".", "..") for p in n.split("/")) for n in names)
+                or sum(entry.file_size for entry in archive.infolist()) > 64 * 1024 * 1024):
+            raise ValueError(f"Invalid EU VPK inventory for {path}")
+        files = {name: archive.read(name) for name in names}
     sfo = parse_sfo(files[SFO])
     if sfo.get("TITLE_ID") != "PZEROEU01" or not re.fullmatch(r"[0-9]{2}\.[0-9]{2}", sfo["APP_VER"]):
         raise ValueError(f"Unexpected title or version in {path}")
@@ -84,8 +85,7 @@ def exercise_upgrade(work, test, current, candidate):
     available, new = read_vpk(candidate)
     if available <= installed or new["eboot.bin"] == old["eboot.bin"]:
         raise ValueError("The candidate needs a higher APP_VER and a new executable")
-    for payload in old, new:
-        payload["sce_sys/package/head.bin"] = b"system-owned"
+    old["sce_sys/package/head.bin"] = b"system-owned"
     app = work / "app"
     for name, data in old.items():
         dest = app / name
@@ -98,8 +98,8 @@ def exercise_upgrade(work, test, current, candidate):
     feed = [dict(tag_name=tag, prerelease=True, draft=False, assets=[asset])]
     (work / "feed").write_text(json.dumps(feed), encoding="utf-8")
     # Each changed file is backed up and then placed. Fail the very last move.
-    moves = 2 * sum(old[name] != data for name, data in new.items())
-    for mode, fail_at, expected in [("rollback", moves, old), ("success", 0, new)]:
+    moves = sum(1 if name not in old else 2 * (old[name] != data) for name, data in new.items())
+    for mode, fail_at, expected in [("rollback", moves, old), ("success", 0, {**old, **new})]:
         subprocess.run([test, candidate.resolve(), "feed", mode, str(fail_at), str(installed),
                         str(available)], cwd=work, check=True)
         assert not (work / "scratch").exists()
@@ -193,13 +193,48 @@ def exercise(work, test):
     for bad in [b"bad executable", old["eboot.bin"]]:
         package({**new, "eboot.bin": bad})
         run("invalid")
-    for name in ("../outside", "ux0:data/evil", "shaders\\bad.gxp"):
-        package({k if k != absent else name: v for k, v in new.items()})
+    for name in ("../outside", "ux0:data/evil", "shaders\\bad.gxp", "sce_sys/package/head.bin",
+                 "shaders/bad.txt", "evil.bin", "shaders/sub/nested.gxp", "shaders/UNTEX_v.gxp",
+                 "/resources/file", "resources//file", "resources/../outside", "resources/./file",
+                 "resources/file/", "resources/missing/file", "resources/file\x7f", "resources/é",
+                 "resources/" + "a" * 220, "sce_sys/livearea/contents/sub/x.png",
+                 "sce_sys/livearea/contents/x.bin", "resources/file."):
+        package({**new, name: b"bad"})
         run("invalid")
+    for required in ("eboot.bin", SFO):
+        package({k: v for k, v in new.items() if k != required})
+        run("invalid")
+    package({**new, "resources/empty": b""})
+    run("invalid")
+    package({**new, **{f"resources/extra{i}": b"x" for i in range(513 - len(new))}})
+    run("invalid")
+    link = work / "app/resources/link"
+    link.symlink_to(work / "data", target_is_directory=True)
+    package({**new, "resources/link/outside": b"escape"})
+    run("invalid")
+    assert not (work / "data/outside").exists()
+    link.unlink()
     package(new, link=absent)
     run("invalid")
     package(new, duplicate=True)
     run("invalid")
+
+    # Omitted optional files stay installed. Each extra file costs one rename.
+    future = {**new, "shaders/future_extra_f.gxp": b"shader", "resources/lang/pt.po": b"text",
+              "resources/rml/future.rml": b"markup", "sce_sys/livearea/contents/extra.png": b"icon"}
+    del future["resources/lang/de.po"]
+    package(future)
+    future_moves = sum(1 if name not in old else 2 * (old[name] != data)
+                       for name, data in future.items())
+    for index in range(1, future_moves + 1):
+        run("rollback", fail_at=index)
+    run("success")
+    assert inventory(work / "app") == {**old, **future}
+    for name in future.keys() - old.keys():
+        (work / "app" / name).unlink()
+    for name in old:
+        (work / "app" / name).write_bytes(old[name])
+
     package(new)
     run("success")
     assert inventory(work / "app") == {**old, **new}
@@ -208,8 +243,8 @@ def exercise(work, test):
         (work / "app" / name).write_bytes(old[name])
     (work / "app" / absent).unlink()
     run("broken-rollback", fail_at=7)
-    assert (work / "scratch/old-101").read_bytes() == old["eboot.bin"]
-    print(f"PASS {checks} updater cases, including all 7 failed moves and retained recovery files")
+    assert any(p.read_bytes() == old["eboot.bin"] for p in (work / "scratch").glob("old-*"))
+    print(f"PASS {checks} updater cases, including rollback at every move and retained recovery files")
 
 
 def main():

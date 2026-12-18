@@ -56,7 +56,9 @@ class VitaShaderTest(unittest.TestCase):
             self.assertFalse(self.shaders[name]["discard"], name)
         for name in ("mesh_cutout_spot_f", "mesh_cutout_spot2_f", "sprite_cutout_f",
                       "mesh_cutout_spot2du_f",
-                      "mesh_cutout_spot2su_f"):
+                      "mesh_cutout_spot2su_f",
+                      "mesh_cutout_spot3du_f",
+                      "mesh_cutout_spot3su_f"):
             self.assertTrue(self.shaders[name]["discard"], name)
 
     def shader_interface(self, name):
@@ -71,11 +73,17 @@ class VitaShaderTest(unittest.TestCase):
             param = binary[pos + ptr:].split(b"\0", 1)[0].decode("ascii")
             self.assertNotIn(param, params)
             if kind == 0:
-                expected_slot = {"aPos": 0, "aNormal": 4, "aUV": 8, "aColor": 12}[param]
+                if "skin" in name:
+                    expected_slot = {"aBonePos0": 0, "aBonePos1": 4, "aBoneNorm0": 8, "aBoneNorm1": 12, "aUV": 16}[param]
+                else:
+                    expected_slot = {"aPos": 0, "aNormal": 4, "aUV": 8, "aColor": 12}[param]
                 self.assertEqual((layout, length, slot), (4, 1, expected_slot), param)
                 params[param] = ("attribute", 1)
             elif kind == 2:
-                self.assertEqual((layout, length, slot), (4, 1, 0), param)
+                expected_unit = {"uTexture": 0, "uAuxTexture": 1, "uAuxTexture2": 2}.get(param, 0)
+                if name == "shadow_recv_f" and param == "uAuxTexture":
+                    expected_unit = 0
+                self.assertEqual((layout, length, slot), (4, 1, expected_unit), param)
                 params[param] = ("sampler2D", 1)
             else:
                 self.assertIn(kind, (1, 17), param)
@@ -168,6 +176,39 @@ class VitaShaderTest(unittest.TestCase):
     def test_post_variants(self):
         self.assertEqual(self.shader_interface("untex_positive_f"), {})
         self.assertEqual(self.shader_interface("postprocess_invert128_f"), {"uTexture": ("sampler2D", 1)})
+        self.assertEqual(self.shader_interface("postprocess_grade_f"),
+                         {"uGrade": ("float4", 1), "uTexture": ("sampler2D", 1)})
+        self.assertEqual(self.shader_interface("movie_yuv_f"),
+                         {"uMovieYuv": ("half4", 1), "uMovieYuvCoef": ("half4", 1),
+                          "uTexture": ("sampler2D", 1), "uAuxTexture": ("sampler2D", 1),
+                          "uAuxTexture2": ("sampler2D", 1)})
+        self.assertEqual(self.shader_interface("shadow_recv_f"),
+                         {"uParams0": ("float4", 1), "uAuxTexture": ("sampler2D", 1)})
+
+    def test_three_spot_specialized_uniforms(self):
+        expected = {"uFog": ("float4", 1), "uFogColor": ("half4", 1),
+                    "uBwAlpha": ("half4", 1), "uTexture": ("sampler2D", 1)}
+        for suffix in ("Pos", "Dir", "Diff", "Spec", "Int"):
+            kind = "float4" if suffix in ("Pos", "Int") else "half4"
+            expected["uSpot" + suffix] = (kind, 3)
+        for name in self.shaders:
+            match = re.fullmatch(r"mesh_(opaque|cutout)_spot3([ds])u_f", name)
+            if match:
+                fields = expected.copy()
+                if match[2] == "d":
+                    del fields["uSpotSpec"]
+                self.assertEqual(self.shader_interface(name), fields, name)
+
+    def test_skin_vertex_inputs(self):
+        for name in ("mesh_0x2_skin_v", "mesh_0xA_skin_v", "mesh_0x2_skin_par_v", "mesh_0xA_skin_par_v"):
+            expected = {k: ("attribute", 1) for k in ("aBonePos0", "aBonePos1", "aBoneNorm0", "aBoneNorm1", "aUV")}
+            blocks = {"uMvp": 4, "uView": 4, "uFog": 1, "uAmbient": 1, "uLightCounts": 1,
+                      "uParDir": 3, "uParDiffuse": 3, "uParSpecular": 3, "uParHalfway": 3,
+                      "uBoneRows": 256, "uSkinParams": 1}
+            if "_par_" not in name:
+                blocks.update(uPointPos=3, uPointDiffuse=3, uPointSpecular=3, uPointPower=3)
+            expected.update({k: ("float4", c) for k, c in blocks.items()})
+            self.assertEqual(self.shader_interface(name), expected, name)
 
     def test_negative_uniforms(self):
         self.assertEqual(self.shader_interface("postprocess_negative_f"),
@@ -183,9 +224,9 @@ class VitaShaderTest(unittest.TestCase):
         program = r"""
 #include <cmath>
 #include <cstdio>
-enum Fs { FS_POSTPROCESS, FS_POSTPROCESS_FAST, FS_POSTPROCESS_NEGATIVE, UNSET };
+enum Fs { FS_POSTPROCESS, FS_POSTPROCESS_FAST, FS_POSTPROCESS_NEGATIVE, FS_POSTPROCESS_GRADE, UNSET };
 struct Block { int uPadFlags[4],uFlags2[4]; float uParams0[4],uParams1[4],uScreenNegative[4]; };
-void select_fs(const Block& g_uniforms, bool g_negative_ready, Fs* out_fs) {
+void select_fs(const Block& g_uniforms, bool g_negative_ready, bool g_grade_ready, Fs* out_fs) {
 """ + branch + r"""
 }
 int main() {
@@ -193,18 +234,23 @@ int main() {
     const auto hi=[](float v){return std::nextafter(v, INFINITY);};
     const float grade[]={lo(.995f), .995f, lo(1.f), 1.f, hi(1.f), 1.005f, hi(1.005f)};
     const float alpha[]={0.f, lo(.001f), .001f, hi(.001f), 1.f};
-    for(int bits=0;bits<16;bits++) for(float a:alpha)
+    for(int bits=0;bits<32;bits++) for(float a:alpha)
     for(float br:grade) for(float gamma:grade) for(float con:grade) {
         Block g{};
         g.uPadFlags[0]=bits&1; g.uFlags2[0]=(bits>>1)&1; g.uFlags2[1]=(bits>>2)&1;
         g.uScreenNegative[3]=a; g.uParams0[2]=br; g.uParams0[3]=gamma; g.uParams1[2]=con;
         const auto neutral=[](float v){return v>=.995f && v<=1.005f;};
+        const bool neg_ready = (bits & 8) != 0;
+        const bool grade_ready = (bits & 16) != 0;
         Fs expected=FS_POSTPROCESS, actual=UNSET;
         if(!(bits&7) && neutral(gamma) && neutral(con)) {
             if(a<=.001f && neutral(br)) expected=FS_POSTPROCESS_FAST;
-            if(a>.001f && br==1.f && (bits&8)) expected=FS_POSTPROCESS_NEGATIVE;
+            else if(a>.001f && br==1.f && neg_ready) expected=FS_POSTPROCESS_NEGATIVE;
         }
-        select_fs(g, bits&8, &actual);
+        if(expected==FS_POSTPROCESS && grade_ready && !(bits&7) && a<=.001f) {
+            expected=FS_POSTPROCESS_GRADE;
+        }
+        select_fs(g, neg_ready, grade_ready, &actual);
         if(actual!=expected) {
             std::fprintf(stderr,"flags=%d alpha=%.9g brightness=%.9g gamma=%.9g contrast=%.9g got=%d want=%d\n",
                          bits,a,br,gamma,con,actual,expected);

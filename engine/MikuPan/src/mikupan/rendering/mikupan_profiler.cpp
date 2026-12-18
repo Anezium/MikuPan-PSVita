@@ -311,6 +311,8 @@ const char *MikuPan_PerfDiagSkinRejectName(int reason)
     {
         case MIKUPAN_PERF_SKIN_REJECT_UNSUPPORTED_VTYPE: return "unsupported_vtype";
         case MIKUPAN_PERF_SKIN_REJECT_MESH_TYPE: return "mesh_type";
+        case MIKUPAN_PERF_SKIN_REJECT_MIRROR_PASS: return "mirror_pass";
+        case MIKUPAN_PERF_SKIN_REJECT_BONE_LIMIT: return "bone_limit";
         case MIKUPAN_PERF_SKIN_REJECT_GPU_DISABLED: return "gpu_disabled";
         case MIKUPAN_PERF_SKIN_REJECT_SHADOW_PASS: return "shadow_pass";
         case MIKUPAN_PERF_SKIN_REJECT_RECEIVER_PASS: return "receiver_pass";

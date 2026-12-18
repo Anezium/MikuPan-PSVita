@@ -134,8 +134,8 @@ static string fragment(bool cutout, string suffix) {
 static void uniforms(const SceGxmProgram &p, const void *buf) {
     const auto &u = g_uniforms;
     const auto &l = g_lights;
-    const bool world = string(p.name).find("mesh_0xA_") == 0;
-    const bool pair = string(p.name).find("_spot2") != string::npos;
+    const bool world = string(p.name).find("mesh_0xA_") == 0 || string(p.name).find("_skin") != string::npos;
+    const bool pair = string(p.name).find("_spot2") != string::npos || string(p.name).find("_spot3") != string::npos;
     const int par = std::clamp(l.uParCount[0], 0, 3), point = std::clamp(l.uPointCount[0], 0, 3);
     for (const auto &f : p.fields) {
         const string n = f.name;
@@ -189,6 +189,7 @@ static void uniforms(const SceGxmProgram &p, const void *buf) {
                 else assert(false);
             }
         }
+        else if (n == "uBoneRows" || n == "uSkinParams") { continue; }
         else {
             count = 4 * (n.find("uPar") == 0 ? par : point);
             if (n == "uParDir") memcpy(tmp, l.uParDir, sizeof(l.uParDir));
@@ -262,7 +263,7 @@ static void combinations() {
     struct Spots { int n; bool specular; const char *suffix; };
     const Spots spots[] = {
         {0, false, "fast"}, {2, false, "spot2du"}, {1, true, "spot1"},
-        {2, true, "spot2su"}, {3, true, "spot"}
+        {2, true, "spot2su"}, {3, false, "spot3du"}, {3, true, "spot3su"}
     };
     for (auto s : spots) for (auto d : directional) for (bool cut : {false, true}) {
         g_textures[1].has_cutout = cut;
@@ -287,6 +288,12 @@ static void combinations() {
         mesh_draw(shape, "diff", "spot2", true);
         g_textures[1].has_cutout = false;
         mesh_draw(shape, "diff", "spot2");
+        auto l3 = lighting(2, 3);
+        lights(l3);
+        mesh_draw(shape, "diff", "spot");
+        g_textures[1].has_cutout = true;
+        mesh_draw(shape, "diff", "spot", true);
+        lights(l);
         MikuPan_GPUSetInt("uBlackWhiteMode", 0);
         g_textures[1].has_cutout = true;
         l.uPointCount[0] = 1;
@@ -296,7 +303,7 @@ static void combinations() {
         l.uParCount[0] = 4;
         l.uSpotCount[0] = 4;
         lights(l);
-        mesh_draw(shape, "", "spot", true);
+        mesh_draw(shape, "", "spot3du", true);
         l.uParCount[0] = -1;
         l.uPointCount[0] = -1;
         l.uSpotCount[0] = -1;
@@ -483,8 +490,14 @@ static void shadows() {
         mesh_draw(shape, "par", "spot2du");
         if (shape != 2) {
             g_current_shader = shape ? MESH_0xA_SKINNED_SHADER : MESH_0x2_SKINNED_SHADER;
-            mesh_draw(shape, "par", "spot2du");
-            g_current_shader = shaders[shape];
+            g_vaos[g_bound_vao].pipeline_type = SKIN_POSITION4X2_NORMAL4X2_UV2;
+            draw(shape ? "mesh_0xA_skin_par_v" : "mesh_0x2_skin_par_v", fragment(false, "spot2du"));
+            auto lp = l;
+            lp.uPointCount[0] = 1;
+            lights(lp);
+            draw(shape ? "mesh_0xA_skin_v" : "mesh_0x2_skin_v", fragment(false, "spot2du"));
+            lights(l);
+            mesh(shape);
         }
         MikuPan_GPUSetRenderState3DMirror();
         MikuPan_GPUSetInt("uMirrorSurfacePass", 1);
@@ -576,7 +589,8 @@ static void program_failures() {
     }
     for (auto &p : programs) {
         const string n = p.name;
-        const bool vs = n.find("mesh_0x") == 0 && n != vertex(0) && n != vertex(1) && n != vertex(2);
+        const bool vs = n.find("mesh_0x") == 0 && n.find("_skin") == string::npos &&
+                        n != vertex(0) && n != vertex(1) && n != vertex(2);
         if (!vs && n.find("_spot2") == string::npos) continue;
         const bool flat = n.find("flat") != string::npos, cut = n.find("cutout") != string::npos;
         const bool generic_pair = n.find("_spot2_f") != string::npos;
@@ -601,7 +615,8 @@ static void program_failures() {
             fixture();
             if (i == -2) fault.unloaded = n;
             else if (i == -1) fault.patch = n;
-            else {
+            else if (n == "uBoneRows" || n == "uSkinParams") { continue; }
+        else {
                 fault.missing_in = n;
                 fault.missing = p.fields[i].name;
             }

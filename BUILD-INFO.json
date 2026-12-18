@@ -6,8 +6,8 @@
     "zlib": "1.3.2",
     "zstd": "1.5.7"
   },
-  "base_engine": "3327e5e2a727497a3c16bd72530f9a5e3fe7e7df",
-  "base_port": "df8ff08da03a629ea50406c8ab1a10a778807829",
+  "base_engine": "4941f5c67d6f7eeaa428bb775c93ba62d6c984da",
+  "base_port": "08023d1abb55efc1aa64064b06d0e5a8a7a3be9b",
   "compiler": "arm-vita-eabi-g++ (GNU Tools for ARM Embedded Processors) 15.2.0",
   "dependencies": {
     "cglm": "144d1e7c29b3b0c6dede7917a0476cc95248559c",
@@ -19,13 +19,13 @@
     "rmlui": "2230d1a6e8e0848ed87a5761e2a5160b2a175ba4",
     "spdlog": "486b55554f11c9cccc913e11a87085b2a91f706f"
   },
-  "note": "Release EU source for v1.1.1 Beta (APP_VER 01.11). Includes borderless ad0 LiveArea, Night 1 mirror fix, unified 3D/2D LRU texture eviction, and native PlayStation auto-updater with release-note summaries.",
+  "note": "Release EU source for v1.2.0 Beta (APP_VER 01.20). Includes runtime 3D Resolution, opt-in zero-split Dynamic Shadows, half-res mirror + 3-spot shaders (~55.5 FPS), GPU YUV420p FMVs (-3.42 MiB VRAM), float32 grade shader, parallel monochrome light prepass, 10 embedded GXM shaders (102-file VPK compatible with v1.1.x auto-updater), and future-proof safe dynamic updater.",
   "packages": {
-    "eu": "6b26ecfa93f32f60bd7372d98802dfefb9cb40e325d1ea1b37fdd39c309a06a2"
+    "eu": "d9be5b4c4f1da6472b2da1de5b7c3f623ae7d05e80b7ab211c09656a44eec83d"
   },
-  "source_version": "8c81204516d253afebd602c1fee6facb3a7d3333666eb4a8b165b2e6f5debfcb",
+  "source_version": "5fb4c65a5d38004f18dfba48ebc0482caa6da87b3a20a083793abd4fca2d1b41",
   "updater": {
-    "APP_VER": "01.11",
+    "APP_VER": "01.20",
     "curl-mbedtls": "8.23.0-1",
     "libzip": "1.11.4",
     "mbedtls": "3.6.5-1"

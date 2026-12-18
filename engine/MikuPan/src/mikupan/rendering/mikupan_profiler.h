@@ -487,6 +487,11 @@ typedef enum
     MIKUPAN_PERF_SKIN_REJECT_WEIGHTED_POS_LIST_MISS,
     MIKUPAN_PERF_SKIN_REJECT_WEIGHTED_NRM_LIST_MISS,
     MIKUPAN_PERF_SKIN_REJECT_LEGACY_PREPASS,
+    /* The mirror reflection folds the flip into the model matrix, which the
+     * world-space bone palette never sees. */
+    MIKUPAN_PERF_SKIN_REJECT_MIRROR_PASS,
+    /* blocksm exceeds the backend program's bone palette (GXM MAX_BONES). */
+    MIKUPAN_PERF_SKIN_REJECT_BONE_LIMIT,
     MIKUPAN_PERF_SKIN_REJECT_COUNT
 } MikuPan_PerfSkinRejectReason;
 

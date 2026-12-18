@@ -37,14 +37,15 @@ def generate(work):
         + section(sprite, "typedef enum MikuPan_ScreenCopySample", "} MikuPan_ScreenCopySample;")
         + "} MikuPan_ScreenCopySample;\n"
         + section(sprite, "#define MIKUPAN_SCREEN_COPY_DIRTY_BOXES", 'extern "C"')
-        + section(gpu, "static uint32_t g_texture_write_serial =", "static LastCopy g_last_copy;")
+        + section(gpu, "static uint32_t g_texture_write_serial =", "/* --- Planar YUV420p")
+        + section(gpu, "struct LastCopy", "static LastCopy g_last_copy;")
         + "static LastCopy g_last_copy;\n"
     )
     api = (
         section(gpu, 'extern "C" int MikuPan_VitaGpuIsSceneTargetActive(', "\n}")
         + "}\n"
         + section(gpu, 'extern "C" unsigned int MikuPan_VitaGpuTextureWriteSerial(',
-                  "unsigned int MikuPan_GPUCreateBuffer(")
+                  "unsigned int MikuPan_GPUGetRequestedSceneWidth(")
         + section(gpu, 'extern "C" void MikuPan_VitaGpuNoteGridWrite(', "\n}")
         + "}\n"
         + section(gpu, "static bool GridReadTiles(", "\n#endif\n\nvoid MikuPan_GPUCopyTexture(")

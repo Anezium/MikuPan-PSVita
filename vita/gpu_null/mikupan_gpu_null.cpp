@@ -250,6 +250,10 @@ extern "C" void MikuPan_VitaGpuUploadTextureRGBA8Opaque(unsigned int id, int wid
 unsigned int MikuPan_GPUGetSceneWidth(void) { return g_scene_w; }
 unsigned int MikuPan_GPUGetSceneHeight(void) { return g_scene_h; }
 int MikuPan_GPUGetSceneMSAA(void) { return g_scene_msaa; }
+/* The null backend has no 3D Resolution presets: it renders nothing, so
+ * the requested size is always the one it already holds. */
+unsigned int MikuPan_GPUGetRequestedSceneWidth(void) { return g_scene_w; }
+unsigned int MikuPan_GPUGetRequestedSceneHeight(void) { return g_scene_h; }
 
 unsigned int MikuPan_GPUCreateBuffer(unsigned int size, MikuPan_GPUBufferKind kind)
 {
@@ -477,6 +481,12 @@ void MikuPan_GPUBindTextureSlot(int slot, unsigned int texture_id)
 
 unsigned int MikuPan_GPUGetBoundTexture0(void) { return g_bound_tex0; }
 void MikuPan_GPUSetVertexStorageBuffer(unsigned int buffer_id) { (void)buffer_id; }
+void MikuPan_GPUSetSkinPalette(const void *palette, int bones, unsigned long long hash)
+{
+    (void)palette;
+    (void)bones;
+    (void)hash;
+}
 
 void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
 {

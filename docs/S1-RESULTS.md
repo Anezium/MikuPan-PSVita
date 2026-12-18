@@ -31,7 +31,7 @@ Built out-of-tree at `~/vita-j0/fatal-frame/build/vita-us`:
 
 ## 3. Lane V Gate Summary (Real PS Vita Hardware, Asset-Free)
 
-Tested on physical PS Vita (Title ID `FFVSUS001`, `ATTRIBUTE2=12`), with `0` `psp2core-*` crash dumps before and after the session.
+Tested on physical PS Vita (`192.168.1.23`, Title ID `FFVSUS001`, `ATTRIBUTE2=12`), with `0` `psp2core-*` crash dumps before and after the session.
 
 | Gate | Requirement | Measured Result on Real PS Vita | Verdict |
 |---|---|---|---|

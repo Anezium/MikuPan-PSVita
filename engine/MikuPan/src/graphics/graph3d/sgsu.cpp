@@ -275,9 +275,16 @@ void CalcVertexBuffer(u_int *prim)
 
 extern int MikuPan_IsShadowPassActive(void);
 extern int MikuPan_IsShadowReceiverPassActive(void);
+extern int MikuPan_IsMirrorReflectionPass(void);
 
 static int g_gpu_skin_enabled = 1;
 static int g_gpu_weighted_skin_enabled = 1;
+/* Backend ceiling on the bone count of one draw (0 = unlimited). GXM sets it
+ * to the length of its vertex-uniform bone palette. */
+static int g_gpu_skin_max_bones = 0;
+/* Whether the most recent SkinPrepare* attempt failed because of that ceiling.
+ * SkinReset() clears it so it never leaks across packets. */
+static int g_skin_reject_bone_limit = 0;
 static int g_skin_mode = 0;
 static int g_skin_vcount = 0;
 static int g_skin_vtype = 0;
@@ -305,6 +312,7 @@ static VERTEXLIST *g_skin_weighted_normal_list = NULL;
 static void SkinReset(void)
 {
     g_skin_mode = 0;
+    g_skin_reject_bone_limit = 0;
     g_skin_vcount = 0;
     g_skin_vtype = 0;
     g_skin_mesh_b0 = 0;
@@ -349,7 +357,19 @@ static int SkinAllowed(void)
 {
     return g_gpu_skin_enabled
         && !MikuPan_IsShadowPassActive()
-        && !MikuPan_IsShadowReceiverPassActive();
+        && !MikuPan_IsShadowReceiverPassActive()
+#ifdef __vita__
+        /* On Vita viewProj is not flipped per-model in the reflection pass,
+         * so vertex-stage skinning would draw the character unmirrored. */
+        && !MikuPan_IsMirrorReflectionPass()
+#endif
+        ;
+}
+
+/* The palette holds more bones than the backend program can index. */
+static int SkinBoneLimitHit(void)
+{
+    return g_gpu_skin_max_bones > 0 && g_skin_palette_bones > g_gpu_skin_max_bones;
 }
 
 static int SkinAllowedForMeshType(int mtype)
@@ -385,9 +405,19 @@ static int SkinGpuRejectReason(int mesh_allowed, int weighted, int prepare_faile
     {
         return MIKUPAN_PERF_SKIN_REJECT_RECEIVER_PASS;
     }
+#ifdef __vita__
+    if (MikuPan_IsMirrorReflectionPass())
+    {
+        return MIKUPAN_PERF_SKIN_REJECT_MIRROR_PASS;
+    }
+#endif
     if (weighted && !g_gpu_weighted_skin_enabled)
     {
         return MIKUPAN_PERF_SKIN_REJECT_WEIGHTED_DISABLED;
+    }
+    if (g_skin_reject_bone_limit)
+    {
+        return MIKUPAN_PERF_SKIN_REJECT_BONE_LIMIT;
     }
     if (prepare_failed)
     {
@@ -522,6 +552,12 @@ static int SkinPreparePlain(u_int *loop_prim, int vnum, int vtype)
         SkinReset();
         return 0;
     }
+    if (SkinBoneLimitHit())
+    {
+        SkinReset();
+        g_skin_reject_bone_limit = 1;
+        return 0;
+    }
 
     g_skin_mode = vtype;
     return 1;
@@ -620,6 +656,12 @@ static int SkinPrepareWeighted(u_int *loop_prim, int vnum, int vtype)
     {
         g_skin_weighted_fail_reason = MIKUPAN_PERF_SKIN_REJECT_WEIGHTED_PREP_FAILED;
         SkinReset();
+        return 0;
+    }
+    if (SkinBoneLimitHit())
+    {
+        SkinReset();
+        g_skin_reject_bone_limit = 1;
         return 0;
     }
 
@@ -923,6 +965,21 @@ void MikuPan_SetGpuWeightedSkinningEnabled(int enabled)
     {
         SkinReset();
     }
+}
+
+void MikuPan_SetGpuSkinMaxBones(int bones)
+{
+    g_gpu_skin_max_bones = bones > 0 ? bones : 0;
+    if (g_gpu_skin_max_bones == 0 || SkinBoneLimitHit())
+    {
+        SkinReset();
+        g_skin_reject_bone_limit = SkinBoneLimitHit();
+    }
+}
+
+int MikuPan_GpuSkinMaxBones(void)
+{
+    return g_gpu_skin_max_bones;
 }
 
 int MikuPan_SkinMode(void)

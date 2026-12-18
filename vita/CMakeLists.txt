@@ -28,23 +28,30 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND MIKUPAN_PLATFORM STREQUAL "vita"
 endif()
 option(MIKUPAN_VITA_GRID_READ_DEPTH_ONLY "Do not force a depth store for read-only screen-copy grids" ON)
 option(MIKUPAN_VITA_PERF_PROFILE "Per-draw, per-sprite and per-mesh timers" ${_default_perf_profile})
-option(MIKUPAN_VITA_COMPACT_SCENE "Render the GXM scene at 576x320" OFF)
-set(_default_native_scene OFF)
-if(MIKUPAN_PLATFORM STREQUAL "vita" AND MIKUPAN_GPU_BACKEND STREQUAL "gxm"
-   AND NOT MIKUPAN_VITA_COMPACT_SCENE)
-    set(_default_native_scene ON)
+# 3D Resolution is a runtime setting now: renderer.vita_render_res in
+# mikupan.ini, selectable in Options. These options only pick the preset a
+# fresh configuration starts with.
+option(MIKUPAN_VITA_COMPACT_SCENE "Start with the compact 576x320 3D Resolution preset (same as MIKUPAN_VITA_RENDER_RES_DEFAULT=3)" OFF)
+set(_default_vita_render_res 0)
+if(MIKUPAN_VITA_COMPACT_SCENE)
+    set(_default_vita_render_res 3)
 endif()
-option(MIKUPAN_VITA_NATIVE_SCENE "Render the GXM scene at the Vita display size (960x544)" ${_default_native_scene})
-if(MIKUPAN_VITA_COMPACT_SCENE AND MIKUPAN_VITA_NATIVE_SCENE)
-    message(FATAL_ERROR "Select only one GXM scene size: compact or native")
+set(MIKUPAN_VITA_RENDER_RES_DEFAULT "${_default_vita_render_res}" CACHE STRING
+    "Default 3D Resolution preset for a fresh mikupan.ini: 0 native 960x544, 1 balanced 768x448, 2 performance 672x384, 3 compact 576x320")
+if(NOT MIKUPAN_VITA_RENDER_RES_DEFAULT MATCHES "^[0-3]$")
+    message(FATAL_ERROR "MIKUPAN_VITA_RENDER_RES_DEFAULT must be 0, 1, 2 or 3, got '${MIKUPAN_VITA_RENDER_RES_DEFAULT}'")
 endif()
+option(MIKUPAN_VITA_NATIVE_SCENE "Present the picture at the full 960x544 display (the GXM scene size is a runtime setting)" ON)
 option(MIKUPAN_VITA_RENDER_LTO "Use VitaSDK link-time optimization for the GXM render path" ${_default_render_lto})
 option(MIKUPAN_VITA_GRID_TILE_COPY "Refresh only changed tiles after an isolated parts grid" ON)
 option(MIKUPAN_VITA_SHORT_MESH_VS "Use specialised vertex programs for meshes without point lights" ON)
 option(MIKUPAN_VITA_MESH_REFRESH "Revalidate persistent mesh buffers after lighting changes" ON)
+option(MIKUPAN_VITA_GPU_SKINNING
+    "Skin 0x2/0xA character meshes in the GXM vertex stage, with the bone palette in the vertex default uniform buffer" OFF)
 option(MIKUPAN_VITA_INDEX_ACTORS "Share exact weighted vertices within a character draw" OFF)
 option(MIKUPAN_VITA_PACKED_PRESETS "Interleave immutable preset geometry in the GXM cache" OFF)
 option(MIKUPAN_VITA_EXTEND_PRESET_RUNS "Merge adjacent preset layouts with identical render state" OFF)
+option(MIKUPAN_VITA_QA "Private playthrough aids and a separate test memory card" OFF)
 set(MIKUPAN_SANITIZE "" CACHE STRING "Host sanitizers, e.g. address,undefined")
 set(FFV_DEPS_DIR "$ENV{HOME}/vita-j0/fatal-frame/deps" CACHE PATH "Out-of-tree pinned dependency cache")
 set(MIKUPAN_VITA_LIVEAREA_DIR "$ENV{HOME}/vita-j0/fatal-frame/livearea" CACHE PATH "Out-of-tree LiveArea art, one subfolder per region (eu/, us/)")
@@ -287,11 +294,8 @@ if(MIKUPAN_PLATFORM STREQUAL "vita" AND MIKUPAN_GPU_BACKEND STREQUAL "gxm")
     if(NOT MIKUPAN_VITA_SHORT_MESH_VS)
         set_property(SOURCE "${FFV_GPU_BACKEND_SRC}" APPEND PROPERTY COMPILE_DEFINITIONS MIKUPAN_VITA_BASE_MESH_VS=1)
     endif()
-    if(MIKUPAN_VITA_COMPACT_SCENE)
-        set_property(SOURCE "${FFV_GPU_BACKEND_SRC}" APPEND PROPERTY COMPILE_DEFINITIONS MIKUPAN_VITA_COMPACT_SCENE=1)
-    elseif(MIKUPAN_VITA_NATIVE_SCENE)
-        set_property(SOURCE "${FFV_GPU_BACKEND_SRC}" "${UPSTREAM_ROOT}/src/mikupan/mikupan_utils.cpp"
-                     APPEND PROPERTY COMPILE_DEFINITIONS MIKUPAN_VITA_NATIVE_SCENE=1)
+    if(NOT MIKUPAN_VITA_NATIVE_SCENE)
+        message(FATAL_ERROR "MIKUPAN_VITA_NATIVE_SCENE=OFF is no longer supported: the picture is always fitted to the 960x544 display. Lower the 3D Resolution at runtime instead.")
     endif()
 else()
     set(FFV_GPU_BACKEND_SRC "${CMAKE_CURRENT_SOURCE_DIR}/gpu_null/mikupan_gpu_null.cpp")
@@ -304,6 +308,33 @@ add_library(${ENGINE_LIB} STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/stubs/bake_stub.cpp"
 )
 add_dependencies(${ENGINE_LIB} mikupan_version engine_data_headers)
+
+if(MIKUPAN_PLATFORM STREQUAL "vita" AND MIKUPAN_GPU_BACKEND STREQUAL "gxm")
+    # Keep one shader inventory for generation, dependency tracking and VPK exclusion.
+    set(_audit_script "${PORT_ROOT}/tools/audit_vita_release.py")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_audit_script}")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${_audit_script}" --list-embedded-shaders
+        OUTPUT_VARIABLE _embedded_gxp OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    list(TRANSFORM _embedded_gxp PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/shaders/")
+    set(_embedded_inc "${GENERATED_DIR}/embedded_gxp_shaders.inc")
+    add_custom_command(OUTPUT "${_embedded_inc}"
+        COMMAND "${Python3_EXECUTABLE}" -B "${_audit_script}" --root "${PORT_ROOT}"
+                --embed-shaders "${_embedded_inc}"
+        DEPENDS "${_audit_script}" ${_embedded_gxp}
+        VERBATIM)
+    target_sources(${ENGINE_LIB} PRIVATE "${_embedded_inc}")
+
+    # Presentation always fits the picture into the 960x544 display, whatever
+    # size the 3D scene is rendered at. mikupan_utils.cpp needs the flag for
+    # its half-pixel rounding case in MikuPan_ConvertScreenToNDCCoord, which
+    # only exists when it is set, so define it for the whole library rather
+    # than for one source.
+    target_compile_definitions(${ENGINE_LIB} PUBLIC MIKUPAN_VITA_NATIVE_SCENE=1)
+    target_compile_definitions(${ENGINE_LIB} PUBLIC MIKUPAN_VITA_RENDER_RES_DEFAULT=${MIKUPAN_VITA_RENDER_RES_DEFAULT})
+    if(MIKUPAN_VITA_GPU_SKINNING)
+        target_compile_definitions(${ENGINE_LIB} PUBLIC MIKUPAN_VITA_GPU_SKINNING=1)
+    endif()
+endif()
 
 set_source_files_properties(${ENGINE_LEGACY_CXX_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-fpermissive;-Wno-narrowing;-Wno-write-strings;-fms-extensions"
@@ -384,6 +415,13 @@ add_executable(${HOST_EXEC_NAME}
     "${UPSTREAM_ROOT}/src/mikupan/io/mikupan_disc_image.cpp"
 )
 add_dependencies(${HOST_EXEC_NAME} mikupan_version engine_data_headers)
+if(MIKUPAN_VITA_QA)
+    if(NOT MIKUPAN_PLATFORM STREQUAL "vita" OR NOT MIKUPAN_REGION STREQUAL "EU")
+        message(FATAL_ERROR "The private test preset requires the EU Vita port")
+    endif()
+    target_compile_definitions(${ENGINE_LIB} PRIVATE MIKUPAN_VITA_QA=1)
+    target_compile_definitions(${HOST_EXEC_NAME} PRIVATE MIKUPAN_VITA_QA=1)
+endif()
 
 target_compile_definitions(${HOST_EXEC_NAME} PRIVATE
     MIKUPAN_NAMESPACE=Engine${MIKUPAN_REGION}
@@ -488,7 +526,7 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
                 "${UPSTREAM_ROOT}/sdk/sce/libvu0.cpp"
                 "${UPSTREAM_ROOT}/src/mikupan/mikupan_memory.cpp"
                 "${UPSTREAM_ROOT}/src/mikupan/gameplay/mikupan_graph3d_compat.cpp")
-            foreach(_unit gra3d libsg sgcam sgdma sglib sglight sgsu sgsup shadow)
+            foreach(_unit gra3d libsg sgcam sgdma sglib sglight sg_lightpool sgsu sgsup shadow)
                 list(APPEND _render_lto_sources "${UPSTREAM_ROOT}/src/graphics/graph3d/${_unit}.cpp")
             endforeach()
             foreach(_unit accessory mdlact mime motion)
@@ -517,17 +555,11 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
     set(VITA_VERSION "01.00")
     set(_port_version "1.00")
     if(MIKUPAN_REGION STREQUAL "EU")
-        set(VITA_VERSION "01.11")
-        # APP_VER 01.11 is displayed as 1.1.1. Use the same version for comparisons.
+        set(VITA_VERSION "01.20")
+        # APP_VER 01.20 is displayed as 1.2.0. Use the same version for comparisons.
         string(REGEX REPLACE "^0?([0-9]+)\\.([0-9])([0-9])$" "\\1.\\2.\\3" _port_version "${VITA_VERSION}")
-        if(MIKUPAN_GPU_BACKEND STREQUAL "gxm")
-            add_custom_command(OUTPUT "${GENERATED_DIR}/update_files.inc"
-                COMMAND "${Python3_EXECUTABLE}" -B "${PORT_ROOT}/tools/audit_vita_release.py"
-                        --update-list "${GENERATED_DIR}/update_files.inc"
-                DEPENDS "${PORT_ROOT}/tools/audit_vita_release.py"
-                VERBATIM)
-            target_sources(${HOST_EXEC_NAME} PRIVATE update/package.cpp update/github.cpp
-                update/dialog.cpp "${GENERATED_DIR}/update_files.inc")
+        if(MIKUPAN_GPU_BACKEND STREQUAL "gxm" AND NOT MIKUPAN_VITA_QA)
+            target_sources(${HOST_EXEC_NAME} PRIVATE update/package.cpp update/github.cpp update/dialog.cpp)
             target_compile_definitions(${HOST_EXEC_NAME} PRIVATE MIKUPAN_VITA_UPDATER=1
                 MIKUPAN_UPDATE_VERSION="${VITA_VERSION}")
             target_compile_definitions(${ENGINE_LIB} PRIVATE MIKUPAN_VITA_UPDATER=1)
@@ -545,6 +577,9 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
                 SceNet_stub SceNetCtl_stub SceAppMgr_stub SceRtc_stub SceSysmodule_stub)
         endif()
     endif()
+    if(MIKUPAN_VITA_QA)
+        string(APPEND _port_version " QA")
+    endif()
     set_property(SOURCE "${UPSTREAM_ROOT}/src/mikupan/ui/mikupan_rml_title.cpp"
                  APPEND PROPERTY COMPILE_DEFINITIONS MIKUPAN_VITA_PORT_VERSION="${_port_version}")
     set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
@@ -552,6 +587,7 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
     set(_vpk_extra_files "")
     if(MIKUPAN_GPU_BACKEND STREQUAL "gxm")
         file(GLOB _gxp_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.gxp")
+        list(REMOVE_ITEM _gxp_files ${_embedded_gxp})
         foreach(_gxp IN LISTS _gxp_files)
             get_filename_component(_gxp_name "${_gxp}" NAME)
             list(APPEND _vpk_extra_files FILE "${_gxp}" "shaders/${_gxp_name}")

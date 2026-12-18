@@ -20,10 +20,18 @@ typedef struct MikuPan_StartupConfig {
     int perf_log_period;
     int frame_trace;
     int gpu_scene_markers;
+    /* Worker threads for the SG light prepass: 0, 1 or 2. */
+    int light_pool_workers;
     unsigned int finder_skip_mask;
     char data_dir[256];
     char census_path[256];
 } MikuPan_StartupConfig;
+
+/* Engine-side: set how many cores may shade the light prepass. Clamped to
+ * 0..2 and applied before the first colour/monochrome transition. */
+void MikuPan_SetSgLightPoolWorkers(int workers);
+/* Backend-side: defer GPU skinning toggle to the next MikuPan_GPUBeginFrame. */
+void MikuPan_VitaRequestGpuSkinning(int enabled);
 
 void MikuPan_DiagInit(void);
 void MikuPan_VitaMigrateUserData(const char *old_root, const char *new_root);

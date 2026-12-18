@@ -4,6 +4,7 @@
  * deferred resource reclamation. */
 
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_config.h"
 #include "mikupan/mikupan_vita_finder_diag.h"
 #include "mikupan/rendering/mikupan_baked_texture.h"
 #include "mikupan/rendering/mikupan_gpu.h"
@@ -90,6 +91,7 @@ extern "C" int MikuPan_NullGpuWriteCensusCsv(const char *path)
 MIKUPAN_NAMESPACE_BEGIN
 
 void MikuPan_SetShadowEnabled(int enabled);
+void MikuPan_SetShadowMode(int mode);
 
 static constexpr int kDispW = 960;
 static constexpr int kDispH = 544;
@@ -896,6 +898,21 @@ static void LogFinderSceneWindow(bool finder_up, uint32_t frame)
 }
 
 /* --- Shaders -------------------------------------------------------------- */
+#include "embedded_gxp_shaders.inc"
+
+static const unsigned char *FindEmbeddedGxp(const char *name, size_t *out_size)
+{
+    for (const auto &shader : kEmbeddedGxpShaders)
+    {
+        if (strcmp(name, shader.name) == 0)
+        {
+            *out_size = shader.size;
+            return shader.data;
+        }
+    }
+    return nullptr;
+}
+
 enum GxmVsId
 {
     VS_CLEAR = 0,
@@ -920,8 +937,31 @@ enum GxmVsId
     VS_MESH_0x2_DIFFF,
     VS_MESH_0xA_DIFFF,
     VS_MESH_0x12_DIFFF,
+    /* Vertex-stage skinning. Appended after all non-skin VS ids so
+     * FastMeshVertex() arithmetic and the short-VS validation loop stay
+     * independent of these optional programs. */
+    VS_MESH_0x2_SKIN,
+    VS_MESH_0xA_SKIN,
+    VS_MESH_0x2_SKIN_PAR,
+    VS_MESH_0xA_SKIN_PAR,
     VS_COUNT
 };
+
+/* Program-side bone palette length: float4 uBoneRows[VS_SKIN_MAX_BONES * 4].
+ * 64 bones x 64 B = 4 KiB fits every character skeleton in the game. */
+static constexpr int VS_SKIN_MAX_BONES = 64;
+
+static inline bool IsSkinVS(GxmVsId id)
+{
+    return id == VS_MESH_0x2_SKIN || id == VS_MESH_0xA_SKIN ||
+           id == VS_MESH_0x2_SKIN_PAR || id == VS_MESH_0xA_SKIN_PAR;
+}
+
+static inline bool IsWorldSpaceMeshVS(GxmVsId id)
+{
+    return id == VS_MESH_0xA || id == VS_MESH_0xA_PAR || id == VS_MESH_0xA_PARF ||
+           id == VS_MESH_0xA_DIFF || id == VS_MESH_0xA_DIFFF || IsSkinVS(id);
+}
 
 static inline bool IsMeshVS(GxmVsId id)
 {
@@ -986,6 +1026,14 @@ enum GxmFsId
     FS_HEAT_PAIR,
     FS_UNTEX_POSITIVE,
     FS_POSTPROCESS_INVERT128,
+    /* Three-spot and grade specialisations. Appended so every existing
+     * identifier keeps its index in g_fs_progs / g_fs_params. */
+    FS_MESH_OPAQUE_SPOT3DU,
+    FS_MESH_CUTOUT_SPOT3DU,
+    FS_MESH_OPAQUE_SPOT3SU,
+    FS_MESH_CUTOUT_SPOT3SU,
+    FS_POSTPROCESS_GRADE,
+    FS_MOVIE_YUV,
     FS_COUNT
 };
 
@@ -1005,7 +1053,11 @@ static const char *kVsNames[VS_COUNT] = {
     "mesh_0x12_diff_v",
     "mesh_0x2_diffflat_v",
     "mesh_0xA_diffflat_v",
-    "mesh_0x12_diffflat_v"
+    "mesh_0x12_diffflat_v",
+    "mesh_0x2_skin_v",
+    "mesh_0xA_skin_v",
+    "mesh_0x2_skin_par_v",
+    "mesh_0xA_skin_par_v"
 };
 
 static const char *kFsNames[FS_COUNT] = {
@@ -1022,7 +1074,13 @@ static const char *kFsNames[FS_COUNT] = {
     "heat_particle_color_f",
     "heat_pair_f",
     "untex_positive_f",
-    "postprocess_invert128_f"
+    "postprocess_invert128_f",
+    "mesh_opaque_spot3du_f",
+    "mesh_cutout_spot3du_f",
+    "mesh_opaque_spot3su_f",
+    "mesh_cutout_spot3su_f",
+    "postprocess_grade_f",
+    "movie_yuv_f"
 };
 
 struct LoadedProgram
@@ -1069,6 +1127,13 @@ struct VsParams
     GxmUniformParam uPointDiffuse;
     GxmUniformParam uPointSpecular;
     GxmUniformParam uPointPower;
+    /* clear_v's depth value; resolved once so the per-scene clear quad does
+     * not call sceGxmProgramFindParameterByName. */
+    GxmUniformParam uClearZ;
+    /* Vertex-stage skinning only. uBoneRows covers
+     * VS_SKIN_MAX_BONES * 4 vec4; uSkinParams.x carries 4*(bones-1). */
+    GxmUniformParam uBoneRows;
+    GxmUniformParam uSkinParams;
 };
 
 struct FsParams
@@ -1076,6 +1141,9 @@ struct FsParams
     GxmUniformParam uClearColor;
     int tex0_unit = -1;
     int tex1_unit = -1;
+    int tex2_unit = -1;
+    GxmUniformParam uMovieYuv;
+    GxmUniformParam uMovieYuvCoef;
     GxmUniformParam uFog;
     GxmUniformParam uFogColor;
     GxmUniformParam uParams0;
@@ -1110,6 +1178,7 @@ struct FsParams
     GxmUniformParam uSpot0Spec;
     GxmUniformParam uSpot0Pow;
     GxmUniformParam uSpot0Int;
+    GxmUniformParam uGrade;
 };
 
 static LoadedProgram g_vs_progs[VS_COUNT];
@@ -1119,7 +1188,12 @@ static bool g_finder_dither_boost_ready = false;
 static bool g_solid_color_ready = false;
 static bool g_spot2_ready = false;
 static bool g_color_spots_ready = false;
+static bool g_spot3_ready = false;
+static bool g_color_spots3_ready = false;
+static bool g_grade_ready = false;
 static bool g_sprite_cutout_ready = false;
+static bool g_movie_yuv_ready = false;
+static bool g_skin_par_ready = false;
 static bool g_negative_ready = false;
 static bool g_band_ready = false;
 static VsParams g_vs_params[VS_COUNT];
@@ -1157,37 +1231,43 @@ static SceGxmFragmentProgram *g_fp_mru = nullptr;
 static bool LoadGxpFile(const char *name, LoadedProgram *out)
 {
     char path[160];
-    FILE *f = nullptr;
-    snprintf(path, sizeof(path), "app0:shaders/%s.gxp", name);
-    f = fopen(path, "rb");
-    if (!f)
+    snprintf(path, sizeof(path), "ux0:data/MikuPan/shaders/%s.gxp", name);
+    FILE *f = fopen(path, "rb");
+    size_t sz = 0;
+    const unsigned char *data = f ? nullptr : FindEmbeddedGxp(name, &sz);
+    // Only disk programs own a heap allocation. Embedded programs live with eboot.
+    void *buf = nullptr;
+    if (!data)
     {
-        snprintf(path, sizeof(path), "ux0:data/MikuPan/shaders/%s.gxp", name);
-        f = fopen(path, "rb");
-    }
-    if (!f)
-    {
-        MikuPan_DiagLog("GXM: failed to open shader %s.gxp", name);
-        return false;
-    }
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz <= 0)
-    {
+        if (!f)
+        {
+            snprintf(path, sizeof(path), "app0:shaders/%s.gxp", name);
+            f = fopen(path, "rb");
+        }
+        if (!f)
+        {
+            MikuPan_DiagLog("GXM: failed to open shader %s.gxp", name);
+            return false;
+        }
+        const long length = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+        if (length <= 0 || fseek(f, 0, SEEK_SET) != 0)
+        {
+            fclose(f);
+            return false;
+        }
+        sz = (size_t)length;
+        buf = malloc(sz);
+        if (!buf || fread(buf, 1, sz, f) != sz)
+        {
+            free(buf);
+            fclose(f);
+            return false;
+        }
         fclose(f);
-        return false;
+        data = (const unsigned char *)buf;
     }
-    void *buf = malloc((size_t)sz);
-    if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz)
-    {
-        free(buf);
-        fclose(f);
-        return false;
-    }
-    fclose(f);
 
-    const SceGxmProgram *prog = (const SceGxmProgram *)buf;
+    const SceGxmProgram *prog = (const SceGxmProgram *)data;
     int rc = sceGxmShaderPatcherRegisterProgram(g_patcher, prog, &out->patcher_id);
     if (rc != 0)
     {
@@ -1271,6 +1351,17 @@ static SceGxmVertexProgram *CreateVertexProgram(GxmVsId vs, int pipe_type)
         streams[0] = {32, SCE_GXM_INDEX_SOURCE_INDEX_32BIT};
         streams[1] = {8, SCE_GXM_INDEX_SOURCE_INDEX_32BIT};
         num_streams = (vs == VS_SHADOW_SIL || vs == VS_SHADOW_RECV || vs == VS_BBOX) ? 1 : 2;
+    }
+    else if (pipe_type == SKIN_POSITION4X2_NORMAL4X2_UV2)
+    {
+        AddAttr(prog, "aBonePos0", 0, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, attrs, &num_attrs);
+        AddAttr(prog, "aBonePos1", 0, 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, attrs, &num_attrs);
+        AddAttr(prog, "aBoneNorm0", 0, 32, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, attrs, &num_attrs);
+        AddAttr(prog, "aBoneNorm1", 0, 48, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, attrs, &num_attrs);
+        AddAttr(prog, "aUV", 1, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, attrs, &num_attrs);
+        streams[0] = {64, SCE_GXM_INDEX_SOURCE_INDEX_32BIT};
+        streams[1] = {8, SCE_GXM_INDEX_SOURCE_INDEX_32BIT};
+        num_streams = 2;
     }
 #ifdef MIKUPAN_VITA_PACKED_PRESETS
     else if (pipe_type == MIKUPAN_PACKED_PRESET_VAO)
@@ -1567,6 +1658,25 @@ static inline void MarkTextureWritten(unsigned int id)
         g_textures[id].write_serial = ++g_texture_write_serial;
 }
 
+/* --- Planar YUV420p movie ring ------------------------------------------- */
+static constexpr int kMovieYuvRingSlots = 5;
+
+struct MovieYuvRing
+{
+    bool ready = false;
+    int width = 0;
+    int height = 0;
+    int slot = 0;
+    unsigned int ids[kMovieYuvRingSlots][3] = {};
+};
+
+static MovieYuvRing g_movie_yuv_ring;
+
+/* Defaults: MPEG limited range BT.601 (every PS2 .pss movie). */
+static float g_movie_yuv[4] = {255.0f / 219.0f, -16.0f / 219.0f,
+                               255.0f / 224.0f, -128.0f / 224.0f};
+static float g_movie_yuv_coef[4] = {1.402f, 0.344136f, 0.714136f, 1.772f};
+
 /* The last MikuPan_GPUCopyTexture, with both textures' write serials as they
  * stood right after it. */
 struct LastCopy
@@ -1765,7 +1875,7 @@ static int g_logical_scene_h = 448;
 
 /* Bound pipeline/render state */
 static unsigned int g_bound_vao = 0;
-static unsigned int g_bound_tex[2] = {0, 0};
+static unsigned int g_bound_tex[3] = {0, 0, 0};
 static int g_current_shader = MESH_0x12_SHADER;
 static int g_shader_override = -1;
 static unsigned int g_shader_gen = 1;
@@ -1947,9 +2057,38 @@ struct UniformImage
     bool matrices_shadow_recv = false;
     const PackedSpots *spots = nullptr;
     uint32_t spots_gen = 0;
+    bool skin_valid = false;
+    uint64_t skin_hash = 0;
+    int skin_bones = 0;
 };
 static UniformImage g_vs_uni[VS_COUNT];
 static UniformImage g_fs_uni[FS_COUNT];
+
+/* Bone palette handed over by MikuPan_GPUSetSkinPalette() right before a
+ * skinned draw. skin_hash dedupes unchanged palettes across meshes of the
+ * same character in O(1) without scanning uBoneRows. */
+static const void *g_skin_palette = nullptr;
+static int g_skin_palette_bones = 0;
+static uint64_t g_skin_palette_hash = 0;
+
+int MikuPan_VitaGpuSkinning = 1;
+static int g_gpu_skin_available = 0;
+static int g_gpu_skin_pending = -1;
+
+static void ApplyGpuSkinningState(int enabled)
+{
+    MikuPan_VitaGpuSkinning = enabled ? 1 : 0;
+    const int on = g_gpu_skin_available && MikuPan_VitaGpuSkinning;
+    MikuPan_SetGpuSkinMaxBones(on ? VS_SKIN_MAX_BONES : 0);
+    MikuPan_SetGpuWeightedSkinningEnabled(on);
+    MikuPan_SetGpuSkinningEnabled(on);
+    MikuPan_DiagLog("GXM: gpu_skin=%d max_bones=%d", on, MikuPan_GpuSkinMaxBones());
+}
+
+extern "C" void MikuPan_VitaRequestGpuSkinning(int enabled)
+{
+    g_gpu_skin_pending = enabled ? 1 : 0;
+}
 
 static void *AllocUniformRing(size_t bytes)
 {
@@ -1989,6 +2128,7 @@ static bool InitUniformImage(UniformImage &u, const SceGxmProgram *prog)
     u.dirty = true;
     u.gpu_copy = nullptr;
     u.gens_valid = false;
+    u.skin_valid = false;
     return true;
 }
 
@@ -2115,6 +2255,45 @@ static inline bool UniCommit(UniformImage &u, bool fragment)
     return UploadUniformImage(u, fragment, bound);
 }
 
+#if defined(MIKUPAN_VITA_GPU_SKINNING)
+/* Vertex-stage skinning capability probe: verifies uBoneRows reflects
+ * VS_SKIN_MAX_BONES * 4 float4 entries and sceGxmSetUniformDataF accepts
+ * a full-length write before enabling GPU skinning. */
+static bool ProbeSkinUniforms(void)
+{
+    for (int i = VS_MESH_0x2_SKIN; i <= VS_MESH_0xA_SKIN_PAR && i < VS_COUNT; ++i)
+    {
+        const VsParams &vp = g_vs_params[i];
+        if (!g_vs_progs[i].program)
+            continue;
+        if (!vp.uBoneRows.p || !vp.uSkinParams.p)
+            return false;
+        if (sceGxmProgramParameterGetComponentCount(vp.uBoneRows.p) != 4)
+            return false;
+        if (sceGxmProgramParameterGetArraySize(vp.uBoneRows.p) <
+            (unsigned int)(VS_SKIN_MAX_BONES * 4))
+            return false;
+        if (sceGxmProgramParameterGetArraySize(vp.uSkinParams.p) < 1)
+            return false;
+    }
+
+    UniformImage &vu = g_vs_uni[VS_MESH_0x2_SKIN];
+    if (!vu.inited && !InitUniformImage(vu, g_vs_progs[VS_MESH_0x2_SKIN].program))
+        return false;
+    if (vu.image == nullptr || vu.size == 0)
+        return false;
+
+    static const float zeros[VS_SKIN_MAX_BONES * 16] = {};
+    const bool ok =
+        sceGxmSetUniformDataF(vu.image, g_vs_params[VS_MESH_0x2_SKIN].uBoneRows.p,
+                              0, VS_SKIN_MAX_BONES * 16, zeros) == 0 &&
+        sceGxmSetUniformDataF(vu.image, g_vs_params[VS_MESH_0x2_SKIN].uSkinParams.p,
+                              0, 4, zeros) == 0;
+    FreeUniformImage(vu);
+    return ok;
+}
+#endif /* MIKUPAN_VITA_GPU_SKINNING */
+
 static void ApplyViewportAndClip()
 {
     if (!g_in_scene || !g_ctx)
@@ -2221,7 +2400,9 @@ static void DrawClearQuad(bool clear_color, bool clear_depth)
     void *vbuf = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(g_ctx, &vbuf) == 0 && vbuf)
     {
-        const SceGxmProgramParameter *pz = sceGxmProgramFindParameterByName(g_vs_progs[VS_CLEAR].program, "uClearZ");
+        /* Resolved once at shader load; same parameter the name lookup
+         * returned, without the import call per clear. */
+        const SceGxmProgramParameter *pz = g_vs_params[VS_CLEAR].uClearZ.p;
         float z = 1.0f;
         if (pz)
             z_ok = sceGxmSetUniformDataF(vbuf, pz, 0, 1, &z) == 0;
@@ -2229,7 +2410,7 @@ static void DrawClearQuad(bool clear_color, bool clear_depth)
     void *fbuf = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(g_ctx, &fbuf) == 0 && fbuf)
     {
-        const SceGxmProgramParameter *pc = sceGxmProgramFindParameterByName(g_fs_progs[FS_CLEAR].program, "uClearColor");
+        const SceGxmProgramParameter *pc = g_fs_params[FS_CLEAR].uClearColor.p;
         float c[4] = {0.0f, 0.0f, 0.0f, (g_target == MIKUPAN_GPU_TARGET_SHADOW) ? 0.0f : 1.0f};
         if (pc)
             color_ok = sceGxmSetUniformDataF(fbuf, pc, 0, 4, c) == 0;
@@ -2492,6 +2673,7 @@ struct PackedSpots
     int count = 0;
     bool has_specular = false;
     bool color_fast = false;
+    bool color_fast3 = false;
     float pos[3][4] = {};
     float dir[3][4] = {};
     float diff[3][4] = {};
@@ -2500,11 +2682,13 @@ struct PackedSpots
     float intens[3][4] = {};
 };
 
-static bool CanUseColorSpots(const PackedSpots &spots)
+static bool CanUseColorSpots(const PackedSpots &spots, int n)
 {
     // Clamp the cone contribution to zero outside either light. This
-    // replaces the branch only for a finite nonnegative cone scale.
-    for (int j = 0; j < 2; ++j)
+    // replaces the branch only for a finite nonnegative cone scale. The
+    // three-spot programs drop max(gain, 0) the same way, so the same
+    // contract covers three lights.
+    for (int j = 0; j < n; ++j)
     {
         if (!(spots.intens[j][0] >= 0.0f && spots.intens[j][0] <= 1.0f &&
               spots.intens[j][1] > 0.0f && spots.intens[j][1] <= 4096.0f &&
@@ -2572,7 +2756,8 @@ static bool CanUseColorSpots(const PackedSpots &spots)
     if (out)
     {
         out->count = c;
-        out->color_fast = c == 2 && CanUseColorSpots(*out);
+        out->color_fast = c == 2 && CanUseColorSpots(*out, 2);
+        out->color_fast3 = c == 3 && CanUseColorSpots(*out, 3);
     }
     return c;
 }
@@ -2664,6 +2849,13 @@ static inline bool IsSpotPair(GxmFsId fs)
     return fs == FS_MESH_OPAQUE_SPOT2 || fs == FS_MESH_CUTOUT_SPOT2 || IsFastColorSpot(fs);
 }
 
+/* The same colour-spot contract as IsFastColorSpot, with three lights. */
+static inline bool IsSpotTriple(GxmFsId fs)
+{
+    return fs == FS_MESH_OPAQUE_SPOT3DU || fs == FS_MESH_CUTOUT_SPOT3DU ||
+           fs == FS_MESH_OPAQUE_SPOT3SU || fs == FS_MESH_CUTOUT_SPOT3SU;
+}
+
 static bool IsMeshFragmentProgram(GxmFsId fs)
 {
     switch (fs)
@@ -2681,6 +2873,10 @@ static bool IsMeshFragmentProgram(GxmFsId fs)
         case FS_MESH_CUTOUT_SPOT2:
         case FS_MESH_CUTOUT_SPOT2DU:
         case FS_MESH_CUTOUT_SPOT2SU:
+        case FS_MESH_OPAQUE_SPOT3DU:
+        case FS_MESH_OPAQUE_SPOT3SU:
+        case FS_MESH_CUTOUT_SPOT3DU:
+        case FS_MESH_CUTOUT_SPOT3SU:
         case FS_MESH_CUTOUT_SPOT:
         case FS_MESH_MIRROR:
         case FS_MESH_SHADOW_CASTER:
@@ -2699,12 +2895,16 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
     switch (sh)
     {
         case MESH_0x2_SHADER:
-        case MESH_0x2_SKINNED_SHADER:
             *out_vs = VS_MESH_0x2;
             break;
+        case MESH_0x2_SKINNED_SHADER:
+            *out_vs = VS_MESH_0x2_SKIN;
+            break;
         case MESH_0xA_SHADER:
-        case MESH_0xA_SKINNED_SHADER:
             *out_vs = VS_MESH_0xA;
+            break;
+        case MESH_0xA_SKINNED_SHADER:
+            *out_vs = VS_MESH_0xA_SKIN;
             break;
         case MESH_0x12_SHADER:
             *out_vs = VS_MESH_0x12;
@@ -2716,6 +2916,7 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
         case HEAT_HAZE_SHADER:
         case FINDER_VIEWPORT_BLUR_SHADER:
         case FINDER_BLUR_COMPOSITE_SHADER:
+        case MOVIE_YUV_SHADER:
             *out_vs = VS_SPRITE;
             break;
         case UNTEXTURED_COLOURED_SPRITE_SHADER:
@@ -2781,6 +2982,20 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                     else
                         *out_fs = needs_cutout ? FS_MESH_CUTOUT_SPOT2 : FS_MESH_OPAQUE_SPOT2;
                 }
+                else if (no_special && n_spots == 3 && g_spot3_ready && g_color_spots3_ready &&
+                         (*out_spots)->color_fast3 &&
+                         !g_uniforms.uFlags2[0] && !g_uniforms.uFlags3[0] &&
+                         !MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_SPOT2))
+                {
+                    /* Three lights that all pass CanUseColorSpots: the count
+                     * branch, the max(gain, 0) clamp and the two grayscale
+                     * lerps are all dead, and when nothing specular is packed
+                     * the strength^8 chain goes too. */
+                    if ((*out_spots)->has_specular)
+                        *out_fs = needs_cutout ? FS_MESH_CUTOUT_SPOT3SU : FS_MESH_OPAQUE_SPOT3SU;
+                    else
+                        *out_fs = needs_cutout ? FS_MESH_CUTOUT_SPOT3DU : FS_MESH_OPAQUE_SPOT3DU;
+                }
                 else if (needs_cutout)
                 {
                     if (no_special && n_spots == 0)
@@ -2834,6 +3049,9 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
         case SPRITE_ALPHA_AS_RGB_SHADER:
             *out_fs = FS_SPRITE_ALPHA;
             break;
+        case MOVIE_YUV_SHADER:
+            *out_fs = FS_MOVIE_YUV;
+            break;
         case FINDER_DITHER_BOOST_SHADER:
             *out_fs = g_finder_dither_boost_ready
                           ? FS_FINDER_DITHER_BOOST : FS_SPRITE_ALPHA;
@@ -2873,6 +3091,21 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                 else if (g_negative_ready && g_uniforms.uScreenNegative[3] > 0.001f &&
                          g_uniforms.uParams0[2] == 1.0f)
                     *out_fs = FS_POSTPROCESS_NEGATIVE;
+            }
+            if (*out_fs == FS_POSTPROCESS &&
+                g_grade_ready &&
+                g_uniforms.uPadFlags[0] == 0 &&
+                g_uniforms.uFlags2[0] == 0 &&
+                g_uniforms.uFlags2[1] == 0 &&
+                g_uniforms.uScreenNegative[3] <= 0.001f)
+            {
+                /* Brightness, contrast and/or gamma only: every feature the
+                 * general program branches on is provably off, so this pass
+                 * replaces ~50 ALU ops and two sampler bindings per pixel
+                 * with one multiply-add and a pow(). The CPU folds the two
+                 * "skip this step at 1.0" tests into uGrade; see
+                 * UploadOtherFragmentUniforms. */
+                *out_fs = FS_POSTPROCESS_GRADE;
             }
             break;
         case SHADOW_SILHOUETTE_SHADER:
@@ -3001,6 +3234,26 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
     }
 }
 
+/* Three spots share the two-spot packing: uSpotInt[i].xyz is
+ * (cut, gain, power) with the gain already clamped and the power already in
+ * range, so the fragment programs need no uSpotPow array and no max(). The su
+ * variants also read uSpotSpec; the du ones do not declare it, and UniPut
+ * skips the parameter when the program has no such uniform. */
+[[gnu::noinline]] static void UploadThreeSpots(UniformImage &fimg, const FsParams &fp,
+                                               const PackedSpots &spots)
+{
+    const float params[12] = {
+        spots.intens[0][0], spots.intens[0][1], spots.pow[0][0], 0.0f,
+        spots.intens[1][0], spots.intens[1][1], spots.pow[1][0], 0.0f,
+        spots.intens[2][0], spots.intens[2][1], spots.pow[2][0], 0.0f
+    };
+    UniPut(fimg, fp.uSpotPos, 12, &spots.pos[0][0]);
+    UniPut(fimg, fp.uSpotDir, 12, &spots.dir[0][0]);
+    UniPut(fimg, fp.uSpotDiff, 12, &spots.diff[0][0]);
+    UniPut(fimg, fp.uSpotSpec, 12, &spots.spec[0][0]);
+    UniPut(fimg, fp.uSpotInt, 12, params);
+}
+
 [[gnu::noinline]] static void UploadOtherFragmentUniforms(
     UniformImage &fimg, const FsParams &fp, GxmFsId fs, const PackedSpots &spots,
     bool spots_same, const float *solid_color)
@@ -3085,6 +3338,11 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
         const float phys_rs[4] = {(float)g_target_w, (float)g_target_h, 0.0f, 0.0f};
         UniPut(fimg, fp.uRenderSize, 4, phys_rs);
     }
+    else if (fs == FS_MOVIE_YUV)
+    {
+        UniPut(fimg, fp.uMovieYuv, 4, g_movie_yuv);
+        UniPut(fimg, fp.uMovieYuvCoef, 4, g_movie_yuv_coef);
+    }
     else if (fs == FS_SPRITE)
     {
         float pf[4] = {(float)g_uniforms.uPadFlags[0], (float)g_uniforms.uPadFlags[1], (float)g_uniforms.uPadFlags[2], (float)g_uniforms.uPadFlags[3]};
@@ -3138,6 +3396,24 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                             g_uniforms.uPs2Feedback[2], g_uniforms.uPs2Feedback[3]);
         }
     }
+    else if (fs == FS_POSTPROCESS_GRADE)
+    {
+        /* postprocess_f.cg skips the contrast step when it is 1 and the gamma
+         * step when it is 1. Both are draw constants, so decide them here and
+         * fold the brightness multiply, the contrast scale and the inverse
+         * gamma into one float4: the fragment program is then one
+         * multiply-add and a pow(), with no compare, divide or branch. */
+        const bool contrast_on = fabsf(g_uniforms.uParams1[2] - 1.0f) > 0.005f;
+        const bool gamma_on = fabsf(g_uniforms.uParams0[3] - 1.0f) > 0.005f;
+        const float contrast = contrast_on ? (g_uniforms.uParams1[2] > 0.0f ? g_uniforms.uParams1[2] : 0.0f) : 1.0f;
+        const float grade[4] = {
+            g_uniforms.uParams0[2] * contrast,
+            0.5f - 0.5f * contrast,
+            gamma_on ? 1.0f / (g_uniforms.uParams0[3] > 0.01f ? g_uniforms.uParams0[3] : 0.01f) : 1.0f,
+            0.0f
+        };
+        UniPut(fimg, fp.uGrade, 4, grade);
+    }
 }
 
 [[gnu::noinline]] static bool UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots,
@@ -3170,7 +3446,7 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
             {
                 /* Nothing to put: see mats_same. */
             }
-            else if (vs == VS_MESH_0xA || vs == VS_MESH_0xA_PAR || vs == VS_MESH_0xA_PARF || vs == VS_MESH_0xA_DIFF || vs == VS_MESH_0xA_DIFFF)
+            else if (IsWorldSpaceMeshVS(vs))
             {
                 UniPut(vimg, vp.uMvp, 16, g_uniforms.viewProj);
                 UniPut(vimg, vp.uView, 16, g_uniforms.view);
@@ -3187,6 +3463,24 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                     float sh_mvp[16];
                     Mat4MulColMajor(g_uniforms.uShadowMatrix, g_uniforms.model, sh_mvp);
                     UniPut(vimg, vp.uShadowMatrix, 16, sh_mvp);
+                }
+            }
+
+            if (IsSkinVS(vs) && g_skin_palette && g_skin_palette_bones > 0)
+            {
+                const int bones = g_skin_palette_bones < VS_SKIN_MAX_BONES
+                                      ? g_skin_palette_bones
+                                      : VS_SKIN_MAX_BONES;
+                if (!vimg.skin_valid || vimg.skin_hash != g_skin_palette_hash ||
+                    vimg.skin_bones != bones)
+                {
+                    UniPut(vimg, vp.uBoneRows, (unsigned int)(bones * 16),
+                           (const float *)g_skin_palette);
+                    const float skin_params[4] = {(float)(4 * (bones - 1)), 0.0f, 0.0f, 0.0f};
+                    UniPut(vimg, vp.uSkinParams, 4, skin_params);
+                    vimg.skin_valid = true;
+                    vimg.skin_hash = g_skin_palette_hash;
+                    vimg.skin_bones = bones;
                 }
             }
 
@@ -3252,7 +3546,8 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
 
         const bool spot1 = fs == FS_MESH_OPAQUE_SPOT1 || fs == FS_MESH_CUTOUT_SPOT1;
         const bool spot2 = IsSpotPair(fs);
-        if (spot1 || spot2 || fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_CUTOUT_FAST)
+        const bool spot3 = IsSpotTriple(fs);
+        if (spot1 || spot2 || spot3 || fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_CUTOUT_FAST)
         {
             if (!fimg.gens_valid || fimg.fog_gen != g_fog_gen)
             {
@@ -3267,7 +3562,9 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                 UniPut(fimg, fp.uBwAlpha, 4, bwa);
                 fimg.surface_gen = g_surface_gen;
             }
-            if (!spots_same && (spot1 || spot2))
+            if (!spots_same && spot3)
+                UploadThreeSpots(fimg, fp, spots);
+            else if (!spots_same && (spot1 || spot2))
                 UploadOneOrTwoSpots(fimg, fp, spots, spot1);
         }
         else
@@ -3299,12 +3596,18 @@ static inline bool NoParallelSpecular(int n)
 }
 static GxmVsId FastMeshVertex(GxmVsId base, GxmFsId fs)
 {
-    if (!g_vertex_variants || g_shader_override >= 0 ||
-        base < VS_MESH_0x2 || base > VS_MESH_0x12 ||
-        g_uniforms.uFlags1[0] || g_uniforms.uFlags1[1] ||
+    if (g_shader_override >= 0 || g_uniforms.uFlags1[0] || g_uniforms.uFlags1[1] ||
         g_lights.uPointCount[0] != 0)
         return base;
     const int n = g_lights.uParCount[0];
+    if (IsSkinVS(base))
+    {
+        if (!g_skin_par_ready || n < 1 || n > 3)
+            return base;
+        return base == VS_MESH_0x2_SKIN ? VS_MESH_0x2_SKIN_PAR : VS_MESH_0xA_SKIN_PAR;
+    }
+    if (!g_vertex_variants || base < VS_MESH_0x2 || base > VS_MESH_0x12)
+        return base;
     if (n == 0)
         return base == VS_MESH_0x12 ? VS_MESH_0x12_AMB : base;
     if (n < 1 || n > 3)
@@ -3463,15 +3766,24 @@ static const void *PositiveBlackFade()
     return p;
 }
 
+/* One scene texel per display pixel: presenting it needs no resampling.
+ * Every non-native 3D Resolution fails this and keeps the general
+ * postprocess path, which is what upscales the smaller scene. */
+static inline bool SceneIsDisplaySized()
+{
+    return g_scene_w == kDispW && g_scene_h == kDispH;
+}
+
 static const void *NativeWhiteWindow()
 {
     if (g_target != MIKUPAN_GPU_TARGET_WINDOW || g_current_shader != POSTPROCESS_SHADER ||
-        g_target_w != 960 || g_target_h != 544 || g_viewport[0] || g_viewport[1] ||
-        g_viewport[2] != 960 || g_viewport[3] != 544 || !g_scene_color_id ||
+        g_target_w != kDispW || g_target_h != kDispH || g_viewport[0] || g_viewport[1] ||
+        g_viewport[2] != kDispW || g_viewport[3] != kDispH || !g_scene_color_id ||
         g_scene_color_id >= kMaxTextures || g_bound_tex[0] != g_scene_color_id ||
         !g_textures[g_scene_color_id].used || !g_textures[g_scene_color_id].is_tiled ||
-        g_textures[g_scene_color_id].is_r8 || g_textures[g_scene_color_id].width != 960 ||
-        g_textures[g_scene_color_id].height != 544 || g_sampler_nearest_override)
+        g_textures[g_scene_color_id].is_r8 || !SceneIsDisplaySized() ||
+        g_textures[g_scene_color_id].width != kDispW ||
+        g_textures[g_scene_color_id].height != kDispH || g_sampler_nearest_override)
         return nullptr;
     constexpr float quad[4][12] = {
         {0,1,0,0, 1,1,1,1, -1,-1,0,1},
@@ -3529,8 +3841,11 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
             return false;
         fs = FS_POSTPROCESS_BAND;
     }
+    const bool native_present_1to1 = (vs == VS_SPRITE &&
+        (fs == FS_POSTPROCESS_FAST || fs == FS_POSTPROCESS_GRADE ||
+         fs == FS_POSTPROCESS_NEGATIVE)) && (NativeWhiteWindow() != nullptr);
     if (fs == FS_POSTPROCESS_NEGATIVE && vs == VS_SPRITE &&
-        g_post_ready[FS_POSTPROCESS_INVERT128] && FullStrengthNegative() && NativeWhiteWindow())
+        g_post_ready[FS_POSTPROCESS_INVERT128] && FullStrengthNegative() && native_present_1to1)
         fs = FS_POSTPROCESS_INVERT128;
 
     // The mask and additive contrast pass supply the same opaque colour at
@@ -3553,16 +3868,18 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
 
     const bool opaque_fast = fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_OPAQUE_SPOT1 ||
                              fs == FS_MESH_OPAQUE_SPOT2DU || fs == FS_MESH_OPAQUE_SPOT2SU ||
+                             fs == FS_MESH_OPAQUE_SPOT3DU || fs == FS_MESH_OPAQUE_SPOT3SU ||
                              fs == FS_MESH_OPAQUE_SPOT2 || fs == FS_MESH_OPAQUE_SPOT;
     const bool cutout = fs == FS_MESH_CUTOUT_FAST || fs == FS_MESH_CUTOUT_SPOT1 ||
                         fs == FS_MESH_CUTOUT_SPOT2DU || fs == FS_MESH_CUTOUT_SPOT2SU ||
+                        fs == FS_MESH_CUTOUT_SPOT3DU || fs == FS_MESH_CUTOUT_SPOT3SU ||
                         fs == FS_MESH_CUTOUT_SPOT2 || fs == FS_MESH_CUTOUT_SPOT || fs == FS_MESH_CUTOUT;
     if (opaque_fast) ++g_perf.opaque_fast_draws;
     else if (fs == FS_MESH_OPAQUE) ++g_perf.opaque_draws;
     else if (cutout) ++g_perf.cutout_draws;
     else if (fs == FS_SPRITE_FAST || fs == FS_SPRITE || fs == FS_SPRITE_CUTOUT || fs == FS_SPRITE_ALPHA ||
              fs == FS_UNTEX || fs == FS_UNTEX_POSITIVE || fs == FS_CLEAR || fs == FS_HEAT_HAZE || fs == FS_FINDER_BLUR ||
-             fs == FS_FINDER_BLUR_COMPOSITE || fs == FS_FINDER_DITHER_BOOST)
+             fs == FS_FINDER_BLUR_COMPOSITE || fs == FS_FINDER_DITHER_BOOST || fs == FS_MOVIE_YUV)
         ++g_perf.sprite_draws;
     else ++g_perf.other_draws;
     if (MikuPan_IsMirrorReflectionPass()) ++g_perf.mirror_draws;
@@ -3586,8 +3903,8 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
         eff_blend = 0;
     }
     else if (fs == FS_POSTPROCESS_FAST || fs == FS_POSTPROCESS ||
-             fs == FS_POSTPROCESS_NEGATIVE || fs == FS_POSTPROCESS_BAND ||
-             fs == FS_POSTPROCESS_INVERT128)
+             fs == FS_POSTPROCESS_GRADE || fs == FS_POSTPROCESS_NEGATIVE ||
+             fs == FS_POSTPROCESS_BAND || fs == FS_POSTPROCESS_INVERT128)
     {
         /* The postprocess quad covers the whole output. Desktop blends it,
          * but its scene alpha stays 1 (alpha blend ONE, 1-SRC_ALPHA on a
@@ -3611,7 +3928,10 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
     if ((!vp || !fp) && vs != original_vs)
     {
         MikuPan_DiagLog("GXM: mesh VS %d unavailable, using %d", (int)vs, (int)original_vs);
-        g_vertex_variants = false;
+        if (IsSkinVS(vs))
+            g_skin_par_ready = false;
+        else
+            g_vertex_variants = false;
         vs = original_vs;
         vp = GetOrCreateVertexProgram(vs, vao->pipeline_type);
         fp = GetOrCreateFragmentProgram(
@@ -3637,6 +3957,22 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
     {
         g_negative_ready = false;
         fs = FS_POSTPROCESS;
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && fs == FS_POSTPROCESS_GRADE)
+    {
+        g_grade_ready = false;
+        fs = FS_POSTPROCESS;
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && IsSpotTriple(fs))
+    {
+        /* A three-spot program can only fall back to the full three-light
+         * program: the two-spot one would drop the third light. */
+        g_color_spots3_ready = false;
+        fs = cutout ? FS_MESH_CUTOUT_SPOT : FS_MESH_OPAQUE_SPOT;
         fp = GetOrCreateFragmentProgram(
             fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
     }
@@ -3692,8 +4028,8 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
     {
         ++g_perf.mesh_spots[spots->count];
         g_perf.blended_meshes += (eff_blend != 0);
-        g_perf.specialized_pairs += IsSpotPair(fs);
-        g_perf.specular_pairs += spots->count == 2 && spots->has_specular;
+        g_perf.specialized_pairs += IsSpotPair(fs) || IsSpotTriple(fs);
+        g_perf.specular_pairs += spots->count >= 2 && spots->has_specular;
     }
     if (fs == FS_SPRITE_CUTOUT)
         ++g_perf.sprite_cutouts;
@@ -3750,9 +4086,14 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
 
     /* Bind fragment textures using pre-cached resource units (zero string lookups!) */
     const FsParams &fparams = g_fs_params[fs];
-    if (fparams.tex0_unit >= 0 && !BindSamplerSlot(fparams.tex0_unit, g_bound_tex[0], false))
+    const bool force_nearest_slot0 = native_present_1to1 &&
+                                     (fs == FS_POSTPROCESS_FAST || fs == FS_POSTPROCESS_GRADE ||
+                                      fs == FS_POSTPROCESS_INVERT128 || fs == FS_POSTPROCESS_NEGATIVE);
+    if (fparams.tex0_unit >= 0 && !BindSamplerSlot(fparams.tex0_unit, g_bound_tex[0], force_nearest_slot0))
         return false;
     if (fparams.tex1_unit >= 0 && !BindSamplerSlot(fparams.tex1_unit, g_bound_tex[1], false))
+        return false;
+    if (fparams.tex2_unit >= 0 && !BindSamplerSlot(fparams.tex2_unit, g_bound_tex[2], false))
         return false;
 
     if (!UploadDrawUniforms(vs, fs, *spots, solid_color))
@@ -4487,12 +4828,14 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     g_uniforms.uParams0[2] = 1.0f; /* uBrightness */
     g_uniforms.uParams0[3] = 1.0f; /* uGamma */
     g_uniforms.uParams1[2] = 1.0f; /* uContrast */
-    /* Use CPU skinning (sgsu.cpp) on Vita until dedicated GPU skinning shaders exist.
-     * Disable heavyweight multi-pass projector shadow maps by default on Vita to avoid
-     * 10+ mid-frame tile-buffer flushes/reloads per frame on SGX543. */
+    /* CPU skinning (sgsu.cpp) until MikuPan_InitShaders has proved that the
+     * vertex-stage skinning programs load, reflect uBoneRows and accept a
+     * full-length uniform write.
+     * Safe default until MikuPan_UiSettingsInit() applies renderer.vita_shadows.
+     * Mode 0 is OFF; modes 1 and 2 keep only Miku's pre-scene shadow map. */
     MikuPan_SetGpuSkinningEnabled(0);
     MikuPan_SetGpuWeightedSkinningEnabled(0);
-    MikuPan_SetShadowEnabled(0);
+    MikuPan_SetShadowMode(MIKUPAN_SHADOW_MODE_OFF);
     MikuPan_DiagLogMemoryAndClocks("gxm_before_init");
 
     SceGxmInitializeParams init_params;
@@ -4666,6 +5009,7 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     g_gxm_inited = true;
     g_live_textures = 0;
     g_next_proactive_evict_frame = 0;
+    g_movie_yuv_ring = MovieYuvRing{};
 
     /* 1x1 white fallback texture */
     static const uint32_t kWhitePx = 0xFFFFFFFFu;
@@ -4703,6 +5047,7 @@ void MikuPan_GPUShutdown(void)
     }
     g_live_textures = 0;
     g_next_proactive_evict_frame = 0;
+    g_movie_yuv_ring = MovieYuvRing{};
 
     for (auto &e : g_fp_cache)
         if (e.fp)
@@ -4809,6 +5154,12 @@ static void MaybeProactiveTextureEvict(void);
 
 void MikuPan_GPUBeginFrame(void)
 {
+    if (g_gpu_skin_pending >= 0)
+    {
+        const int req = g_gpu_skin_pending;
+        g_gpu_skin_pending = -1;
+        ApplyGpuSkinningState(req);
+    }
     g_opaque_grid = {};
     g_trace_room_meshes = g_trace_char_meshes = 0;
     ++g_stats.frames;
@@ -5138,6 +5489,25 @@ void MikuPan_GPUResolveSceneForPresent(void)
     MikuPan_GPUFlushRenderPass();
 }
 
+/* Physical scene size for the current 3D Resolution setting. One place,
+ * so the allocation and the size the renderer polls cannot disagree. */
+static void SceneTargetSizeForSetting(int *out_w, int *out_h)
+{
+    int rw = kDispW;
+    int rh = kDispH;
+    MikuPan_VitaRenderResSize(mikupan_configuration.renderer.vita_render_res, &rw, &rh);
+    if (!MikuPan_VitaRenderResIsTileAligned(rw, rh))
+    {
+        // Never ask GXM for a partial tile; the native pair is always valid.
+        rw = kDispW;
+        rh = kDispH;
+    }
+    *out_w = rw;
+    *out_h = rh;
+}
+
+static void ReclaimGpuMemory();
+
 void MikuPan_GPUCreateInternalBuffer(int width, int height, int msaa)
 {
     (void)msaa;
@@ -5146,23 +5516,56 @@ void MikuPan_GPUCreateInternalBuffer(int width, int height, int msaa)
     g_logical_scene_w = width;
     g_logical_scene_h = height;
     // Keep the logical viewport, photo coordinates and final presentation
-    // independent of the scene size. All sizes use whole 32x32 tiles.
-#ifdef MIKUPAN_VITA_COMPACT_SCENE
-    constexpr int rw = 576, rh = 320;
-#elif defined(MIKUPAN_VITA_NATIVE_SCENE)
-    constexpr int rw = kDispW, rh = kDispH;
-#else
-    constexpr int rw = 672, rh = 384;
-#endif
-    static_assert(rw % 32 == 0 && rh % 32 == 0, "Scene buffers must use complete tiles");
+    // independent of the scene size. The physical size follows the 3D
+    // Resolution setting and always uses whole 32x32 tiles.
+    int rw = kDispW, rh = kDispH;
+    SceneTargetSizeForSetting(&rw, &rh);
 
     if (g_scene_color_id && g_scene_w == rw && g_scene_h == rh)
         return;
+    // Only a second call can be a resize; the first one allocates.
+    static bool s_scene_allocated = false;
+    if (s_scene_allocated)
+    {
+        MikuPan_DiagLog("GXM: scene resize preset=%d %dx%d -> %dx%d",
+                        MikuPan_VitaRenderResClamp(
+                            mikupan_configuration.renderer.vita_render_res),
+                        g_scene_w, g_scene_h, rw, rh);
+    }
     MikuPan_GPUDestroyInternalBuffer();
+    if (s_scene_allocated)
+        ReclaimGpuMemory();
     g_scene_w = rw;
     g_scene_h = rh;
     g_scene_color_id = MikuPan_GPUCreateRenderTextureRGBA8(rw, rh);
     g_scene_depth_id = MikuPan_GPUCreateDepthTexture(rw, rh);
+    if ((!g_scene_color_id || !g_scene_depth_id) &&
+        (rw != MikuPan_VitaRenderResWidth(MIKUPAN_VITA_RENDER_RES_COMPACT) ||
+         rh != MikuPan_VitaRenderResHeight(MIKUPAN_VITA_RENDER_RES_COMPACT)))
+    {
+        MikuPan_DiagLog("GXM: scene target %dx%d alloc failed (c=%u d=%u), falling back to Compact",
+                        rw, rh, g_scene_color_id, g_scene_depth_id);
+        MikuPan_GPUDestroyInternalBuffer();
+        ReclaimGpuMemory();
+        mikupan_configuration.renderer.vita_render_res = MIKUPAN_VITA_RENDER_RES_COMPACT;
+        rw = MikuPan_VitaRenderResWidth(MIKUPAN_VITA_RENDER_RES_COMPACT);
+        rh = MikuPan_VitaRenderResHeight(MIKUPAN_VITA_RENDER_RES_COMPACT);
+        g_scene_w = rw;
+        g_scene_h = rh;
+        g_scene_color_id = MikuPan_GPUCreateRenderTextureRGBA8(rw, rh);
+        g_scene_depth_id = MikuPan_GPUCreateDepthTexture(rw, rh);
+    }
+    if (!g_scene_color_id || !g_scene_depth_id)
+    {
+        MikuPan_DiagLog("GXM: Compact scene target %dx%d allocation failed (color=%u depth=%u)",
+                        rw, rh, g_scene_color_id, g_scene_depth_id);
+        MikuPan_GPUDestroyInternalBuffer();
+        ReclaimGpuMemory();
+        g_scene_w = g_scene_h = 0; // Retry on the next frame's size check.
+        s_scene_allocated = false;
+        return;
+    }
+    s_scene_allocated = true;
     MikuPan_DiagLog("GXM: scene target %dx%d (logical %dx%d) color=%u depth=%u",
                     rw, rh, g_logical_scene_w, g_logical_scene_h, g_scene_color_id, g_scene_depth_id);
 }
@@ -5173,6 +5576,20 @@ void MikuPan_GPUDestroyInternalBuffer(void)
     if (g_finder_blur_id) { MikuPan_GPUReleaseTexture(g_finder_blur_id); g_finder_blur_id = 0; }
     if (g_scene_color_id) { MikuPan_GPUReleaseTexture(g_scene_color_id); g_scene_color_id = 0; }
     if (g_scene_depth_id) { MikuPan_GPUReleaseTexture(g_scene_depth_id); g_scene_depth_id = 0; }
+    /* Everything below names the scene targets or one of their writers,
+     * and the next MikuPan_GPUCreateRenderTextureRGBA8 takes the slot
+     * that was just released: same id, different size. Drop them all so
+     * no fast path can accept a rectangle measured on the old target. */
+    g_last_copy = LastCopy{};
+    g_composition = PhotoComposition{};
+    g_prefetched_composition = PhotoComposition{};
+    g_composition_serial = 0;
+    g_black_scene_serial = 0;
+    g_check_scene_clear = false;
+#ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+    g_grid_readonly_depth = false;
+    g_grid_depth_miss = 0u - kGridDepthRetryFrames;
+#endif
 }
 
 unsigned int MikuPan_GPUGetSceneTextureId(void) { return g_scene_color_id; }
@@ -5255,6 +5672,20 @@ extern "C" void MikuPan_VitaGpuSceneNdcBoxToUv(const float ndc[4], float out[4])
 
 unsigned int MikuPan_GPUGetSceneWidth(void) { return (unsigned int)g_scene_w; }
 unsigned int MikuPan_GPUGetSceneHeight(void) { return (unsigned int)g_scene_h; }
+unsigned int MikuPan_GPUGetRequestedSceneWidth(void)
+{
+    int width = kDispW;
+    int height = kDispH;
+    SceneTargetSizeForSetting(&width, &height);
+    return (unsigned int)width;
+}
+unsigned int MikuPan_GPUGetRequestedSceneHeight(void)
+{
+    int width = kDispW;
+    int height = kDispH;
+    SceneTargetSizeForSetting(&width, &height);
+    return (unsigned int)height;
+}
 int MikuPan_GPUGetSceneMSAA(void) { return 1; }
 
 unsigned int MikuPan_GPUCreateBuffer(unsigned int size, MikuPan_GPUBufferKind kind)
@@ -5357,7 +5788,8 @@ static size_t EvictCachedTextures(size_t target_bytes, uint32_t min_age,
         const TextureEntry &t = g_textures[gpu_id];
         if (t.is_render_target || t.is_depth)
             return;
-        if (gpu_id == g_bound_tex[0] || gpu_id == g_bound_tex[1])
+        if (gpu_id == g_bound_tex[0] || gpu_id == g_bound_tex[1] ||
+            gpu_id == g_bound_tex[2])
             return;
         if (ctx->cdram_only && !t.is_cdram)
             return;
@@ -6122,7 +6554,7 @@ void MikuPan_GPUReleaseTexture(unsigned int id)
     }
     if (t.data)
         DeferFreeGpuMem(t.data, t.is_cdram);
-    for (int s = 0; s < 2; ++s)
+    for (int s = 0; s < 3; ++s)
     {
         if (g_bound_tex[s] == id)
             g_bound_tex[s] = 0;
@@ -6310,6 +6742,179 @@ extern "C" void MikuPan_VitaGpuUploadTextureRGBA8Opaque(unsigned int id, int wid
                                                         const void *pixels, int pitch)
 {
     UploadTextureRGBA8(id, width, height, pixels, pitch, true);
+}
+
+/* --- GPU YUV420p movie path ---------------------------------------------- */
+static bool UploadTextureR8Plane(unsigned int id, const void *src, int pitch,
+                                 int width, int height)
+{
+    if (id == 0 || id >= kMaxTextures || !src || pitch <= 0 || width <= 0 ||
+        height <= 0)
+        return false;
+
+    TextureEntry &t = g_textures[id];
+    if (!t.used || !t.is_r8 || !t.data || width != t.width || height != t.height ||
+        (size_t)pitch < (size_t)width)
+        return false;
+
+    t.last_used_frame = g_frame_index;
+    MarkTextureWritten(id);
+
+    const uint8_t *s = (const uint8_t *)src;
+    const size_t row_bytes = (size_t)width;
+
+    if ((size_t)pitch == row_bytes && t.byte_stride == row_bytes)
+    {
+        memcpy(t.data, s, row_bytes * (size_t)height);
+        return true;
+    }
+
+    uint8_t *d = (uint8_t *)t.data;
+    for (int y = 0; y < height; ++y)
+        memcpy(d + (size_t)y * t.byte_stride, s + (size_t)y * pitch, row_bytes);
+    return true;
+}
+
+int MikuPan_VitaGpuMovieYuvCreateRing(int width, int height)
+{
+    if (width <= 0 || height <= 0 || (width & 1) || (height & 1))
+        return 0;
+    if (!g_gxm_inited || !g_ctx)
+        return 0;
+    if (!g_movie_yuv_ready)
+    {
+        MikuPan_DiagLog("GXM: movie YUV ring unavailable (movie_yuv_f.gxp)");
+        return 0;
+    }
+
+    if (g_movie_yuv_ring.ready)
+    {
+        if (g_movie_yuv_ring.width == width && g_movie_yuv_ring.height == height)
+            return 1;
+        MikuPan_VitaGpuMovieYuvDestroyRing();
+    }
+
+    const int planes[3][2] = {{width, height},
+                              {width / 2, height / 2},
+                              {width / 2, height / 2}};
+
+    for (int s = 0; s < kMovieYuvRingSlots; ++s)
+    {
+        for (int p = 0; p < 3; ++p)
+        {
+            const unsigned int id = CreateTextureInternal(
+                planes[p][0], planes[p][1], nullptr, 0, 0, true, false);
+            if (!id)
+            {
+                MikuPan_DiagLog("GXM: movie YUV ring alloc failed at slot %d plane %d",
+                                s, p);
+                MikuPan_VitaGpuMovieYuvDestroyRing();
+                return 0;
+            }
+            g_movie_yuv_ring.ids[s][p] = id;
+        }
+    }
+
+    g_movie_yuv_ring.width = width;
+    g_movie_yuv_ring.height = height;
+    g_movie_yuv_ring.slot = 0;
+    g_movie_yuv_ring.ready = true;
+
+    const size_t frame_bytes =
+        (size_t)width * (size_t)height + 2U * (size_t)planes[1][0] * (size_t)planes[1][1];
+    MikuPan_DiagLog("GXM: movie YUV ring %dx%d, %d slots, %.2f MiB (RGBA ring was %.2f MiB)",
+                    width, height, kMovieYuvRingSlots,
+                    (double)(frame_bytes * kMovieYuvRingSlots) / (1024.0 * 1024.0),
+                    (double)((size_t)width * (size_t)height * 4U * kMovieYuvRingSlots) /
+                        (1024.0 * 1024.0));
+    return 1;
+}
+
+void MikuPan_VitaGpuMovieYuvDestroyRing(void)
+{
+    for (int s = 0; s < kMovieYuvRingSlots; ++s)
+    {
+        for (int p = 0; p < 3; ++p)
+        {
+            if (g_movie_yuv_ring.ids[s][p])
+            {
+                MikuPan_GPUReleaseTexture(g_movie_yuv_ring.ids[s][p]);
+                g_movie_yuv_ring.ids[s][p] = 0;
+            }
+        }
+    }
+
+    g_movie_yuv_ring.ready = false;
+    g_movie_yuv_ring.width = 0;
+    g_movie_yuv_ring.height = 0;
+    g_movie_yuv_ring.slot = 0;
+}
+
+int MikuPan_VitaGpuMovieYuvUploadFrame(const void *y, int y_stride,
+                                       const void *u, int u_stride,
+                                       const void *v, int v_stride,
+                                       unsigned int out_ids[3])
+{
+    if (!out_ids || !g_movie_yuv_ring.ready)
+        return 0;
+
+    const int slot = g_movie_yuv_ring.slot;
+    const int chroma_w = g_movie_yuv_ring.width / 2;
+    const int chroma_h = g_movie_yuv_ring.height / 2;
+
+    if (!UploadTextureR8Plane(g_movie_yuv_ring.ids[slot][0], y, y_stride,
+                              g_movie_yuv_ring.width, g_movie_yuv_ring.height) ||
+        !UploadTextureR8Plane(g_movie_yuv_ring.ids[slot][1], u, u_stride,
+                              chroma_w, chroma_h) ||
+        !UploadTextureR8Plane(g_movie_yuv_ring.ids[slot][2], v, v_stride,
+                              chroma_w, chroma_h))
+        return 0;
+
+    ++g_stats.texture_uploads;
+    ++g_perf.texture_uploads;
+    if (g_trace_mark_scenes)
+        MikuPan_TraceUpload(1, (size_t)g_movie_yuv_ring.width *
+                                   (size_t)g_movie_yuv_ring.height * 3U / 2U);
+
+    out_ids[0] = g_movie_yuv_ring.ids[slot][0];
+    out_ids[1] = g_movie_yuv_ring.ids[slot][1];
+    out_ids[2] = g_movie_yuv_ring.ids[slot][2];
+
+    g_movie_yuv_ring.slot = (slot + 1) % kMovieYuvRingSlots;
+    return 1;
+}
+
+void MikuPan_VitaGpuMovieYuvSetColorimetry(int full_range, int bt709)
+{
+    if (full_range)
+    {
+        g_movie_yuv[0] = 1.0f;
+        g_movie_yuv[1] = 0.0f;
+        g_movie_yuv[2] = 1.0f;
+        g_movie_yuv[3] = -128.0f / 255.0f;
+    }
+    else
+    {
+        g_movie_yuv[0] = 255.0f / 219.0f;
+        g_movie_yuv[1] = -16.0f / 219.0f;
+        g_movie_yuv[2] = 255.0f / 224.0f;
+        g_movie_yuv[3] = -128.0f / 224.0f;
+    }
+
+    if (bt709)
+    {
+        g_movie_yuv_coef[0] = 1.5748f;
+        g_movie_yuv_coef[1] = 0.187324f;
+        g_movie_yuv_coef[2] = 0.468124f;
+        g_movie_yuv_coef[3] = 1.8556f;
+    }
+    else
+    {
+        g_movie_yuv_coef[0] = 1.402f;
+        g_movie_yuv_coef[1] = 0.344136f;
+        g_movie_yuv_coef[2] = 0.714136f;
+        g_movie_yuv_coef[3] = 1.772f;
+    }
 }
 
 struct ScopedCapture
@@ -7210,7 +7815,7 @@ void MikuPan_GPUSetMirrorTarget(unsigned int color_id, unsigned int depth_id, in
 
 void MikuPan_GPUBindTextureSlot(int slot, unsigned int texture_id)
 {
-    if (slot == 0 || slot == 1)
+    if (slot >= 0 && slot <= 2)
         g_bound_tex[slot] = texture_id;
     if (texture_id > 0 && texture_id < kMaxTextures && g_textures[texture_id].used)
         g_textures[texture_id].last_used_frame = g_frame_index;
@@ -7218,6 +7823,13 @@ void MikuPan_GPUBindTextureSlot(int slot, unsigned int texture_id)
 
 unsigned int MikuPan_GPUGetBoundTexture0(void) { return g_bound_tex[0]; }
 void MikuPan_GPUSetVertexStorageBuffer(unsigned int buffer_id) { (void)buffer_id; }
+
+void MikuPan_GPUSetSkinPalette(const void *palette, int bones, unsigned long long hash)
+{
+    g_skin_palette = (palette && bones > 0) ? palette : nullptr;
+    g_skin_palette_bones = (palette && bones > 0) ? bones : 0;
+    g_skin_palette_hash = (palette && bones > 0) ? (uint64_t)hash : 0ULL;
+}
 
 static GxmFsId DrawArraysInternal(unsigned int gl_mode, int first, int count,
                                   const float *solid_color, bool photo_band = false)
@@ -7757,13 +8369,32 @@ void MikuPan_GPUSetFloat(const char *name, float value)
 void MikuPan_GPUSetVec2(const char *name, float x, float y)
 {
     if (!name) return;
-    if (strcmp(name, "uShadowSize") == 0) { g_uniforms.uShadowSize[0] = x; g_uniforms.uShadowSize[1] = y; }
-    else if (strcmp(name, "uTextureSize") == 0) { g_uniforms.uTextureSize[0] = x; g_uniforms.uTextureSize[1] = y; }
-    else if (strcmp(name, "uOutputSize") == 0) { g_uniforms.uOutputSize[0] = x; g_uniforms.uOutputSize[1] = y; }
-    else if (strcmp(name, "uFramebufferUvOffset") == 0) { g_uniforms.uFramebufferUvOffset[0] = x; g_uniforms.uFramebufferUvOffset[1] = y; }
-    else if (strcmp(name, "uFramebufferUvScale") == 0) { g_uniforms.uFramebufferUvScale[0] = x; g_uniforms.uFramebufferUvScale[1] = y; }
-    else if (strcmp(name, "uFramebufferContentUvMax") == 0) { g_uniforms.uFramebufferContentUvMax[0] = x; g_uniforms.uFramebufferContentUvMax[1] = y; }
-    else if (strcmp(name, "uRenderSize") == 0) { g_uniforms.uRenderSize[0] = x; g_uniforms.uRenderSize[1] = y; }
+    /* First/second-character dispatch with a full strcmp confirmation, the
+     * same pattern as the other uniform setters, instead of a strcmp chain. */
+    if (name[0] != 'u')
+        return;
+    switch (name[1])
+    {
+        case 'S':
+            if (strcmp(name, "uShadowSize") == 0) { g_uniforms.uShadowSize[0] = x; g_uniforms.uShadowSize[1] = y; }
+            return;
+        case 'T':
+            if (strcmp(name, "uTextureSize") == 0) { g_uniforms.uTextureSize[0] = x; g_uniforms.uTextureSize[1] = y; }
+            return;
+        case 'O':
+            if (strcmp(name, "uOutputSize") == 0) { g_uniforms.uOutputSize[0] = x; g_uniforms.uOutputSize[1] = y; }
+            return;
+        case 'R':
+            if (strcmp(name, "uRenderSize") == 0) { g_uniforms.uRenderSize[0] = x; g_uniforms.uRenderSize[1] = y; }
+            return;
+        case 'F':
+            if (strcmp(name, "uFramebufferUvOffset") == 0) { g_uniforms.uFramebufferUvOffset[0] = x; g_uniforms.uFramebufferUvOffset[1] = y; }
+            else if (strcmp(name, "uFramebufferUvScale") == 0) { g_uniforms.uFramebufferUvScale[0] = x; g_uniforms.uFramebufferUvScale[1] = y; }
+            else if (strcmp(name, "uFramebufferContentUvMax") == 0) { g_uniforms.uFramebufferContentUvMax[0] = x; g_uniforms.uFramebufferContentUvMax[1] = y; }
+            return;
+        default:
+            return;
+    }
 }
 
 /* Counts from ResolveUniformParam, logged once by MikuPan_InitShaders. */
@@ -7884,6 +8515,13 @@ int MikuPan_InitShaders()
             ResolveUniformParam(vp.uPointDiffuse, p, "uPointDiffuse", &probe);
             ResolveUniformParam(vp.uPointSpecular, p, "uPointSpecular", &probe);
             ResolveUniformParam(vp.uPointPower, p, "uPointPower", &probe);
+            if (i == VS_CLEAR)
+                ResolveUniformParam(vp.uClearZ, p, "uClearZ", &probe);
+            if (IsSkinVS((GxmVsId)i))
+            {
+                ResolveUniformParam(vp.uBoneRows, p, "uBoneRows", &probe);
+                ResolveUniformParam(vp.uSkinParams, p, "uSkinParams", &probe);
+            }
         }
     }
     for (int i = 0; i < FS_COUNT; ++i)
@@ -7898,10 +8536,14 @@ int MikuPan_InitShaders()
         {
             const SceGxmProgramParameter *pt0 = sceGxmProgramFindParameterByName(p, "uTexture");
             const SceGxmProgramParameter *pt1 = sceGxmProgramFindParameterByName(p, "uAuxTexture");
+            const SceGxmProgramParameter *pt2 = sceGxmProgramFindParameterByName(p, "uAuxTexture2");
             fp.tex0_unit = pt0 ? (int)sceGxmProgramParameterGetResourceIndex(pt0) : -1;
             fp.tex1_unit = pt1 ? (int)sceGxmProgramParameterGetResourceIndex(pt1) : -1;
+            fp.tex2_unit = pt2 ? (int)sceGxmProgramParameterGetResourceIndex(pt2) : -1;
             if (i == FS_CLEAR)
                 ResolveUniformParam(fp.uClearColor, p, "uClearColor", &probe);
+            ResolveUniformParam(fp.uMovieYuv, p, "uMovieYuv", &probe);
+            ResolveUniformParam(fp.uMovieYuvCoef, p, "uMovieYuvCoef", &probe);
             ResolveUniformParam(fp.uFog, p, "uFog", &probe);
             ResolveUniformParam(fp.uFogColor, p, "uFogColor", &probe);
             ResolveUniformParam(fp.uParams0, p, "uParams0", &probe);
@@ -7936,6 +8578,7 @@ int MikuPan_InitShaders()
             ResolveUniformParam(fp.uSpot0Spec, p, "uSpot0Spec", &probe);
             ResolveUniformParam(fp.uSpot0Pow, p, "uSpot0Pow", &probe);
             ResolveUniformParam(fp.uSpot0Int, p, "uSpot0Int", &probe);
+            ResolveUniformParam(fp.uGrade, p, "uGrade", &probe);
         }
     }
 
@@ -7987,8 +8630,25 @@ int MikuPan_InitShaders()
     g_color_spots_ready = g_spot2_ready &&
         spot2_valid(FS_MESH_OPAQUE_SPOT2DU, true) && spot2_valid(FS_MESH_CUTOUT_SPOT2DU, true) &&
         spot2_valid(FS_MESH_OPAQUE_SPOT2SU) && spot2_valid(FS_MESH_CUTOUT_SPOT2SU);
-    MikuPan_DiagLog("GXM: color_spots=%d", g_color_spots_ready);
+    /* The three-spot programs take the same packed uniforms as the pairs, with
+     * a third array entry and uSpotSpec only in the su variants. */
+    g_spot3_ready = ok && spot2_valid(FS_MESH_OPAQUE_SPOT3DU, true);
+    g_color_spots3_ready = g_spot3_ready &&
+        spot2_valid(FS_MESH_CUTOUT_SPOT3DU, true) &&
+        spot2_valid(FS_MESH_OPAQUE_SPOT3SU) && spot2_valid(FS_MESH_CUTOUT_SPOT3SU);
+    g_grade_ready = ok && g_fs_progs[FS_POSTPROCESS_GRADE].program &&
+                    g_fs_params[FS_POSTPROCESS_GRADE].tex0_unit == 0 &&
+                    g_fs_params[FS_POSTPROCESS_GRADE].uGrade.p;
+    MikuPan_DiagLog("GXM: color_spots=%d spot3=%d grade=%d",
+                    g_color_spots_ready, g_color_spots3_ready, g_grade_ready);
     g_sprite_cutout_ready = ok && g_fs_params[FS_SPRITE_CUTOUT].tex0_unit == 0;
+    g_movie_yuv_ready = ok && g_fs_progs[FS_MOVIE_YUV].program &&
+                        g_fs_params[FS_MOVIE_YUV].tex0_unit == 0 &&
+                        g_fs_params[FS_MOVIE_YUV].tex1_unit == 1 &&
+                        g_fs_params[FS_MOVIE_YUV].tex2_unit == 2 &&
+                        g_fs_params[FS_MOVIE_YUV].uMovieYuv.p &&
+                        g_fs_params[FS_MOVIE_YUV].uMovieYuvCoef.p;
+    MikuPan_DiagLog("GXM: movie_yuv=%d", g_movie_yuv_ready);
     g_negative_ready = ok && g_fs_params[FS_POSTPROCESS_NEGATIVE].tex0_unit == 0 &&
                        g_fs_params[FS_POSTPROCESS_NEGATIVE].uScreenNegative.p;
     g_band_ready = ok && g_fs_params[FS_POSTPROCESS_BAND].tex0_unit == 0 &&
@@ -7996,14 +8656,36 @@ int MikuPan_InitShaders()
     MikuPan_DiagLog("GXM: spot2=%d sprite_cutout=%d negative=%d",
                     g_spot2_ready, g_sprite_cutout_ready, g_negative_ready);
     g_shaders_loaded = (ok != 0);
+
+    bool skin_ready = false;
+#if defined(MIKUPAN_VITA_GPU_SKINNING)
+    skin_ready = ok != 0 &&
+                 g_vs_progs[VS_MESH_0x2_SKIN].program && g_vs_progs[VS_MESH_0xA_SKIN].program &&
+                 ProbeSkinUniforms();
+#endif
+    g_gpu_skin_available = skin_ready ? 1 : 0;
+    g_skin_par_ready = skin_ready &&
+        g_vs_progs[VS_MESH_0x2_SKIN_PAR].program && g_vs_progs[VS_MESH_0xA_SKIN_PAR].program &&
+        g_vs_params[VS_MESH_0x2_SKIN_PAR].uMvp.p && g_vs_params[VS_MESH_0x2_SKIN_PAR].uView.p &&
+        g_vs_params[VS_MESH_0x2_SKIN_PAR].uFog.p && g_vs_params[VS_MESH_0x2_SKIN_PAR].uAmbient.p &&
+        g_vs_params[VS_MESH_0x2_SKIN_PAR].uLightCounts.p && g_vs_params[VS_MESH_0x2_SKIN_PAR].uParDir.p &&
+        g_vs_params[VS_MESH_0x2_SKIN_PAR].uParDiffuse.p && g_vs_params[VS_MESH_0x2_SKIN_PAR].uParSpecular.p &&
+        g_vs_params[VS_MESH_0x2_SKIN_PAR].uParHalfway.p &&
+        g_vs_params[VS_MESH_0xA_SKIN_PAR].uMvp.p && g_vs_params[VS_MESH_0xA_SKIN_PAR].uView.p &&
+        g_vs_params[VS_MESH_0xA_SKIN_PAR].uFog.p && g_vs_params[VS_MESH_0xA_SKIN_PAR].uAmbient.p &&
+        g_vs_params[VS_MESH_0xA_SKIN_PAR].uLightCounts.p && g_vs_params[VS_MESH_0xA_SKIN_PAR].uParDir.p &&
+        g_vs_params[VS_MESH_0xA_SKIN_PAR].uParDiffuse.p && g_vs_params[VS_MESH_0xA_SKIN_PAR].uParSpecular.p &&
+        g_vs_params[VS_MESH_0xA_SKIN_PAR].uParHalfway.p;
+    ApplyGpuSkinningState(skin_ready ? MikuPan_VitaGpuSkinning : 0);
+    MikuPan_DiagLog("GXM: skin_ready=%d skin_par_ready=%d", (int)skin_ready, (int)g_skin_par_ready);
 #ifdef MIKUPAN_VITA_BASE_MESH_VS
     g_vertex_variants = false;
 #else
     g_vertex_variants = ok != 0;
-    for (int i = VS_MESH_0x12_AMB; i < VS_COUNT; ++i)
+    for (int i = VS_MESH_0x12_AMB; i < VS_MESH_0x2_SKIN; ++i)
     {
         const auto &p = g_vs_params[i];
-        const bool world = i == VS_MESH_0xA_PAR || i == VS_MESH_0xA_PARF || i == VS_MESH_0xA_DIFF || i == VS_MESH_0xA_DIFFF;
+        const bool world = IsWorldSpaceMeshVS((GxmVsId)i);
         g_vertex_variants &= p.uMvp.p && p.uFog.p && p.uAmbient.p &&
             (world ? p.uView.p != nullptr : (p.uModelView.p && p.uNormalMat.p)) &&
             (i == VS_MESH_0x12_AMB ||

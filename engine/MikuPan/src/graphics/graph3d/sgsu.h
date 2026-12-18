@@ -60,6 +60,14 @@ int  MikuPan_GpuSkinningEnabled(void);
 void MikuPan_SetGpuSkinningEnabled(int enabled);
 int  MikuPan_GpuWeightedSkinningEnabled(void);
 void MikuPan_SetGpuWeightedSkinningEnabled(int enabled);
+/// Upper bound on the bone count a backend can skin in one draw, 0 = no limit.
+/// A backend that indexes a fixed palette (GXM: the vertex default uniform
+/// buffer) sets this to its program's bone-array length. SkinPrepare* then
+/// refuses GPU skinning for any model with more bones and the packet falls back
+/// to the CPU loops with a MIKUPAN_PERF_SKIN_REJECT_BONE_LIMIT counter instead
+/// of reading past the palette.
+void MikuPan_SetGpuSkinMaxBones(int bones);
+int  MikuPan_GpuSkinMaxBones(void);
 int  MikuPan_SkinMode(void);
 void MikuPan_ClearSkinMode(void);
 int          MikuPan_SkinVertexCount(void);

@@ -31,6 +31,9 @@ void MikuPan_BindVAO(u_int vao);
 void MikuPan_BindBufferCached(u_int target, u_int buffer);
 void MikuPan_ActiveTextureCached(u_int unit);
 void MikuPan_BindTexture2DCached(u_int texture);
+/// Bind texture slot 0, 1 or 2 directly by texture id, keeping the engine-side
+/// bind cache coherent. Used by the GPU YUV movie path for Y/U/V.
+void MikuPan_BindTextureSlotCached(int slot, u_int texture);
 void MikuPan_SetViewportCached(int x, int y, int w, int h);
 void MikuPan_ResetGLBindCache(void);
 u_int MikuPan_GetBoundVAO(void);

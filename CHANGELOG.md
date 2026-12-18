@@ -2,6 +2,22 @@
 
 All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) are documented here.
 
+## v1.2.0 Beta (`APP_VER 01.20`)
+
+- **Runtime 3D Resolution (`Options → Display → 3D Resolution`):** Switch the 3D scene resolution on the fly without restarting — **Native (960 × 544)**, **Balanced (768 × 448)**, **Performance (672 × 384)**, or **Compact (576 × 320)**. Keeps the HUD and menus crisp at 960 × 544 while freeing up to **6.4 MiB** of CDRAM in lower presets.
+- **Opt-in Dynamic Shadows (`Options → Display → Dynamic Shadows`):** Choose **Off** (default), **Low (128px)**, or **High (256px)** for Miku's projected silhouette shadow. Runs as a pre-scene single-pass render with zero mid-frame scene split (`3` GXM scenes/frame in both 30 FPS and 60 FPS modes), holding a locked **30.0 FPS** (and **59.9 FPS** in 60 FPS Experimental in the Night 1 Entrance Hall).
+- **Major Night 1 mirror & lighting boost (~55.5 FPS in 60 FPS Experimental):** Half-resolution tile-aligned mirror render target (`480 × 288` at native, saving ~2.93 MiB CDRAM) paired with dedicated 3-spotlight shaders (`spot3du/su`) pushes the Night 1 hallway mirror from ~36–45 FPS to **55.3–55.6 FPS** right against the glass (up from 17–20 FPS in v1.00).
+- **Hardware GPU YUV420p FMV decoding (`movie_yuv_f`):** Decodes `.pss` cutscenes directly from three R8 Y/U/V planes on the SGX543 GPU instead of CPU RGBA8 conversion, shrinking the FMV ring from **5.47 MiB to 2.05 MiB (-3.42 MiB VRAM)** at **59–60 FPS** with full EU subtitle support.
+- **Dedicated Gamma / Brightness / Contrast grade shader (`postprocess_grade_f`):** Float32 grading pass avoids falling back to the full postprocess shader when adjusting display calibration (e.g. Gamma 1.20).
+- **Parallel monochrome light prepass & NEON CPU hotpath optimizations:** Multi-threaded `SgPreRender` lighting pool for monochrome transitions plus NEON culling/matrix fast paths.
+- **Seamless auto-update from v1.1.0 / v1.1.1 + future-proof updater:** The 10 new GXM shaders are embedded directly in `eboot.bin` so the VPK keeps the exact **102-file** inventory expected by `v1.1.0`/`v1.1.1` clients, while `v1.2.0+` upgrades the updater to safely handle future file additions with full path/mode validation and atomic rollback.
+
+### Upgrade notes
+
+- **Updating from v1.1.1 Beta (or v1.1.0 Beta):** Update directly from the title screen via the native PlayStation auto-updater! *(If you are still on `v1.1.0 Beta` and want the borderless `ad0` LiveArea frame, install once with VitaShell.)*
+- **Updating from v1.00 Beta:** Install `Project-Zero-EU-25th.vpk` with **VitaShell** over the existing `PZEROEU01` bubble to activate both the borderless LiveArea and the in-game updater.
+- No changes to `ux0:data/MikuPan/` (`data.zip`, `IMG_TEX_EU.BIN`, saves, album photos, settings, or the optional Japanese audio pack) are required.
+
 ## v1.1.1 Beta (`APP_VER 01.11`)
 
 - **New borderless LiveArea ("Affiche pure" `ad0`):** Replaces the default Sony silver frame (`a1`) with a clean full-bleed cinema background and a centered clickable **Project ZERO** logo that launches the game directly (`psla:eboot`). Validated on PS Vita firmware 3.74.

@@ -7,6 +7,7 @@
 #include "mikupan_gpu.h"
 #include "mikupan_texture_slots.h"
 #include "mikupan/debug/mikupan_logging_c.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,6 +67,7 @@ static MikuPan_PerfDiagSnapshot g_perf_diag = {0};
 static MikuPan_PerfDiagSnapshot g_perf_diag_last = {0};
 static int g_perf_diag_init = 0;
 static int g_perf_diag_enabled = 0;
+static unsigned int g_perf_diag_drain_frames = 0;
 static int g_perf_diag_log_enabled = 0;
 static int g_perf_diag_log_interval = 60;
 
@@ -249,6 +251,10 @@ int MikuPan_PerfDiagIsEnabled(void)
 void MikuPan_PerfDiagSetEnabled(int enabled)
 {
     PerfDiagInitialize();
+    // Disabling mid-frame can leave counters in both the current and last
+    // snapshots. Publish this frame, then one empty frame, before skipping them.
+    if (g_perf_diag_enabled && !enabled)
+        g_perf_diag_drain_frames = 2;
     g_perf_diag_enabled = enabled ? 1 : 0;
 }
 
@@ -305,6 +311,8 @@ const char *MikuPan_PerfDiagSkinRejectName(int reason)
     {
         case MIKUPAN_PERF_SKIN_REJECT_UNSUPPORTED_VTYPE: return "unsupported_vtype";
         case MIKUPAN_PERF_SKIN_REJECT_MESH_TYPE: return "mesh_type";
+        case MIKUPAN_PERF_SKIN_REJECT_MIRROR_PASS: return "mirror_pass";
+        case MIKUPAN_PERF_SKIN_REJECT_BONE_LIMIT: return "bone_limit";
         case MIKUPAN_PERF_SKIN_REJECT_GPU_DISABLED: return "gpu_disabled";
         case MIKUPAN_PERF_SKIN_REJECT_SHADOW_PASS: return "shadow_pass";
         case MIKUPAN_PERF_SKIN_REJECT_RECEIVER_PASS: return "receiver_pass";
@@ -457,7 +465,7 @@ static void PerfDiagMaybeLog(void)
     }
 }
 
-static void PerfDiagSnapshotCurrent(void)
+static void PerfDiagSnapshotCurrent(size_t bytes)
 {
     g_perf_diag.cpu_ms = g_last_frame_cpu_ms;
     g_perf_diag.gpu_wait_ms = g_last_frame_gpu_ms;
@@ -468,13 +476,13 @@ static void PerfDiagSnapshotCurrent(void)
     g_perf_diag.mesh_cache_misses_full = g_mesh_cache_misses_full_curr;
     g_perf_diag.tex_created = MikuPan_TexSlots_GetTexturesCreated();
     g_perf_diag.tex_misses = MikuPan_TexSlots_GetMisses();
-    g_perf_diag_last = g_perf_diag;
+    memcpy(&g_perf_diag_last, &g_perf_diag, bytes);
 }
 
-static void PerfDiagReset(void)
+static void PerfDiagReset(size_t bytes)
 {
     unsigned int next_frame = g_perf_diag.frame + 1;
-    memset(&g_perf_diag, 0, sizeof(g_perf_diag));
+    memset(&g_perf_diag, 0, bytes);
     g_perf_diag.frame = next_frame;
 }
 
@@ -663,25 +671,19 @@ void MikuPan_PerfRecordDrawGirlSubObjItem(int index)
 
 /* ── Section timing ─────────────────────────────────────────────────── */
 
+#ifndef __vita__
 Uint64 MikuPan_PerfBegin(void)
 {
-#ifdef __vita__
-    return 0;
-#else
     return SDL_GetPerformanceCounter();
-#endif
 }
 
 void MikuPan_PerfEnd(MikuPan_PerfSection sect, Uint64 t0)
 {
-#ifdef __vita__
-    (void)sect; (void)t0;
-#else
     Uint64 t1 = SDL_GetPerformanceCounter();
     g_perf_section_ms_curr[sect] +=
         (double)(t1 - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
-#endif
 }
+#endif
 
 void MikuPan_PerfScopeEnd(MikuPan_PerfScope *s)
 {
@@ -879,7 +881,18 @@ int MikuPan_PerfIsGpuWaitEnabled(void)
 
 void MikuPan_PerfResetFrame(void)
 {
-    PerfDiagSnapshotCurrent();
+    // Fields from gpu_uploads onward are written only by enabled diagnostics.
+    // Keep the frame number, basic counters and upload context live even when
+    // the large skinning histograms are idle.
+    size_t bytes = sizeof(g_perf_diag);
+    if (!MikuPan_PerfDiagIsEnabled())
+    {
+        if (g_perf_diag_drain_frames)
+            --g_perf_diag_drain_frames;
+        else
+            bytes = offsetof(MikuPan_PerfDiagSnapshot, gpu_uploads);
+    }
+    PerfDiagSnapshotCurrent(bytes);
     PerfDiagMaybeLog();
 
     for (int i = 0; i < PERF_SECT_COUNT; i++)
@@ -898,7 +911,7 @@ void MikuPan_PerfResetFrame(void)
     g_mesh_cache_misses_new_curr  = 0;
     g_mesh_cache_misses_full_curr = 0;
 
-    PerfDiagReset();
+    PerfDiagReset(bytes);
 }
 
 float MikuPan_GetLastFrameCpuMs(void) { return g_last_frame_cpu_ms; }

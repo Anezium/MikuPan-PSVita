@@ -262,7 +262,7 @@ void DrawBoundingBox(sceVu0FVECTOR *box)
     FlushModel(0);
 }
 
-void SetVUMeshDataP(u_int *prim)
+static void SetVUMeshDataPNode(u_int *prim, int *remaining)
 {
     int mtype;
     u_int *datap;
@@ -300,8 +300,8 @@ void SetVUMeshDataP(u_int *prim)
 
             AppendDmaBuffer(1);
 
-            MikuPan_RenderMeshType0x32((SGDPROCUNITHEADER *)vuvnprim,
-                                       (SGDPROCUNITHEADER *)prim);
+            MikuPan_RenderPresetNode((SGDPROCUNITHEADER *)vuvnprim,
+                                     (SGDPROCUNITHEADER *)prim, remaining);
             break;
         case 0x12:
         case 0x32:
@@ -313,8 +313,8 @@ void SetVUMeshDataP(u_int *prim)
 
             datap = (u_int *) getObjWrk();
 
-            MikuPan_RenderMeshType0x32((SGDPROCUNITHEADER *)vuvnprim,
-                                       (SGDPROCUNITHEADER *)prim);
+            MikuPan_RenderPresetNode((SGDPROCUNITHEADER *)vuvnprim,
+                                     (SGDPROCUNITHEADER *)prim, remaining);
 
             if (edge_check != 0)
             {
@@ -359,31 +359,30 @@ void SetVUMeshDataP(u_int *prim)
     FlushModel(0);
 }
 
-int BoundingBoxCalcP(u_int *prim)
+void SetVUMeshDataP(u_int *prim)
+{
+    SetVUMeshDataPNode(prim, nullptr);
+}
+
+static int CheckPresetBounds(u_int *prim, bool write_vu_matrices)
 {
     if (CheckBoundingBox(prim) == 0)
     {
         return 0;
     }
 
-    if (edge_check != 0)
-    {
-        Vu0CopyMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0x430],
-                      lcp[prim[2]].lwmtx);
+    // The mirror path reads these three scratch matrices. Normal GXM
+    // draws already have their model and camera from CheckBoundingBox.
+    // PreMirrorPrim may reject a box before its coordinate packet.
+    // CalcMirrorMatrix still reads the last accepted world transform then.
+    Vu0CopyMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0x430],
+                  lcp[prim[2]].lwmtx);
 
+    if (write_vu_matrices)
+    {
         _MulMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0x90], SgWSMtx,
                    *(sceVu0FMATRIX *) &SCRATCHPAD[0x430]);
-        _MulMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0xD0], SgCMVtx,
-                   *(sceVu0FMATRIX *) &SCRATCHPAD[0x430]);
-    }
-    else
-    {
-        Vu0CopyMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0x430],
-                      lcp[prim[2]].lwmtx);
-
-        _MulMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0x90], SgWSMtx,
-                   *(sceVu0FMATRIX *) &SCRATCHPAD[0x430]);
-        _MulMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0xD0], SgCMtx,
+        _MulMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0xD0], edge_check ? SgCMVtx : SgCMtx,
                    *(sceVu0FMATRIX *) &SCRATCHPAD[0x430]);
     }
 
@@ -394,17 +393,26 @@ int BoundingBoxCalcP(u_int *prim)
     if (CheckCoordCache(prim[2]) == 0)
     {
         SetMaterialPointerCoordVU();
-        SetLightData(&lcp[prim[2]], NULL);
+        SetDrawLightData(&lcp[prim[2]]);
         SetVU1Header();
     }
 
     return 1;
 }
 
+int BoundingBoxCalcP(u_int *prim)
+{
+    return CheckPresetBounds(prim, true);
+}
+
 void SgSortUnitPrimP(u_int *prim)
 {
     if (prim != NULL)
     {
+        // Preset meshes have no bone work. Keep walking the packet list for
+        // bounding boxes, TRI2/BW loads and texture transfers.
+        const int prepare_mesh = SgShouldPrepareMesh();
+        int remaining = 0;
         while (*prim != 0)
         {
             switch (prim[1])
@@ -413,16 +421,22 @@ void SgSortUnitPrimP(u_int *prim)
                     vuvnprim = prim;
                     break;
                 case 1:
-                    SetVUMeshDataP(prim);
+                    if (prepare_mesh)
+                        SetVUMeshDataPNode(prim, &remaining);
                     break;
                 case 2:
-                    SetMaterialDataVU(prim);
+                    if (prepare_mesh)
+                        SetMaterialDataVU(prim);
                     break;
                 case 3:
                     // do nothing ...
                     break;
                 case 4:
+#ifdef __vita__
+                    if (CheckPresetBounds(prim, false) == 0)
+#else
                     if (BoundingBoxCalcP(prim) == 0)
+#endif
                     {
                         return;
                     }

@@ -165,6 +165,9 @@ extern char point_get_end;
 
 void InformationDispInit();
 void InformationDispMain();
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+bool InformationDispMayDrawFinder(void);
+#endif
 void InformationDispLateFinderMask();
 void InformationDispModeCtrl();
 void InformationDispWrkSet();

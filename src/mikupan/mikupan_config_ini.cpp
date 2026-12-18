@@ -213,6 +213,8 @@ bool TryLoadConfigurationFile(const std::filesystem::path& path)
     ApplyValue(ini, "renderer", "window_mode", mikupan_configuration.renderer.window_mode);
     ApplyValue(ini, "renderer", "vsync", mikupan_configuration.renderer.vsync);
     ApplyValue(ini, "renderer", "frame_rate_mode", mikupan_configuration.renderer.frame_rate_mode);
+    ApplyValue(ini, "renderer", "vita_render_res",
+               mikupan_configuration.renderer.vita_render_res);
     ApplyValue(ini, "renderer", "lighting_mode", mikupan_configuration.renderer.lighting_mode);
     ApplyValue(ini, "renderer", "msaa_index", mikupan_configuration.renderer.msaa_index);
     ApplyValue(ini, "renderer", "shadow_resolution", mikupan_configuration.renderer.shadow_resolution);
@@ -220,6 +222,8 @@ bool TryLoadConfigurationFile(const std::filesystem::path& path)
     ApplyValue(ini, "renderer", "gamma", mikupan_configuration.renderer.gamma);
     ApplyValue(ini, "renderer", "contrast", mikupan_configuration.renderer.contrast);
     ApplyValue(ini, "renderer", "shadow_depth", mikupan_configuration.renderer.shadow_depth);
+    ApplyValue(ini, "renderer", "vita_shadows",
+               mikupan_configuration.renderer.vita_shadows);
     ApplyValue(ini, "renderer", "hdr_enabled", mikupan_configuration.renderer.hdr_enabled);
     ApplyValue(ini, "renderer", "hdr_paper_white", mikupan_configuration.renderer.hdr_paper_white);
     ApplyValue(ini, "renderer", "hdr_peak_luminance", mikupan_configuration.renderer.hdr_peak_luminance);
@@ -407,6 +411,9 @@ bool TryLoadConfigurationFile(const std::filesystem::path& path)
                 sizeof(mikupan_configuration.img_hd_path));
     ApplyString(ini, "paths", "img_bd_path", mikupan_configuration.img_bd_path,
                 sizeof(mikupan_configuration.img_bd_path));
+#ifdef MIKUPAN_VITA_UPDATER
+    ApplyValue(ini, "vita", "disable_update_check", mikupan_configuration.vita_updates_disabled);
+#endif
     ApplyValue(ini, "undub", "enabled", mikupan_configuration.undub_enabled);
     ApplyString(ini, "undub", "disc_path",
                 mikupan_configuration.undub_disc_path,
@@ -448,6 +455,8 @@ bool TrySaveConfigurationFile(const std::filesystem::path& path)
     SetValue(ini, "renderer", "window_mode", mikupan_configuration.renderer.window_mode);
     SetValue(ini, "renderer", "vsync", mikupan_configuration.renderer.vsync);
     SetValue(ini, "renderer", "frame_rate_mode", mikupan_configuration.renderer.frame_rate_mode);
+    SetValue(ini, "renderer", "vita_render_res",
+             mikupan_configuration.renderer.vita_render_res);
     SetValue(ini, "renderer", "lighting_mode", mikupan_configuration.renderer.lighting_mode);
     SetValue(ini, "renderer", "msaa_index", mikupan_configuration.renderer.msaa_index);
     SetValue(ini, "renderer", "shadow_resolution", mikupan_configuration.renderer.shadow_resolution);
@@ -455,6 +464,7 @@ bool TrySaveConfigurationFile(const std::filesystem::path& path)
     SetValue(ini, "renderer", "gamma", mikupan_configuration.renderer.gamma);
     SetValue(ini, "renderer", "contrast", mikupan_configuration.renderer.contrast);
     SetValue(ini, "renderer", "shadow_depth", mikupan_configuration.renderer.shadow_depth);
+    SetValue(ini, "renderer", "vita_shadows", mikupan_configuration.renderer.vita_shadows);
     SetValue(ini, "renderer", "hdr_enabled", mikupan_configuration.renderer.hdr_enabled);
     SetValue(ini, "renderer", "hdr_paper_white", mikupan_configuration.renderer.hdr_paper_white);
     SetValue(ini, "renderer", "hdr_peak_luminance", mikupan_configuration.renderer.hdr_peak_luminance);
@@ -640,6 +650,9 @@ bool TrySaveConfigurationFile(const std::filesystem::path& path)
     ini.sections["paths"]["iso_path"] = mikupan_configuration.iso_path;
     ini.sections["paths"]["img_hd_path"] = mikupan_configuration.img_hd_path;
     ini.sections["paths"]["img_bd_path"] = mikupan_configuration.img_bd_path;
+#ifdef MIKUPAN_VITA_UPDATER
+    SetValue(ini, "vita", "disable_update_check", mikupan_configuration.vita_updates_disabled);
+#endif
     SetValue(ini, "undub", "enabled", mikupan_configuration.undub_enabled);
     ini.sections["undub"]["disc_path"] = mikupan_configuration.undub_disc_path;
 

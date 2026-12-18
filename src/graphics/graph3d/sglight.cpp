@@ -4,6 +4,13 @@
 #include "typedefs.h"
 
 #include "sce/libvu0.h"
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#ifdef __vita__
+#include "sg_prerender_neon.h"
+#include "sg_lightpool.h"
+#endif
+#endif
 
 #include "graphics/graph3d/libsg.h"
 #include "graphics/graph3d/sgdma.h"
@@ -15,6 +22,9 @@
 
 #include "mikupan/debug/mikupan_logging_c.h"
 #include "mikupan/rendering/mikupan_profiler.h"
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+#include "mikupan/rendering/mikupan_meshcache.h"
+#endif
 #include "mikupan/rendering/mikupan_renderer.h"
 #include "mikupan/gameplay/mikupan_graph3d_compat.h"
 #include "mikupan/ui/mikupan_ui.h"
@@ -28,6 +38,15 @@ static int stack_num = 0;
 static int dbg_flg = 0;
 
 static int write_counter;
+
+// The original standalone entry points always accumulate existing colours.
+// Only a whole-model reset can supply zero as the initial colour.
+#ifdef __vita__
+static bool reset_preset_colors;
+static uintptr_t reset_first_unseen;
+#else
+static constexpr bool reset_preset_colors = false;
+#endif
 
 static SgLIGHT *stack_light[9];
 static sceVu0FVECTOR stack_eye[3];
@@ -57,6 +76,21 @@ sceVu0FVECTOR __work_vf19; // in vf19, set in load_abmient
 
 //#define SCRATCHPAD ((u_char *)0x70000000)
 #define SCRATCHPAD ((u_char *) ps2_virtual_scratchpad)
+
+/// Worker threads for the light prepass. 0 keeps every mesh on the calling
+/// thread. The platform layer overrides this from its startup configuration
+/// before the first palette change; see MikuPan_SgLightPoolWorkers in
+/// sglight.h.
+int MikuPan_SgLightPoolWorkers = MIKUPAN_SG_LIGHT_POOL_WORKERS;
+
+/// Platform-side setter. Declared for C in vita/platform/vita_diag.h so the
+/// startup configuration can pick the worker count before the first palette
+/// change. Applying it after the pool has started does not take effect until
+/// the next process start: the batch sizes are fixed at Start().
+extern "C" void MikuPan_SetSgLightPoolWorkers(int workers)
+{
+    MikuPan_SgLightPoolWorkers = workers < 0 ? 0 : (workers > 2 ? 2 : workers);
+}
 
 void SgPreRenderDbgOn()
 {
@@ -319,22 +353,61 @@ void SetMaterialPointer()
 
 void ClearMaterialCache(HeaderSection *hs)
 {
-    int i;
+    if (hs->materials == 0)
+        return;
 
-    for (i = 0; i < hs->materials; i++)
+    SgMaterial *materials = GetMatP(hs);
+    for (int i = 0; i < hs->materials; ++i)
     {
-        GetMaterialPtr(hs, i)->vifcode[0] = -1;
+        materials[i].vifcode[0] = -1;
     }
 }
 
+#ifdef MIKUPAN_VITA_EXTEND_PRESET_RUNS
+static int old_tag_buf = -1;
+static SgMaterialC *old_pmatC = NULL;
+static unsigned int old_upload_epoch = 0;
+
+static inline bool CachedLightGroupsMatch(const SgMaterialC *m)
+{
+    if (m->cache_on < 0 || m->Point.num != SgPointGroupNum || m->Spot.num != SgSpotGroupNum)
+        return false;
+    if (m->Point.num)
+        for (int i = 0; i < 3; ++i)
+            if (m->Point.lnum[i] != SgPointGroup[0].lnum[i]) return false;
+    if (m->Spot.num)
+        for (int i = 0; i < 3; ++i)
+            if (m->Spot.lnum[i] != SgSpotGroup[0].lnum[i]) return false;
+    return true;
+}
+
+// Only for adjacent 0x12/0x32 packets in SgSortUnitPrimP. At the first
+// mesh, two tags are already queued. Its pending buffer costs one tag
+// and one quadword. Each subsequent mesh costs three tags and one
+// quadword. A flush before the repeat would invalidate this prediction.
+bool SgMaterialRepeatIsNoop(const u_int *prim, int preceding_meshes)
+{
+    if (model_buffer_size - 0x400 <= sbuffer_p + preceding_meshes ||
+        model_tag_size - 10 <= vu1tag_num + 1 + 3 * (preceding_meshes - 1))
+        return false;
+    return old_tag_buf == tagswap && MikuPan_SgLightEpoch == old_upload_epoch &&
+           old_pmatC && old_pmatC == MikuPan_GetHostPointer(prim[2]) &&
+           CachedLightGroupsMatch(old_pmatC);
+}
+#endif
+
 void SetMaterialDataVU(u_int *prim)
 {
+#ifndef MIKUPAN_VITA_EXTEND_PRESET_RUNS
     static int old_tag_buf = -1;
+#endif
     qword *base;
     SgMaterialC *pmatC;
+#ifndef MIKUPAN_VITA_EXTEND_PRESET_RUNS
     static SgMaterialC *old_pmatC = NULL;
     /* MikuPan_SgLightEpoch right after the last cached upload of old_pmatC. */
     static unsigned int old_upload_epoch = 0;
+#endif
     int i;
     int qwc;
 
@@ -405,7 +478,7 @@ label:
     base = (qword *) getObjWrk();
 
     old_pmatC = pmatC;
-    /* pmatC is rebuilt below: its next cached call must upload again. */
+    /* Invalidate the previous material before rebuilding the packet. */
     ++MikuPan_SgLightEpoch;
     pmatC->tagd_addr =
         (u_int) MikuPan_GetPs2OffsetFromHostPointer(base) & 0x0fffffff;
@@ -431,6 +504,11 @@ label:
     pmatC->qwc = qwc;
 
     SetMaterialData(prim);
+#ifdef __vita__
+    // SetMaterialData also issued the native upload. Record it before
+    // FlushModel so the normal tag and light invalidations still apply.
+    old_upload_epoch = MikuPan_SgLightEpoch;
+#endif
 
     if (SgSpotGroupNum != 0)
     {
@@ -497,7 +575,30 @@ void SetMaterialDataPrerender()
     load_abmient(SgLightParallelp->Parallel_Ambient);
 }
 
-void SetMaterialData(u_int *prim)
+#ifdef __vita__
+struct PreRenderUpload
+{
+    bool valid = false;
+    u_int type;
+    float colors[16];
+
+    bool repeated(const SgMaterialC *material)
+    {
+        static_assert(offsetof(SgMaterialC, cache_on) - offsetof(SgMaterialC, Ambient) == sizeof(colors));
+        const auto *source = (const unsigned char *)material + offsetof(SgMaterialC, Ambient);
+        if (valid && type == material->primtype && !memcmp(colors, source, sizeof(colors)))
+            return true;
+        valid = true;
+        type = material->primtype;
+        memcpy(colors, source, sizeof(colors));
+        return false;
+    }
+};
+#else
+struct PreRenderUpload {};
+#endif
+
+static void ApplyMaterialData(u_int *prim, PreRenderUpload *upload)
 {
     int i;
     int j;
@@ -508,6 +609,25 @@ void SetMaterialData(u_int *prim)
     //pmatC = (SgMaterialC *)prim[2];
     pmatC = (SgMaterialC *) MikuPan_GetHostAddress(prim[2]);
     pmatC->cache_on = 1;
+
+#ifdef __vita__
+    if (upload && upload->repeated(pmatC))
+    {
+        // Only the destination material changed. Keep its tags, both epoch
+        // changes and the one accumulating scratch lane. XYZ multiplies
+        // leave W intact. A point or spot group overwrites it with XYZW.
+        if (!SgPointGroupNum && !SgSpotGroupNum)
+            ((float *)&SCRATCHPAD[0x620])[3] += pmatC->Emission[3];
+        pmatC->Point.num = SgPointGroupNum;
+        if (SgPointGroupNum)
+            memcpy(pmatC->Point.lnum, SgPointGroup[SgPointGroupNum - 1].lnum, sizeof(pmatC->Point.lnum));
+        pmatC->Spot.num = SgSpotGroupNum;
+        if (SgSpotGroupNum)
+            memcpy(pmatC->Spot.lnum, SgSpotGroup[SgSpotGroupNum - 1].lnum, sizeof(pmatC->Spot.lnum));
+        MikuPan_SgLightEpoch += mikupan_hidden_game_tick ? 1u : 2u;
+        return;
+    }
+#endif
 
     if (pmatC->primtype != 0)
     {
@@ -613,6 +733,11 @@ void SetMaterialData(u_int *prim)
                                       SgLightSpotp,
                                       SgSpotGroupNum,
                                       SgSpotGroup[0].lnum);
+}
+
+void SetMaterialData(u_int *prim)
+{
+    ApplyMaterialData(prim, nullptr);
 }
 
 static void _SetDLight(sceVu0FMATRIX m0)
@@ -889,6 +1014,48 @@ void SetLightData(SgCOORDUNIT *cp0, SgCOORDUNIT *cp1)
     *((int *) &SCRATCHPAD[0x68]) = SgPointGroupNum;
 }
 
+// The native material upload reads the selected groups and spot intensities.
+// The parallel rotations and scratch matrices belong to CPU prerendering,
+// which continues to call SetLightData. Keep the final VU work matrix that
+// SetSpotGroup leaves behind for a selected spotlight.
+void SetDrawLightData(SgCOORDUNIT *cp)
+{
+#ifdef __vita__
+    ++MikuPan_SgLightEpoch;
+    SetPointGroup();
+    // SetSpotGroup still resets its defaults when there is no selected spot.
+    // In that case it never reads the basis or loads the VU work matrix.
+    int first_spot = 0;
+    while (first_spot < SgSpotNum &&
+           (SgSpotLight[first_spot].Enable || SgSpotLight[first_spot].SEnable))
+        ++first_spot;
+    if (first_spot < SgSpotNum)
+    {
+        sceVu0FMATRIX tmp;
+        sceVu0UnitMatrix(tmp);
+        for (int i = 0; i < 3; ++i)
+        {
+            const float x = cp->lwmtx[0][i];
+            const float y = cp->lwmtx[1][i];
+            const float z = cp->lwmtx[2][i];
+            const float scale = SgRSqrtf(x * x + y * y + z * z);
+            tmp[i][0] = x * scale;
+            tmp[i][1] = y * scale;
+            tmp[i][2] = z * scale;
+        }
+        SetSpotGroup(tmp);
+    }
+    else
+    {
+        SetSpotGroup(NULL);
+    }
+    *((int *) &SCRATCHPAD[0x64]) = SgSpotGroupNum;
+    *((int *) &SCRATCHPAD[0x68]) = SgPointGroupNum;
+#else
+    SetLightData(cp, NULL);
+#endif
+}
+
 void SgSetInfiniteLights(sceVu0FVECTOR eye, SgLIGHT *lights, int num)
 {
     ++MikuPan_SgLightEpoch;
@@ -1003,6 +1170,7 @@ void ClearLightStack()
     stack_num = 0;
 }
 
+template<bool load_colors>
 static void _CalcPointA(sceVu0FMATRIX grc, float *grm, float *len)
 {
     sceVu0FVECTOR* wk0 = __work_matrix_0; // in [vf4:vf6]
@@ -1042,8 +1210,11 @@ static void _CalcPointA(sceVu0FMATRIX grc, float *grm, float *len)
     __work_vf17[1] = MAX(vf17[1] * grm1[0][1], 0.0f);
     __work_vf17[2] = MAX(vf17[2] * grm1[0][2], 0.0f);
 
-    memcpy(__work_matrix_3, &grm1[1][0], sizeof(LMATRIX));
-    memcpy(__work_matrix_2, &grm1[4][0], sizeof(LMATRIX));
+    if (load_colors)
+    {
+        memcpy(__work_matrix_3, &grm1[1][0], sizeof(LMATRIX));
+        memcpy(__work_matrix_2, &grm1[4][0], sizeof(LMATRIX));
+    }
 
     //vf27[0] = 1.0f / vf23[0];
     //vf27[1] = 1.0f / vf23[1];
@@ -1056,10 +1227,11 @@ static void _CalcPointA(sceVu0FMATRIX grc, float *grm, float *len)
     // len[3] = vf27[3]; // undefined, vf27[3] is not set here ever
 }
 
+template<bool gray>
 static void _CalcPointB(sceVu0FVECTOR len)
 {
-    sceVu0FVECTOR* wk0 = __work_matrix_3; // in [vf20:vf22]
-    sceVu0FVECTOR* wk1 = __work_matrix_2; // in [vf14:vf16]
+    const auto *wk0 = gray ? SgLightPointp->Point_DColor : __work_matrix_3;
+    const auto *wk1 = gray ? SgLightPointp->Point_SColor : __work_matrix_2;
     float *wk18 = __work_vf18; // in vf18
     float x0, y0, z0, x1, y1, z1;
 
@@ -1079,18 +1251,21 @@ static void _CalcPointB(sceVu0FVECTOR len)
     z1 *= z1;
 
     wk18[0] = (wk0[0][0] * x0) + (wk0[1][0] * y0) + (wk0[2][0] * z0) + (wk1[0][0] * x1) + (wk1[1][0] * y1) + (wk1[2][0] * z1) + wk18[0];
+    if (gray)
+        return;
     wk18[1] = (wk0[0][1] * x0) + (wk0[1][1] * y0) + (wk0[2][1] * z0) + (wk1[0][1] * x1) + (wk1[1][1] * y1) + (wk1[2][1] * z1) + wk18[1];
     wk18[2] = (wk0[0][2] * x0) + (wk0[1][2] * y0) + (wk0[2][2] * z0) + (wk1[0][2] * x1) + (wk1[1][2] * y1) + (wk1[2][2] * z1) + wk18[2];
 }
 
-void CalcPointLight()
+template<bool gray>
+static void CalcPointLightVertex()
 {
     sceVu0FVECTOR len = {0};
     static float max_len = 0.0f;
 
     if (SgPointGroupNum > 0)
     {
-        _CalcPointA(SgLightCoordp->Point_pos, SgLightPointp->Point_btimes, len);
+        _CalcPointA<!gray>(SgLightCoordp->Point_pos, SgLightPointp->Point_btimes, len);
 
         if (len[0] < SgLightCoordp->Point_pos[0][3])
         {
@@ -1107,10 +1282,21 @@ void CalcPointLight()
             len[2] = 0.0f;
         }
 
-        _CalcPointB(len);
+        _CalcPointB<gray>(len);
     }
 }
 
+void CalcPointLight()
+{
+    CalcPointLightVertex<false>();
+}
+
+// SetSpotGroup can repeat slot 0's position in slot 2. When all three
+// positions match, slots 1 and 2 can also share their shading weights
+// if their directions, intensities and power factors match bit for bit.
+enum class SpotReuse { None, PositionOnly, PositionAndWeights };
+
+template<bool gray = false, SpotReuse reuse = SpotReuse::None>
 inline static void asm_CalcSpotLight(LMATRIX cdata, sceVu0FMATRIX mdata)
 {
     sceVu0FVECTOR *wk0 = __work_matrix_0; // in [vf4:vf6]
@@ -1125,13 +1311,19 @@ inline static void asm_CalcSpotLight(LMATRIX cdata, sceVu0FMATRIX mdata)
     vf14[1] = cdata[0][1] - lPos[1];
     vf14[2] = cdata[0][2] - lPos[2];
 
-    vf15[0] = cdata[1][0] - lPos[0];
-    vf15[1] = cdata[1][1] - lPos[1];
-    vf15[2] = cdata[1][2] - lPos[2];
+    // Select identical inputs so the compiler can share reciprocal distances
+    // and weights. Keep the six color products and their addition order.
+    constexpr bool sharedWeights = reuse == SpotReuse::PositionAndWeights;
+    constexpr int pos1 = sharedWeights ? 0 : 1;
+    constexpr int pos2 = reuse == SpotReuse::None ? 2 : 0;
+    constexpr int params2 = sharedWeights ? 1 : 2;
+    vf15[0] = cdata[pos1][0] - lPos[0];
+    vf15[1] = cdata[pos1][1] - lPos[1];
+    vf15[2] = cdata[pos1][2] - lPos[2];
 
-    vf16[0] = cdata[2][0] - lPos[0];
-    vf16[1] = cdata[2][1] - lPos[1];
-    vf16[2] = cdata[2][2] - lPos[2];
+    vf16[0] = cdata[pos2][0] - lPos[0];
+    vf16[1] = cdata[pos2][1] - lPos[1];
+    vf16[2] = cdata[pos2][2] - lPos[2];
 
     vf26[0] = (wk0[0][0] * lDir[0]) + (wk0[1][0] * lDir[1]) + (wk0[2][0] * lDir[2]);
     vf26[1] = (wk0[0][1] * lDir[0]) + (wk0[1][1] * lDir[1]) + (wk0[2][1] * lDir[2]);
@@ -1145,9 +1337,9 @@ inline static void asm_CalcSpotLight(LMATRIX cdata, sceVu0FMATRIX mdata)
     dLgtMtx[1][1] = cdata[6][1] * vf15[1];
     dLgtMtx[1][2] = cdata[6][2] * vf15[2];
 
-    dLgtMtx[2][0] = cdata[7][0] * vf16[0];
-    dLgtMtx[2][1] = cdata[7][1] * vf16[1];
-    dLgtMtx[2][2] = cdata[7][2] * vf16[2];
+    dLgtMtx[2][0] = cdata[5 + params2][0] * vf16[0];
+    dLgtMtx[2][1] = cdata[5 + params2][1] * vf16[1];
+    dLgtMtx[2][2] = cdata[5 + params2][2] * vf16[2];
 
     vf23[0] = 1.0f / (POW2(vf14[0]) + POW2(vf14[1]) + POW2(vf14[2]));
     vf23[1] = 1.0f / (POW2(vf15[0]) + POW2(vf15[1]) + POW2(vf15[2]));
@@ -1159,7 +1351,7 @@ inline static void asm_CalcSpotLight(LMATRIX cdata, sceVu0FMATRIX mdata)
 
     vf17[0] = MAX((POW2(vf17[0]) * vf23[0]) - cdata[3][0], 0.0f) * cdata[4][0];
     vf17[1] = MAX((POW2(vf17[1]) * vf23[1]) - cdata[3][1], 0.0f) * cdata[4][1];
-    vf17[2] = MAX((POW2(vf17[2]) * vf23[2]) - cdata[3][2], 0.0f) * cdata[4][2];
+    vf17[2] = MAX((POW2(vf17[2]) * vf23[2]) - cdata[3][params2], 0.0f) * cdata[4][params2];
 
     vf24[0] = MAX((vf26[0] * vf14[0]) + (vf26[1] * vf14[1]) + (vf26[2] * vf14[2]), 0.0f);
     vf24[1] = MAX((vf26[0] * vf15[0]) + (vf26[1] * vf15[1]) + (vf26[2] * vf15[2]), 0.0f);
@@ -1167,7 +1359,7 @@ inline static void asm_CalcSpotLight(LMATRIX cdata, sceVu0FMATRIX mdata)
 
     vf24[0] = MIN(vf24[0] * vf23[0] * mdata[0][0], 1.0f);
     vf24[1] = MIN(vf24[1] * vf23[1] * mdata[0][1], 1.0f);
-    vf24[2] = MIN(vf24[2] * vf23[2] * mdata[0][2], 1.0f);
+    vf24[2] = MIN(vf24[2] * vf23[2] * mdata[0][params2], 1.0f);
 
     // POW8
     vf25[0] = POW2(vf24[0]);
@@ -1188,6 +1380,8 @@ inline static void asm_CalcSpotLight(LMATRIX cdata, sceVu0FMATRIX mdata)
     vf25[2] *= vf17[2];
 
     wk18[0] += (mdata[1][0] * vf24[0]) + (mdata[2][0] * vf24[1]) + (mdata[3][0] * vf24[2]) + (mdata[4][0] * vf25[0]) + (mdata[5][0] * vf25[1]) + (mdata[6][0] * vf25[2]);
+    if (gray)
+        return;
     wk18[1] += (mdata[1][1] * vf24[0]) + (mdata[2][1] * vf24[1]) + (mdata[3][1] * vf24[2]) + (mdata[4][1] * vf25[0]) + (mdata[5][1] * vf25[1]) + (mdata[6][1] * vf25[2]);
     wk18[2] += (mdata[1][2] * vf24[0]) + (mdata[2][2] * vf24[1]) + (mdata[3][2] * vf24[2]) + (mdata[4][2] * vf25[0]) + (mdata[5][2] * vf25[1]) + (mdata[6][2] * vf25[2]);
 }
@@ -1243,14 +1437,8 @@ void SgReadLights(void *sgd_top, void *light_top, float *Ambient,
         scale = 1.0f;
     }
 
-    pk = (u_int *) &((HeaderSection *) light_top)->primitives;
-    //pk = GetPrimitiveAddr(light_top, 0);
-
-    if (light_top == NULL)
-    {
-        pk = (u_int *) &((HeaderSection *) sgd_top)->primitives;
-        //pk = GetPrimitiveAddr(sgd_top, 0);
-    }
+    // Some rooms embed lights in the model instead of providing a light pack.
+    pk = static_cast<HeaderSection *>(light_top ? light_top : sgd_top)->primitives;
 
     if (Ilight != NULL)
     {
@@ -1518,10 +1706,11 @@ void SetPreRenderTYPE0(int gloops, u_int *prim)
 
                 Vu0RowMajorMatrixMultiply(normal, vertex);
 
-                first[0] = ((float *) prim)[0];
-                first[1] = ((float *) prim)[1];
-                first[2] = ((float *) prim)[2];
-                MikuPan_ApplyBlackWhiteToBaseVertexColor(first);
+                if (!reset_preset_colors)
+                {
+                    memcpy(first, prim, 3 * sizeof(float));
+                    MikuPan_ApplyBlackWhiteToBaseVertexColor(first);
+                }
 
                 Vu0LoadVectorRegisterVF18(first);
 
@@ -1592,10 +1781,11 @@ void SetPreRenderTYPE2(int gloops, u_int *prim)
 
                 Vu0RowMajorMatrixMultiply(normal, vertex);
 
-                first[0] = ((float *) prim)[0];
-                first[1] = ((float *) prim)[1];
-                first[2] = ((float *) prim)[2];
-                MikuPan_ApplyBlackWhiteToBaseVertexColor(first);
+                if (!reset_preset_colors)
+                {
+                    memcpy(first, prim, 3 * sizeof(float));
+                    MikuPan_ApplyBlackWhiteToBaseVertexColor(first);
+                }
 
                 Vu0LoadVectorRegisterVF18(first);
 
@@ -1681,10 +1871,11 @@ void SetPreRenderTYPE2F(int gloops, u_int *prim)
 
                 Vu0RowMajorMatrixMultiply(normal, vertex);
 
-                first[0] = ((float *) prim)[0];
-                first[1] = ((float *) prim)[1];
-                first[2] = ((float *) prim)[2];
-                MikuPan_ApplyBlackWhiteToBaseVertexColor(first);
+                if (!reset_preset_colors)
+                {
+                    memcpy(first, prim, 3 * sizeof(float));
+                    MikuPan_ApplyBlackWhiteToBaseVertexColor(first);
+                }
 
                 Vu0LoadVectorRegisterVF18(first);
 
@@ -1714,10 +1905,745 @@ void SetPreRenderTYPE2F(int gloops, u_int *prim)
     }
 }
 
+#ifdef __vita__
+/// Close the deferred batch and run the original calculation for any mesh
+/// whose shading range checks failed on a worker. Defined after
+/// SetPreRenderMeshData.
+void SgFlushLightPool(void);
+
+inline static bool PreRenderSameXYZ(const float *a, const float *b)
+{
+    u_int x[3], y[3];
+    memcpy(x, a, sizeof(x));
+    memcpy(y, b, sizeof(y));
+    return x[0] == y[0] && x[1] == y[1] && x[2] == y[2];
+}
+
+inline static bool PreRenderSameLastTwo(const float *v)
+{
+    u_int bits[2];
+    memcpy(bits, v + 1, sizeof(bits));
+    return bits[0] == bits[1];
+}
+
+static SpotReuse PreRenderSpotReuse()
+{
+    // Bitwise checks distinguish signed zeros and NaN payloads.
+    const auto *pos = SgLightCoordp->Spot_pos;
+    if (!PreRenderSameXYZ(pos[0], pos[2]))
+        return SpotReuse::None;
+
+    const auto *dir = SgLightCoordp->Spot_WDLightMtx;
+    if (PreRenderSameXYZ(pos[0], pos[1]) &&
+        PreRenderSameXYZ(dir[1], dir[2]) &&
+        PreRenderSameLastTwo(SgLightCoordp->Spot_intens) &&
+        PreRenderSameLastTwo(SgLightCoordp->Spot_intens_b) &&
+        PreRenderSameLastTwo(SgLightSpotp->Spot_btimes))
+        return SpotReuse::PositionAndWeights;
+    return SpotReuse::PositionOnly;
+}
+
+static bool PreRenderGrayRows(const LMATRIX colors)
+{
+    // Match both adjacent pairs bit for bit, including the sign of zero.
+    for (int i = 0; i < 3; ++i)
+    {
+        u_int bits[3];
+        memcpy(bits, colors[i], sizeof(bits));
+        if (bits[0] != bits[1] || bits[0] != bits[2])
+            return false;
+    }
+    return true;
+}
+
+// SetSpotGroup stores unused projectors at slot zero's position. Require
+// the full inactive values as real projectors can have the same origin.
+static bool PreRenderUnusedSpot(int j)
+{
+    const auto &coord = *SgLightCoordp;
+    const auto &spot = *SgLightSpotp;
+    const float zero[3] = {};
+    const float params[3] = {100.0f, 1.0f, 1.0f};
+    const float actual[3] = {coord.Spot_intens[j], coord.Spot_intens_b[j], spot.Spot_btimes[j]};
+    return PreRenderSameXYZ(coord.Spot_pos[j], coord.Spot_pos[0]) &&
+           PreRenderSameXYZ(coord.Spot_WDLightMtx[j], zero) &&
+           PreRenderSameXYZ(spot.Spot_DColor[j], zero) &&
+           PreRenderSameXYZ(spot.Spot_SColor[j], zero) &&
+           PreRenderSameXYZ(actual, params);
+}
+
+// Gather one mesh before writing any colours. A failed range check must
+// be able to fall back to the original VU calculation for the whole mesh.
+namespace PreRenderBatch
+{
+using Vec = float32x4_t;
+constexpr int kMaxVertices = 96;
+
+struct alignas(16) Quad
+{
+    // Start as packed xyz triples, then transpose in place for the lights.
+    float p[12], n[12];
+};
+
+// The points, directions and colours of the material that is in effect for
+// one mesh. The scratchpad copies are rewritten by the next material, so a
+// mesh that is queued for another core keeps its own bit copy.
+// The field order mirrors SgVULightPoint/SgVULightSpot in the scratchpad.
+// _CalcPointA<true>() treats rows 1..3 of the btimes vector as the point
+// diffuse table and row 4 as the first row of the specular table, so btimes
+// has to be followed by exactly three rows of DColor and then SColor for the
+// copy to behave like the original memory.
+struct alignas(16) LightState
+{
+    sceVu0FVECTOR Point_pos[3];     // LMATRIX
+    sceVu0FVECTOR Spot_pos[3];      // LMATRIX
+    sceVu0FVECTOR Spot_dir[3];      // LMATRIX (Spot_WDLightMtx)
+    sceVu0FVECTOR Spot_intens;
+    sceVu0FVECTOR Spot_intens_b;
+    sceVu0FVECTOR Point_btimes;
+    sceVu0FVECTOR Point_DColor[3];  // LMATRIX
+    sceVu0FVECTOR Point_SColor[3];  // LMATRIX
+    sceVu0FVECTOR Spot_btimes;
+    sceVu0FVECTOR Spot_DColor[3];   // LMATRIX
+    sceVu0FVECTOR Spot_SColor[3];   // LMATRIX
+};
+
+struct alignas(16) Batch
+{
+    Quad vertices[kMaxVertices / 4];
+    u_int *destination[kMaxVertices];
+    LightState light;
+    float last[3][4];
+    sceVu0FVECTOR lastPosition;
+    sceVu0FVECTOR lastNormal;
+    float wm0[3][4];
+    float wm1[4][4];
+    u_int *head;
+    u_int *prim;
+    u_int *vuvn;
+    int count;
+    int spots;
+    int gloops;
+    int type;
+    int point_groups;
+    int spot_groups;
+    bool kick;
+    bool gray;
+    bool resetColors;
+    bool failed;
+};
+
+// Per-worker temporaries. One instance is reused for every item that a
+// worker handles, so the weight and colour tables stay out of the item
+// array that the producer and the workers hand over.
+struct alignas(16) Scratch
+{
+    Vec point[3][kMaxVertices / 4];
+    Vec diffuse[3][kMaxVertices / 4];
+    Vec shiny[3][kMaxVertices / 4];
+};
+
+static inline bool CompatibleMode()
+{
+#if defined(__arm__)
+    u_int fpscr;
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+    return (fpscr & 0x03c00000U) == 0x03000000U;
+#elif defined(__aarch64__)
+    unsigned long long fpcr;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+    return (fpcr & 0x03c00000U) == 0x03000000U;
+#else
+    return false;
+#endif
+}
+
+static inline bool Any(uint32x4_t mask)
+{
+    const auto both = vorr_u32(vget_low_u32(mask), vget_high_u32(mask));
+    return (vget_lane_u32(both, 0) | vget_lane_u32(both, 1)) != 0;
+}
+
+static inline Vec Positive(Vec x)
+{
+    // Input is finite. A signed zero contributes +0 to the cleared base.
+    const auto u = vreinterpretq_s32_f32(x);
+    return vreinterpretq_f32_s32(vmaxq_s32(u, vdupq_n_s32(0)));
+}
+
+static inline Vec Saturate(Vec x)
+{
+    return vreinterpretq_f32_u32(vminq_u32(vreinterpretq_u32_f32(x), vdupq_n_u32(0x3f800000U)));
+}
+
+static inline Vec EighthPower(Vec x)
+{
+    x = vmulq_f32(x, x);
+    x = vmulq_f32(x, x);
+    return vmulq_f32(x, x);
+}
+
+static inline Vec Dot(Vec x, Vec y, Vec z, const float *n)
+{
+    const auto xy = vaddq_f32(vmulq_f32(x, vld1q_f32(n)), vmulq_f32(y, vld1q_f32(n + 4)));
+    return vaddq_f32(xy, vmulq_f32(z, vld1q_f32(n + 8)));
+}
+
+template<bool vertex>
+static inline void Transform(float *xyz, const sceVu0FVECTOR *m)
+{
+    const auto v = vld3q_f32(xyz);
+    for (int c = 0; c < 3; ++c)
+    {
+        auto a = vmulq_n_f32(v.val[0], m[0][c]);
+        a = vaddq_f32(a, vmulq_n_f32(v.val[1], m[1][c]));
+        a = vaddq_f32(a, vmulq_n_f32(v.val[2], m[2][c]));
+        if (vertex) a = vaddq_f32(a, vdupq_n_f32(m[3][c]));
+        vst1q_f32(xyz + c * 4, a);
+    }
+}
+
+static bool Gather(Batch &batch, u_int *prim, int gloops, int type,
+                   sceVu0FVECTOR lastPosition, sceVu0FVECTOR lastNormal)
+{
+    const bool flat = type == 0x32;
+    if (flat && ((short *)vuvnprim)[5] != gloops) return false;
+    const auto *np = (const float *)(vuvnprim + 14);
+    const auto *vp = flat ? np + 3 * gloops : np;
+    const int stride = flat ? 3 : 6;
+    int n = 0;
+    u_int base = 0;
+    for (int j = 0; j < gloops; ++j)
+    {
+        prim = GetNextUnpackAddr(prim);
+        const int count = ((u_char *)prim)[2];
+        ++prim;
+        for (int i = 0; i < count; ++i, vp += stride, prim += 3)
+        {
+            if (prim[0] == 1) continue;
+            if (n == kMaxVertices) return false;
+            if (!reset_preset_colors) base |= prim[0] | prim[1] | prim[2];
+            Quad &q = batch.vertices[n / 4];
+            const int k = (n % 4) * 3;
+            memcpy(q.p + k, vp, 12);
+            memcpy(q.n + k, flat ? np : vp + 3, 12);
+            batch.destination[n++] = prim;
+        }
+        if (flat) np += 3;
+    }
+    // A second pass on dual-lit doors adds to the first room's colours.
+    if (base || n < 8) return false;
+    auto &tail = batch.vertices[(n - 1) / 4];
+    int k = (n - 1) % 4;
+    memcpy(lastNormal, tail.n + k * 3, 12);
+    memcpy(lastPosition, tail.p + k * 3, 12);
+    for (++k; k < 4; ++k)
+    {
+        memcpy(tail.n + k * 3, lastNormal, 12);
+        memcpy(tail.p + k * 3, lastPosition, 12);
+    }
+    batch.count = n;
+    for (int i = 0; i < (n + 3) / 4; ++i)
+    {
+        Transform<false>(batch.vertices[i].n, __work_matrix_0);
+        Transform<true>(batch.vertices[i].p, __work_matrix_1);
+    }
+    return true;
+}
+
+// Keep one light in registers and shade four independent vertices at a time.
+// Accumulate the distance checks before touching any emulated memory.
+template<bool projector>
+static __attribute__((noinline)) bool Weights(Batch &batch, Scratch &scratch, int slot)
+{
+    const auto &coord = batch.light;
+    const auto *pos = projector ? coord.Spot_pos[slot] : coord.Point_pos[slot];
+    const auto power = projector ? coord.Spot_btimes[slot] : coord.Point_btimes[slot];
+    const auto cutoff = vreinterpretq_u32_f32(vdupq_n_f32(projector ? 0.0f : pos[3]));
+    auto invalid = vdupq_n_u32(0);
+    const int groups = (batch.count + 3) / 4;
+    for (int i = 0; i < groups; ++i)
+    {
+        const auto &q = batch.vertices[i];
+        const auto x = vsubq_f32(vdupq_n_f32(pos[0]), vld1q_f32(q.p));
+        const auto y = vsubq_f32(vdupq_n_f32(pos[1]), vld1q_f32(q.p + 4));
+        const auto z = vsubq_f32(vdupq_n_f32(pos[2]), vld1q_f32(q.p + 8));
+        const auto xy = vaddq_f32(vmulq_f32(x, x), vmulq_f32(y, y));
+        const auto d2 = vaddq_f32(xy, vmulq_f32(z, z));
+        // Guard reciprocal input and result, including zero distance and
+        // nonfinite coordinates. The accepted range is [2^-90, 2^90).
+        const auto offset = vsubq_u32(vreinterpretq_u32_f32(d2), vdupq_n_u32(37U << 23));
+        invalid = vorrq_u32(invalid, vcgeq_u32(offset, vdupq_n_u32(180U << 23)));
+        const auto inv = PreRenderMath::Inverse(d2);
+        const auto dot = Dot(x, y, z, q.n);
+        const auto magnitude = vandq_u32(vreinterpretq_u32_f32(dot), vdupq_n_u32(0x7fffffffU));
+        invalid = vorrq_u32(invalid, vcgeq_u32(magnitude, vdupq_n_u32(190U << 23)));
+        if (projector)
+        {
+            const auto *dir = coord.Spot_dir[slot];
+            const auto proj = Positive(vaddq_f32(vaddq_f32(vmulq_n_f32(x, dir[0]), vmulq_n_f32(y, dir[1])),
+                                                 vmulq_n_f32(z, dir[2])));
+            const auto cone = vsubq_f32(vmulq_f32(vmulq_f32(proj, proj), inv),
+                                         vdupq_n_f32(coord.Spot_intens[slot]));
+            const auto scale = vmulq_n_f32(Positive(cone), coord.Spot_intens_b[slot]);
+            const auto f = Saturate(Positive(vmulq_n_f32(vmulq_f32(Positive(dot), inv), power)));
+            scratch.diffuse[slot][i] = vmulq_f32(f, scale);
+            scratch.shiny[slot][i] = vmulq_f32(EighthPower(f), scale);
+        }
+        else
+        {
+            const auto keep = vcgeq_u32(vreinterpretq_u32_f32(inv), cutoff);
+            const auto incident = vmulq_f32(Positive(vmulq_n_f32(dot, power)), inv);
+            scratch.point[slot][i] = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(Saturate(incident)), keep));
+        }
+    }
+    return !Any(invalid);
+}
+
+template<bool gray>
+static __attribute__((noinline)) bool Finish(Batch &batch, Scratch &scratch)
+{
+    const auto &point = batch.light;
+    const auto *projector = &batch.light;
+    const int spots = batch.spots;
+    const bool kick = batch.kick;
+    const auto one = vdupq_n_u32(1);
+    const auto limit = vdupq_n_u32(0x437f0000U); // 255.0
+    auto largest = vdupq_n_u32(0);
+    const int groups = (batch.count + 3) / 4;
+    for (int i = 0; i < groups; ++i)
+    {
+        const auto a = scratch.point[0][i], b = scratch.point[1][i], c = scratch.point[2][i];
+        // All three specular colours use the first point's weight.
+        const auto specular = EighthPower(a);
+        float32x4x3_t colors;
+        for (int k = 0; k < (gray ? 1 : 3); ++k)
+        {
+            const auto &pd = point.Point_DColor;
+            const auto &ps = point.Point_SColor;
+            auto intensity = vaddq_f32(vmulq_n_f32(a, pd[0][k]), vmulq_n_f32(b, pd[1][k]));
+            intensity = vaddq_f32(intensity, vmulq_n_f32(c, pd[2][k]));
+            for (int j = 0; j < 3; ++j)
+                intensity = vaddq_f32(intensity, vmulq_n_f32(specular, ps[j][k]));
+            if (spots)
+            {
+                const auto &sd = projector->Spot_DColor;
+                const auto &ss = projector->Spot_SColor;
+                Vec sum = vmulq_n_f32(scratch.diffuse[0][i], sd[0][k]);
+                for (int j = 1; j < spots; ++j)
+                    sum = vaddq_f32(sum, vmulq_n_f32(scratch.diffuse[j][i], sd[j][k]));
+                for (int j = 0; j < spots; ++j)
+                    sum = vaddq_f32(sum, vmulq_n_f32(scratch.shiny[j][i], ss[j][k]));
+                intensity = vaddq_f32(intensity, sum);
+            }
+            // Only finite nonnegative intensities can use the integer clamp.
+            const auto raw = vreinterpretq_u32_f32(intensity);
+            largest = vmaxq_u32(largest, raw);
+            const auto value = vreinterpretq_f32_u32(vminq_u32(raw, limit));
+            if (i + 1 == groups) vst1q_f32(batch.last[k], value);
+            colors.val[k] = PreRenderMath::Divide255(value);
+        }
+        const auto red = vreinterpretq_u32_f32(colors.val[0]);
+        if (gray) colors.val[1] = colors.val[2] = colors.val[0];
+        if (kick)
+        {
+            const auto marked = vceqq_u32(vandq_u32(red, vdupq_n_u32(0xffffU)), one);
+            colors.val[0] = vreinterpretq_f32_u32(vsubq_u32(red, marked));
+        }
+        // Positions are no longer needed. Reuse them for ordered writeback.
+        vst3q_f32(batch.vertices[i].p, colors);
+    }
+    return !Any(vcgeq_u32(largest, vdupq_n_u32(0x7f800000U)));
+}
+
+// The normal and light vectors occupy xyz. Padding lanes can be leftover
+// scratchpad values and must not affect the choice of path.
+static inline u_int Bits(float x)
+{
+    u_int u;
+    memcpy(&u, &x, sizeof(u));
+    return u;
+}
+
+static inline bool Bounded(float x)
+{
+    return (Bits(x) & 0x7fffffffU) < (147U << 23);
+}
+
+static int LightCount(bool spot)
+{
+    if (Bits(__work_vf19[3]) != 0x437f0000U || !CompatibleMode()) return -1;
+    const auto &coord = *SgLightCoordp;
+    const auto &point = *SgLightPointp;
+    for (int j = 0; j < 3; ++j)
+    {
+        if (Bits(coord.Point_pos[j][3]) >= (160U << 23) || !Bounded(point.Point_btimes[j])) return -1;
+    }
+    if (!spot) return 0;
+    const int count = !PreRenderUnusedSpot(2) ? 3 : !PreRenderUnusedSpot(1) ? 2 : 1;
+    for (int j = 0; j < count; ++j)
+    {
+        if (!Bounded(coord.Spot_intens[j]) || !Bounded(coord.Spot_intens_b[j]) ||
+            Bits(SgLightSpotp->Spot_btimes[j]) >= (147U << 23))
+            return -1;
+        for (int k = 0; k < 3; ++k)
+            if ((Bits(coord.Spot_WDLightMtx[j][k]) & 0x7fffffffU) > 0x40000000U)
+                return -1; // |direction| <= 2 per component
+    }
+    return count;
+}
+
+// Copy the material lighting out of the scratchpad. The next material
+// rewrites those bytes, so a queued mesh must keep its own copy.
+static void CaptureLightState(LightState &out)
+{
+    if (SgLightCoordp)
+    {
+        memcpy(out.Point_pos, SgLightCoordp->Point_pos, sizeof(out.Point_pos));
+        memcpy(out.Spot_pos, SgLightCoordp->Spot_pos, sizeof(out.Spot_pos));
+        memcpy(out.Spot_dir, SgLightCoordp->Spot_WDLightMtx, sizeof(out.Spot_dir));
+        memcpy(out.Spot_intens, SgLightCoordp->Spot_intens, sizeof(out.Spot_intens));
+        memcpy(out.Spot_intens_b, SgLightCoordp->Spot_intens_b, sizeof(out.Spot_intens_b));
+    }
+    if (SgLightPointp)
+    {
+        memcpy(out.Point_btimes, SgLightPointp->Point_btimes, sizeof(out.Point_btimes));
+        memcpy(out.Point_DColor, SgLightPointp->Point_DColor, sizeof(out.Point_DColor));
+        memcpy(out.Point_SColor, SgLightPointp->Point_SColor, sizeof(out.Point_SColor));
+    }
+    if (SgLightSpotp)
+    {
+        memcpy(out.Spot_btimes, SgLightSpotp->Spot_btimes, sizeof(out.Spot_btimes));
+        memcpy(out.Spot_DColor, SgLightSpotp->Spot_DColor, sizeof(out.Spot_DColor));
+        memcpy(out.Spot_SColor, SgLightSpotp->Spot_SColor, sizeof(out.Spot_SColor));
+    }
+}
+
+// Shade one gathered mesh. Every input is inside `batch` and every output is
+// one of that batch's own destination vertices, so no two items ever touch
+// the same bytes. `scratch` belongs to the thread that runs this item.
+static bool ShadeItem(Batch &batch, Scratch &scratch)
+{
+    for (int j = 0; j < 3; ++j)
+        if (!Weights<false>(batch, scratch, j)) return false;
+    for (int j = 0; j < batch.spots; ++j)
+        if (!Weights<true>(batch, scratch, j)) return false;
+    if (!(batch.gray ? Finish<true>(batch, scratch) : Finish<false>(batch, scratch)))
+        return false;
+    for (int i = 0; i < batch.count; ++i)
+        memcpy(batch.destination[i], batch.vertices[i / 4].p + (i % 4) * 3, 12);
+    return true;
+}
+
+// Publish exactly the VU state of the last unmarked vertex, including the
+// unclipped point weights and the colours before division by 255.
+static void PublishLastVertex(Batch &batch)
+{
+    Vu0RowMajorMatrixMultiply(batch.lastNormal, batch.lastPosition);
+    sceVu0FVECTOR length;
+    _CalcPointA<true>(batch.light.Point_pos, batch.light.Point_btimes, length);
+    for (int k = 0; k < 3; ++k)
+        __work_vf18[k] = batch.last[batch.gray ? 0 : k][(batch.count - 1) & 3];
+    __work_vf18[3] = 0.0f;
+}
+
+// --- Deferred shading on the spare cores ----------------------------------
+//
+// A mesh's colours depend only on its own packets and on the light state
+// captured with it, so the main thread can keep walking primitive chains
+// while the pool shades the meshes it has already published. The order in
+// which meshes are shaded is not observable: every VU register mirror that
+// these helpers touch is written by the same call chain before it is read
+// (__work_vf18, __work_vf17, __work_vf12/13, __work_matrix_2/3) or constant
+// for a whole prepass (__work_vf19, __work_matrix_0/1). Only the vertex
+// colours reach memory, and each item owns its own destinations.
+//
+// A range check that fails inside Weights()/Finish() still has to fall back
+// to the original calculation. The item records that, and the fallback runs
+// on the main thread when the batch closes, before anything can draw.
+
+constexpr int kDeferredItems = 64;
+alignas(16) Batch g_deferred[kDeferredItems];
+Scratch g_scratch[MikuPanLightPool::kMaxWorkers];
+// The producer never shares a worker's scratch: a mesh can fall back to the
+// inline path while a batch is still open.
+alignas(16) Scratch g_inline_scratch;
+bool g_deferred_open = false;
+bool g_deferred_inline = false;   // set while a fallback re-enters the walk
+
+// A colour word that two items of one prepass both write has to be written in
+// walk order, because the later item's value is the one the frame draws. The
+// walk usually names every word once, but a repeated block head or a shared
+// mesh can name one twice, so every gathered item records its destinations
+// here and a second item that reaches the same word closes the batch first.
+// Sized above kDeferredItems * kMaxVertices so a full batch always fits.
+constexpr int kAliasSlots = 8192;
+u_int *g_alias[kAliasSlots];
+unsigned g_alias_stamp[kAliasSlots];
+unsigned g_alias_generation;
+
+void ResetAlias()
+{
+    ++g_alias_generation;
+    if (g_alias_generation == 0)
+    {
+        // Wrapped: the stamps are all valid again, so clear them by hand.
+        memset(g_alias_stamp, 0, sizeof(g_alias_stamp));
+        g_alias_generation = 1;
+    }
+}
+
+static inline unsigned AliasHash(const u_int *p)
+{
+    return (unsigned)(((uintptr_t)p >> 2) * 2654435761U) & (unsigned)(kAliasSlots - 1);
+}
+
+// False when a destination of this item is already claimed by an item that is
+// still in flight. Entries are left behind on conflict and dropped with the
+// next ResetAlias().
+bool ClaimDestinations(Batch &batch)
+{
+    const unsigned gen = g_alias_generation;
+    for (int i = 0; i < batch.count; ++i)
+    {
+        u_int *const p = batch.destination[i];
+        unsigned h = AliasHash(p);
+        for (;;)
+        {
+            if (g_alias_stamp[h] != gen)
+            {
+                g_alias_stamp[h] = gen;
+                g_alias[h] = p;
+                break;
+            }
+            if (g_alias[h] == p)
+                return false;
+            h = (h + 1) & (unsigned)(kAliasSlots - 1);
+        }
+    }
+    return true;
+}
+
+static void RunDeferred(void *ctx, int worker, int index)
+{
+    (void)ctx;
+    Batch &batch = g_deferred[index];
+    Scratch &scratch = (worker >= 0 && worker < MikuPanLightPool::kMaxWorkers)
+                           ? g_scratch[worker]
+                           : g_inline_scratch;
+    batch.failed = !ShadeItem(batch, scratch);
+}
+
+// Gather one mesh. Everything the shading step or a later fallback needs is
+// copied into the item, including the chain-wide state that the walk changes
+// between blocks (vuvnprim, reset_preset_colors, the two work matrices).
+static bool Prepare(Batch &batch, int gloops, int type, u_int *head, u_int *prim, int spots)
+{
+    batch.head = head;
+    batch.prim = prim;
+    batch.vuvn = vuvnprim;
+    batch.gloops = gloops;
+    batch.type = type;
+    batch.spots = spots;
+    batch.point_groups = SgPointGroupNum;
+    batch.spot_groups = SgSpotGroupNum;
+    batch.kick = type != 0x10;
+    batch.gray = loadbw_flg != 0;
+    batch.resetColors = reset_preset_colors;
+    memcpy(batch.wm0, __work_matrix_0, sizeof(batch.wm0));
+    memcpy(batch.wm1, __work_matrix_1, sizeof(batch.wm1));
+    if (!Gather(batch, prim, gloops, type, batch.lastPosition, batch.lastNormal))
+        return false;
+    CaptureLightState(batch.light);
+    return true;
+}
+
+// Fill one item and publish it. Returns 0 when the mesh has to take the
+// original path, which is also what an exhausted pool does.
+static bool QueueDeferred(int gloops, int type, u_int *head, u_int *prim, int spots)
+{
+    if (g_deferred_inline)
+        return false;
+
+    // Two attempts: the second runs on an empty batch, where a conflict with
+    // an item still in flight is impossible. SgFlushLightPool() is the only
+    // place this path can block.
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        if (!g_deferred_open)
+        {
+            if (MikuPanLightPool::Start(MikuPan_SgLightPoolWorkers) == 0)
+                return false;
+            ResetAlias();
+            MikuPanLightPool::Open(RunDeferred, nullptr, kDeferredItems);
+            g_deferred_open = true;
+        }
+
+        int index = MikuPanLightPool::Alloc();
+        if (index < 0)
+        {
+            SgFlushLightPool();
+            if (MikuPanLightPool::Workers() == 0)
+                return false;
+            continue;
+        }
+
+        Batch &batch = g_deferred[index];
+        batch.failed = false;
+        if (!Prepare(batch, gloops, type, head, prim, spots))
+            return false;
+        if (ClaimDestinations(batch))
+        {
+            MikuPanLightPool::Publish(index);
+            return true;
+        }
+        // An earlier item that is still in flight writes the same colour
+        // words. Close the batch so its writes land first, then gather this
+        // mesh again into the batch that follows.
+        SgFlushLightPool();
+    }
+    return false;
+}
+
+static bool Shade(int gloops, int type, u_int *head, u_int *prim, bool spot)
+{
+    const int spots = LightCount(spot);
+    if (spots < 0) return false;
+
+    if (QueueDeferred(gloops, type, head, prim, spots))
+        return true;
+
+    // This mesh adds to colours the walk has already written, so nothing may
+    // still be in flight. Only the first inline mesh after a deferred run
+    // reaches an open batch.
+    if (g_deferred_open)
+        SgFlushLightPool();
+
+    Batch batch;
+    batch.failed = false;
+    if (!Prepare(batch, gloops, type, head, prim, spots))
+        return false;
+    if (!ShadeItem(batch, g_inline_scratch))
+        return false;
+    PublishLastVertex(batch);
+    return true;
+}
+} // namespace PreRenderBatch
+
+static bool TryPreRenderMesh(int gloops, int type, u_int *prim)
+{
+    u_int *const head = prim;
+    const int offset = ((short *)prim)[11];
+    if (!offset || gloops <= 0)
+        return true;
+    prim += offset;
+    const bool point = SgPointGroupNum > 0;
+    const bool spot = SgSpotGroupNum > 0;
+    if (!point && !spot)
+        return false;
+
+    if (loadbw_flg)
+    {
+        // For short single strips the material checks can exceed the saving.
+        if (type != 0x32 && gloops == 1 && ((u_char *)GetNextUnpackAddr(prim))[2] < 64)
+            return false;
+        // On repeated prerenders, validate the actual material as well.
+        if ((point && (!SgLightPointp || !PreRenderGrayRows(SgLightPointp->Point_DColor) ||
+                                         !PreRenderGrayRows(SgLightPointp->Point_SColor))) ||
+            (spot && (!SgLightSpotp || !PreRenderGrayRows(SgLightSpotp->Spot_DColor) ||
+                                       !PreRenderGrayRows(SgLightSpotp->Spot_SColor))))
+            return false;
+    }
+
+    if (point && vuvnprim && SgLightCoordp && SgLightPointp && (!spot || SgLightSpotp) &&
+        PreRenderBatch::Shade(gloops, type, head, prim, spot))
+        return true;
+    if (!loadbw_flg)
+        return false;
+
+    const bool flat = type == 0x32;
+    const SpotReuse reuse = spot && SgLightCoordp ? PreRenderSpotReuse() : SpotReuse::None;
+    const float *np = (const float *)&vuvnprim[14];
+    const float *vp = flat ? np + 3 * ((short *)vuvnprim)[5] : np;
+    const int stride = flat ? 3 : 6;
+    bool shaded = false;
+    sceVu0FVECTOR normal = {0, 0, 0, 1};
+    for (int j = 0; j < gloops; ++j)
+    {
+        prim = GetNextUnpackAddr(prim);
+        const int count = ((u_char *)prim)[2];
+        ++prim;
+        if (flat)
+        {
+            memcpy(normal, np, 3 * sizeof(float));
+            np += 3;
+        }
+        for (int i = 0; i < count; ++i, vp += stride, prim += 3)
+        {
+            if (prim[0] == 1)
+                continue;
+            if (!flat)
+                memcpy(normal, vp + 3, 3 * sizeof(float));
+            sceVu0FVECTOR vertex = {vp[0], vp[1], vp[2], 1.0f};
+            Vu0RowMajorMatrixMultiply(normal, vertex);
+            __work_vf18[0] = 0.0f;
+            if (!reset_preset_colors && (prim[0] | prim[1] | prim[2]))
+            {
+                const float *c = (const float *)prim;
+                __work_vf18[0] = (c[0] + c[1] + c[2]) / 3.0f;
+            }
+
+            shaded = true;
+            if (point)
+                CalcPointLightVertex<true>();
+            if (spot)
+            {
+                auto *positions = SgLightCoordp->Spot_pos;
+                auto *powers = &SgLightSpotp->Spot_btimes;
+                if (reuse == SpotReuse::PositionAndWeights)
+                    asm_CalcSpotLight<true, SpotReuse::PositionAndWeights>(positions, powers);
+                else if (reuse == SpotReuse::PositionOnly)
+                    asm_CalcSpotLight<true, SpotReuse::PositionOnly>(positions, powers);
+                else
+                    asm_CalcSpotLight<true>(positions, powers);
+            }
+
+            const float color = MIN(__work_vf18[0], __work_vf19[3]);
+            __work_vf18[0] = __work_vf18[1] = __work_vf18[2] = color;
+            __work_vf18[3] = MIN(0.0f, __work_vf19[3]);
+            ((float *)prim)[0] = ((float *)prim)[1] = ((float *)prim)[2] = color / 255.0f;
+            if (type != 0x10 && (prim[0] & 0xffff) == 1)
+                ++prim[0];
+        }
+    }
+    // Both tables are constant for the entire mesh. Publish them once,
+    // and only if a point-lit vertex actually touched the registers.
+    if (point && shaded)
+    {
+        memcpy(__work_matrix_3, SgLightPointp->Point_DColor, sizeof(LMATRIX));
+        memcpy(__work_matrix_2, SgLightPointp->Point_SColor, sizeof(LMATRIX));
+    }
+    return true;
+}
+#endif
+
 void SetPreRenderMeshData(u_int *prim)
 {
     int gloops = GET_MESH_GLOOPS(prim);
     int mtype = GET_MESH_TYPE(prim);
+
+#if defined(MIKUPAN_VITA_MESH_REFRESH)
+    // Keep head-based invalidation for joined sequences and reused addresses.
+    // RefreshLighting only marks entries. Neither operation draws or frees.
+    if (reset_preset_colors && (mtype == 0x10 || mtype == 0x12 || mtype == 0x32) &&
+        ((short *)prim)[11])
+        MikuPan_MeshCache_MarkPreset(prim);
+#endif
+#ifdef __vita__
+    if (!dbg_flg && (mtype == 0x10 || mtype == 0x12 || mtype == 0x32) &&
+        TryPreRenderMesh(gloops, mtype, prim))
+        return;
+#endif
 
     switch (mtype)
     {
@@ -1731,6 +2657,98 @@ void SetPreRenderMeshData(u_int *prim)
             SetPreRenderTYPE2F(gloops, prim);
             break;
     }
+}
+
+void SgFlushLightPool(void)
+{
+#ifdef __vita__
+    if (!PreRenderBatch::g_deferred_open)
+        return;
+
+    PreRenderBatch::g_deferred_open = false;
+    const int count = MikuPanLightPool::Close();
+
+    /* Restore the per-item light state snapshot too when a mesh falls back:
+     * later materials in the same walk overwrote the scratchpad lighting. */
+    for (int i = 0; i < count; ++i)
+    {
+        PreRenderBatch::Batch &item = PreRenderBatch::g_deferred[i];
+        if (!item.failed)
+            continue;
+
+        PreRenderBatch::LightState saved_light;
+        PreRenderBatch::CaptureLightState(saved_light);
+        if (SgLightCoordp)
+        {
+            memcpy(SgLightCoordp->Point_pos, item.light.Point_pos, sizeof(item.light.Point_pos));
+            memcpy(SgLightCoordp->Spot_pos, item.light.Spot_pos, sizeof(item.light.Spot_pos));
+            memcpy(SgLightCoordp->Spot_WDLightMtx, item.light.Spot_dir, sizeof(item.light.Spot_dir));
+            memcpy(SgLightCoordp->Spot_intens, item.light.Spot_intens, sizeof(item.light.Spot_intens));
+            memcpy(SgLightCoordp->Spot_intens_b, item.light.Spot_intens_b, sizeof(item.light.Spot_intens_b));
+        }
+        if (SgLightPointp)
+        {
+            memcpy(SgLightPointp->Point_btimes, item.light.Point_btimes, sizeof(item.light.Point_btimes));
+            memcpy(SgLightPointp->Point_DColor, item.light.Point_DColor, sizeof(item.light.Point_DColor));
+            memcpy(SgLightPointp->Point_SColor, item.light.Point_SColor, sizeof(item.light.Point_SColor));
+        }
+        if (SgLightSpotp)
+        {
+            memcpy(SgLightSpotp->Spot_btimes, item.light.Spot_btimes, sizeof(item.light.Spot_btimes));
+            memcpy(SgLightSpotp->Spot_DColor, item.light.Spot_DColor, sizeof(item.light.Spot_DColor));
+            memcpy(SgLightSpotp->Spot_SColor, item.light.Spot_SColor, sizeof(item.light.Spot_SColor));
+        }
+
+        u_int *const saved_vuvn = vuvnprim;
+        const bool saved_reset = reset_preset_colors;
+        const int saved_pnum = SgPointGroupNum;
+        const int saved_snum = SgSpotGroupNum;
+        float saved_wm0[3][4];
+        float saved_wm1[4][4];
+        memcpy(saved_wm0, __work_matrix_0, sizeof(saved_wm0));
+        memcpy(saved_wm1, __work_matrix_1, sizeof(saved_wm1));
+        vuvnprim = item.vuvn;
+        reset_preset_colors = item.resetColors;
+        SgPointGroupNum = item.point_groups;
+        SgSpotGroupNum = item.spot_groups;
+        memcpy(__work_matrix_0, item.wm0, sizeof(saved_wm0));
+        memcpy(__work_matrix_1, item.wm1, sizeof(saved_wm1));
+        PreRenderBatch::g_deferred_inline = true;
+        SetPreRenderMeshData(item.head);
+        PreRenderBatch::g_deferred_inline = false;
+        memcpy(__work_matrix_0, saved_wm0, sizeof(saved_wm0));
+        memcpy(__work_matrix_1, saved_wm1, sizeof(saved_wm1));
+        SgSpotGroupNum = saved_snum;
+        SgPointGroupNum = saved_pnum;
+        reset_preset_colors = saved_reset;
+        vuvnprim = saved_vuvn;
+
+        if (SgLightCoordp)
+        {
+            memcpy(SgLightCoordp->Point_pos, saved_light.Point_pos, sizeof(saved_light.Point_pos));
+            memcpy(SgLightCoordp->Spot_pos, saved_light.Spot_pos, sizeof(saved_light.Spot_pos));
+            memcpy(SgLightCoordp->Spot_WDLightMtx, saved_light.Spot_dir, sizeof(saved_light.Spot_dir));
+            memcpy(SgLightCoordp->Spot_intens, saved_light.Spot_intens, sizeof(saved_light.Spot_intens));
+            memcpy(SgLightCoordp->Spot_intens_b, saved_light.Spot_intens_b, sizeof(saved_light.Spot_intens_b));
+        }
+        if (SgLightPointp)
+        {
+            memcpy(SgLightPointp->Point_btimes, saved_light.Point_btimes, sizeof(saved_light.Point_btimes));
+            memcpy(SgLightPointp->Point_DColor, saved_light.Point_DColor, sizeof(saved_light.Point_DColor));
+            memcpy(SgLightPointp->Point_SColor, saved_light.Point_SColor, sizeof(saved_light.Point_SColor));
+        }
+        if (SgLightSpotp)
+        {
+            memcpy(SgLightSpotp->Spot_btimes, saved_light.Spot_btimes, sizeof(saved_light.Spot_btimes));
+            memcpy(SgLightSpotp->Spot_DColor, saved_light.Spot_DColor, sizeof(saved_light.Spot_DColor));
+            memcpy(SgLightSpotp->Spot_SColor, saved_light.Spot_SColor, sizeof(saved_light.Spot_SColor));
+        }
+    }
+    if (count > 0 && !PreRenderBatch::g_deferred[count - 1].failed)
+        PreRenderBatch::PublishLastVertex(PreRenderBatch::g_deferred[count - 1]);
+#else
+    /* No deferred path on this target: nothing can be pending. */
+#endif
 }
 
 static void _SetSpotPos(sceVu0FVECTOR pos, sceVu0FVECTOR dir)
@@ -1784,9 +2802,12 @@ void SelectLight(u_int *prim)
                   *(sceVu0FVECTOR *) &SCRATCHPAD[0x6a0], 0.5f);
     Vu0LoadMatrix(lcp[prim[2]].lwmtx);
 
-    for (i = 0; i < 8; i++)
+    // Point lights use the centre only. The eight world-space corners are
+    // read exclusively by the spotlight plane tests below.
+    if (SgSpotNum > 0)
     {
-        Vu0ApplyVectorInline(tmpvec[i], pvec[i]);
+        for (i = 0; i < 8; i++)
+            Vu0ApplyVectorInline(tmpvec[i], pvec[i]);
     }
 
     Vu0ApplyVectorInline(*(sceVu0FVECTOR *) &SCRATCHPAD[0x6a0],
@@ -1809,6 +2830,17 @@ void SelectLight(u_int *prim)
                 colscale
                 / _CalcLen(TmpLight->pos,
                            *(sceVu0FVECTOR *) &SCRATCHPAD[0x6a0]);
+
+#ifdef __vita__
+            // Groups enumerate sources in index order. With <= 3 candidates
+            // every strictly positive power survives the top-three selection.
+            if (SgPointNum <= 3)
+            {
+                if (TmpLight->spower > 0.0f)
+                    maxnum[i] = i;
+                continue;
+            }
+#endif
 
             for (j = 0; j < 3; j++)
             {
@@ -1878,6 +2910,16 @@ void SelectLight(u_int *prim)
                     / _CalcLen(TmpLight->pos,
                                *(sceVu0FVECTOR *) &SCRATCHPAD[0x6a0]);
 
+#ifdef __vita__
+                // Apply the same rule after the original spotlight plane test.
+                if (SgSpotNum <= 3)
+                {
+                    if (TmpLight->spower > 0.0f)
+                        maxnum[i] = i;
+                    continue;
+                }
+#endif
+
                 for (j = 0; j < 3; j++)
                 {
                     if (maxpower[j] < TmpLight->spower)
@@ -1916,6 +2958,17 @@ void SgPreRenderPrim(u_int *prim)
         return;
     }
 
+#ifdef __vita__
+    // A block starts with a fresh key. Coordinates also overlap the VU
+    // colour scratch, and selection may replace only part of a group.
+    PreRenderUpload batch;
+#endif
+#ifdef __vita__
+    // A later head can enter the tail of an earlier chain. Those colours
+    // have already been baked once, so this visit must accumulate.
+    if (reset_first_unseen)
+        reset_preset_colors = (uintptr_t)prim >= reset_first_unseen;
+#endif
     while (prim[0] != 0)
     {
         switch (prim[1])
@@ -1929,7 +2982,11 @@ void SgPreRenderPrim(u_int *prim)
                 SetPreRenderMeshData(prim);
                 break;
             case 2:
+#ifdef __vita__
+                ApplyMaterialData(prim, dbg_flg ? nullptr : &batch);
+#else
                 SetMaterialData(prim);
+#endif
                 SetMaterialDataPrerender();
 
                 if (dbg_flg != 0)
@@ -1950,12 +3007,18 @@ void SgPreRenderPrim(u_int *prim)
                 }
                 break;
             case 3:
+#ifdef __vita__
+                batch.valid = false;
+#endif
                 Vu0CopyMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0x430],
                               lcp[prim[2]].lwmtx);
                 _MulMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0x90], SgWSMtx,
                            *(sceVu0FMATRIX *) &SCRATCHPAD[0x430]);
                 break;
             case 4:
+#ifdef __vita__
+                batch.valid = false;
+#endif
                 SelectLight(prim);
                 SetLightData(&lcp[prim[2]], NULL);
                 break;
@@ -1963,6 +3026,10 @@ void SgPreRenderPrim(u_int *prim)
 
         prim = (u_int *) GetNextProcUnitHeaderPtr(prim);
     }
+#ifdef __vita__
+    if (reset_first_unseen && reset_preset_colors)
+        reset_first_unseen = (uintptr_t)prim;
+#endif
 }
 
 void SgPreRender(void *sgd_top, int pnum)
@@ -2005,6 +3072,46 @@ void SgPreRender(void *sgd_top, int pnum)
         //SgPreRenderPrim((u_int *)pk[pnum]);
         SgPreRenderPrim(GetTopProcUnitHeaderPtr(hs, pnum));
     }
+
+#ifdef __vita__
+    /* The walk is done. Wait for the queued meshes before the caller can
+     * sample, copy or draw their colours. This is one handshake per model,
+     * not one per mesh. */
+    SgFlushLightPool();
+#endif
+}
+
+void SgResetPreRender(void *sgd_top)
+{
+#ifdef __vita__
+    if (!sgd_top)
+        return;
+
+    HeaderSection *hs = (HeaderSection *)sgd_top;
+    // Each mapped unit owns its inline colour streams. Repeated or unordered
+    // block heads can revisit one of them, in which case the second visit
+    // must accumulate the first one instead of starting from zero again.
+    bool ordered = !dbg_flg;
+    u_int previous = 0;
+    for (u_int i = 1; ordered && i < hs->blocks; ++i)
+        if (const u_int head = hs->primitives[i])
+        {
+            ordered = previous < head;
+            previous = head;
+        }
+    if (ordered)
+    {
+        SetMaterialPointer();
+        SetMaterialPointerCoord();
+        reset_first_unseen = 1;
+        SgPreRender(sgd_top, -1);
+        reset_first_unseen = 0;
+        reset_preset_colors = false;
+        return;
+    }
+#endif
+    SgClearPreRender(sgd_top, -1);
+    SgPreRender(sgd_top, -1);
 }
 
 void ClearPreRenderMeshData(u_int *prim)
@@ -2026,6 +3133,11 @@ void ClearPreRenderMeshData(u_int *prim)
         return;
     }
 
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+    // A clear need not be followed by SgPreRender (e.g. unloaded lights).
+    if (mtype == 0x10 || mtype == 0x12 || mtype == 0x32)
+        MikuPan_MeshCache_MarkPreset(prim);
+#endif
     prim = &prim[i];
 
     switch (mtype)

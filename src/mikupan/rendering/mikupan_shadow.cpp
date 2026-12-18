@@ -5,6 +5,7 @@
 #include "mikupan_profiler.h"
 #include "mikupan_shader.h"
 #include "mikupan/debug/mikupan_logging_c.h"
+#include "graphics/graph3d/shadow.h"
 #include <string.h>
 
 /* Shadow map is square. The runtime size is g_shadow_fbo_size (changeable from
@@ -22,6 +23,19 @@ static GLuint g_shadow_depth = 0;
 static int    g_shadow_init = 0;
 static GLenum g_shadow_fbo_status = 0;
 static int    g_shadow_enabled = 1;
+
+/* Opt-in Vita dynamic shadows (Options > Display > Dynamic Shadows).
+ * 0 keeps the port's shipped behaviour: no projector shadow at all.
+ * 1 and 2 keep the player's own shadow only, at 128x128 and 256x256. Every
+ * room caster stays off in those modes because each one costs a mid-frame
+ * scene split plus a full receiver re-draw of the room.
+ * g_shadow_caster_deferred: the player's caster pass runs before the main
+ * scene opens (MikuPan_ShadowPlayerCasterPrePass), so DrawShadow must not
+ * rasterise it again inline.
+ * g_shadow_caster_ready: that pre-pass already filled the map this frame. */
+static int    g_shadow_mode = MIKUPAN_SHADOW_MODE_OFF;
+static int    g_shadow_caster_deferred = 0;
+static int    g_shadow_caster_ready = 0;
 static GLint  g_shadow_saved_fbo      = 0;
 static int    g_shadow_saved_viewport[4] = {0};
 static mat4   g_shadow_saved_world_view;
@@ -437,6 +451,66 @@ int MikuPan_IsShadowEnabled(void)
 void MikuPan_SetShadowEnabled(int enabled)
 {
     g_shadow_enabled = enabled ? 1 : 0;
+}
+
+int MikuPan_ShadowModeResolution(int mode)
+{
+    switch (mode)
+    {
+        case MIKUPAN_SHADOW_MODE_PLAYER_FAST:  return 128;
+        case MIKUPAN_SHADOW_MODE_PLAYER_SHARP: return 256;
+        default:                               return 0;
+    }
+}
+
+void MikuPan_SetShadowMode(int mode)
+{
+    if (mode < MIKUPAN_SHADOW_MODE_OFF || mode > MIKUPAN_SHADOW_MODE_PLAYER_SHARP)
+    {
+        mode = MIKUPAN_SHADOW_MODE_OFF;
+    }
+
+    g_shadow_mode = mode;
+    g_shadow_enabled = (mode != MIKUPAN_SHADOW_MODE_OFF) ? 1 : 0;
+    g_shadow_caster_deferred = g_shadow_enabled;
+    g_shadow_caster_ready = 0;
+    ShadowForgetPlayerCaster();
+
+    const int size = MikuPan_ShadowModeResolution(mode);
+    if (size > 0)
+    {
+        MikuPan_SetShadowResolution(size);
+    }
+}
+
+int MikuPan_GetShadowMode(void)
+{
+    return g_shadow_mode;
+}
+
+int MikuPan_ShadowRoomCastersEnabled(void)
+{
+    /* Every player-only mode drops the room's projector casters. With the mode
+     * off the caller gates on MikuPan_IsShadowEnabled() instead, so a desktop
+     * build that turns shadows on from the debug window keeps them all. */
+    return g_shadow_mode == MIKUPAN_SHADOW_MODE_OFF;
+}
+
+int MikuPan_ShadowCasterDeferred(void)
+{
+    return g_shadow_caster_deferred;
+}
+
+void MikuPan_ShadowCasterMarkReady(void)
+{
+    g_shadow_caster_ready = 1;
+}
+
+int MikuPan_ShadowCasterTake(void)
+{
+    const int ready = g_shadow_caster_ready;
+    g_shadow_caster_ready = 0;
+    return ready;
 }
 
 int MikuPan_IsShadowInspectEnabled(void)

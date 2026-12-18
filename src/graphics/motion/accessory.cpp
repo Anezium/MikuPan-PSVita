@@ -32,6 +32,7 @@
 #include "cglm/vec4.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -633,7 +634,7 @@ void acsMoveRope(ROPE_CTRL *rope, SgCOORDUNIT *cp, COLLISION_DAT *collision, sce
         sceVu0SubVector(current[id1].p, current[id1].p, force);
     }
 
-    for (i = 0; collision[i].dat != NULL && i < 5; i++)
+    for (i = 0; i < 5 && collision[i].dat != NULL; i++)
     {
         sceVu0CopyMatrix(l2c[i], cp[collision[i].bone_id].lwmtx);
         sceVu0Normalize(l2c[i][0], l2c[i][0]);
@@ -650,7 +651,7 @@ void acsMoveRope(ROPE_CTRL *rope, SgCOORDUNIT *cp, COLLISION_DAT *collision, sce
         sceVu0ApplyMatrix(p, l2w, current[i].p);
         sceVu0ApplyMatrix(v, l2w, current[i].v);
 
-        for (j = 0; collision[j].dat != NULL && j < 5; j++)
+        for (j = 0; j < 5 && collision[j].dat != NULL; j++)
         {
             sceVu0ApplyMatrix(p1, w2c[j], p);
             sceVu0ApplyMatrix(v1, w2c[j], v);
@@ -942,8 +943,10 @@ u_int* acsInitCloth(CLOTH_CTRL *cloth_top, u_int *mpk_p, u_int *top_addr, u_int 
     return addr;
 }
 
+static void acsWarmCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp,
+                         COLLISION_DAT *collision, float scale, u_int mdl_no);
+
 void acsClothCtrl(ANI_CTRL* ani_ctrl, u_int* mpk_p, u_int mdl_no, u_char scene_flg) {
-    u_int i;
     u_int limit;
     CLOTH_CTRL* cloth;
     SgCOORDUNIT* cp;
@@ -1003,11 +1006,7 @@ void acsClothCtrl(ANI_CTRL* ani_ctrl, u_int* mpk_p, u_int mdl_no, u_char scene_f
 
         if (cloth[no].reset_flg & 1)
         {
-            for (i = 0; i < 60; i++)
-            {
-                acsMoveCloth(vtx, &cloth[no], cp, collision, scale, 1.0f, mdl_no);
-            }
-
+            acsWarmCloth(vtx, &cloth[no], cp, collision, scale, mdl_no);
             cloth[no].reset_flg &= ~1;
         }
         else
@@ -1035,8 +1034,126 @@ static inline float acsClothLen(sceVu0FVECTOR v)
     return sqrtf(fabsf(glm_vec3_dot(v, v)));
 }
 
-void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLISION_DAT *collision, float scale, float collision_scale, u_int mdl_no)
+#if defined(CGLM_NEON_FP)
+// Two consecutive lists can be interleaved when their particle sets
+// are disjoint. Keep every particle's spring order, including repeated
+// endpoints within a list. A panel has at most 121 particles.
+struct ClothPairs {
+    unsigned count[2];
+};
+
+static bool acsIndependentSprings(const SPRING *springs, unsigned count)
 {
+    uint32_t used[4] = {};
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const auto &s = springs[i];
+        if (s.p1 >= 128 || s.p2 >= 128)
+            return false;
+        used[s.p1 / 32] |= 1u << (s.p1 & 31);
+        used[s.p2 / 32] |= 1u << (s.p2 & 31);
+    }
+    for (unsigned i = count; i < 2 * count; ++i)
+    {
+        const auto &s = springs[i];
+        if (s.p1 >= 128 || s.p2 >= 128 ||
+            (used[s.p1 / 32] & (1u << (s.p1 & 31))) ||
+            (used[s.p2 / 32] & (1u << (s.p2 & 31))))
+            return false;
+    }
+    return true;
+}
+
+static ClothPairs acsPairedSprings(const CLOTH_CTRL *cloth)
+{
+    // Match acsInitCloth's layout and verify the actual endpoints once.
+    // Unpaired springs run in their original order after the paired lists.
+    const unsigned count = cloth->spring_num;
+    const auto type = cloth->cdat->dat->type;
+    unsigned first, second = 0;
+    if (type == 1 || type == 2)
+    {
+        // Front and back, followed by links between the two sheets.
+        const unsigned links = cloth->p_num / 2;
+        if (links > count)
+            return {};
+        first = (count - links) / 2;
+        second = links / 2;
+    }
+    else
+    {
+        // Pair whole columns. Pair rows only if all columns were consumed.
+        first = (cloth->w / 2) * (cloth->h - 1);
+        if (cloth->w % 2 == 0)
+            second = (cloth->h / 2) * (cloth->w - 1);
+    }
+    if (!first || first > count / 2 || !acsIndependentSprings(cloth->spring, first))
+        return {};
+    if (second > count / 2 - first || !acsIndependentSprings(cloth->spring + 2 * first, second))
+        second = 0;
+    return {{first, second}};
+}
+
+static void acsWarmSprings(C_PARTICLE *current, const SPRING *spring, unsigned count, ClothPairs pairs)
+{
+    struct Edge {
+        float *a, *b;
+        float32x4_t origin, delta;
+        float rest;
+    };
+    const auto load = [&](const SPRING &s) {
+        auto a = current[s.p1].p;
+        auto b = current[s.p2].p;
+        auto origin = vld1q_f32(a);
+        return Edge{a, b, origin, vsubq_f32(origin, vld1q_f32(b)), s.ldef};
+    };
+    const auto distance = [](const Edge &p) {
+        // Keep the scalar dot, square root and division. Extract y into a
+        // low lane to avoid a round trip through core registers on Cortex-A9.
+        const auto d = p.delta;
+        const float y = vgetq_lane_f32(vextq_f32(d, d, 1), 0);
+        sceVu0FVECTOR xyz = {vgetq_lane_f32(d, 0), y, vget_lane_f32(vget_high_f32(d), 0), 0.0f};
+        return acsClothLen(xyz);
+    };
+    const auto force = [](const Edge &p, float len) {
+        const float factor = (len != 0.0f && !isnan(len)) ? ((p.rest - len) * 0.5f) / len : 0.0f;
+        return vmulq_f32(p.delta, vdupq_n_f32(factor));
+    };
+    const auto apply = [](const Edge &p, float32x4_t f) {
+        vst1q_f32(p.a, vaddq_f32(p.origin, f));
+        // The two endpoints of a degenerate spring can be the same.
+        vst1q_f32(p.b, vsubq_f32(vld1q_f32(p.b), f));
+    };
+
+    for (unsigned split : pairs.count)
+    {
+        for (unsigned i = 0; i < split; ++i)
+        {
+            const auto a = load(spring[i]), b = load(spring[split + i]);
+            const float la = distance(a), lb = distance(b);
+            const auto fa = force(a, la), fb = force(b, lb);
+            apply(a, fa);
+            apply(b, fb);
+        }
+        spring += 2 * split;
+        count -= 2 * split;
+    }
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const auto a = load(spring[i]);
+        apply(a, force(a, distance(a)));
+    }
+}
+#endif
+
+// Only the initial 60 steps share a pose. Specialize the regular single
+// step separately so a later frame always reads the new pose and vertices.
+template <unsigned Steps>
+static void acsMoveClothSteps(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp,
+                              COLLISION_DAT *collision, float scale, float collision_scale, u_int mdl_no)
+{
+    constexpr bool warmup = Steps > 1;
+    constexpr char wristPin = 2;
     u_int i;
     u_int j;
     u_int k;
@@ -1109,7 +1226,10 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
         cloth->reset_flg &= 0xf9;
     }
 
-    for (k = 0; k < 2; k++)
+#if defined(CGLM_NEON_FP)
+    const auto pairs = warmup ? acsPairedSprings(cloth) : ClothPairs{};
+#endif
+    for (k = 0; k < Steps * 2; k++)
     {
         for (i = 0; i < cloth->p_num; i++)
         {
@@ -1117,39 +1237,53 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
             glm_vec4_add(current[i].p, current[i].v, current[i].p);
         }
 
-        for (i = 0; i <  cloth->spring_num; i++)
+#if defined(CGLM_NEON_FP)
+        if constexpr (warmup)
         {
-            id0 = spring[i].p1;
-            id1 = spring[i].p2;
-            glm_vec4_sub(current[id0].p, current[id1].p, d);
-            r0 = acsClothLen(d);
-            dr = spring[i].ldef;
-
-            float multiplier = 0.0f;
-
-            if (r0 != 0.0f && !isnan(r0))
+            acsWarmSprings(current, spring, cloth->spring_num, pairs);
+        }
+        else
+#endif
+        {
+            for (i = 0; i < cloth->spring_num; i++)
             {
-                multiplier = ((dr - r0) * 0.5f) / r0;
+                id0 = spring[i].p1;
+                id1 = spring[i].p2;
+                glm_vec4_sub(current[id0].p, current[id1].p, d);
+                r0 = acsClothLen(d);
+                dr = spring[i].ldef;
+
+                float multiplier = 0.0f;
+
+                if (r0 != 0.0f && !isnan(r0))
+                {
+                    multiplier = ((dr - r0) * 0.5f) / r0;
+                }
+
+                glm_vec4_scale(d, multiplier, force);
+                glm_vec4_add(current[id0].p, force, current[id0].p);
+                glm_vec4_sub(current[id1].p, force, current[id1].p);
             }
-
-            glm_vec4_scale(d, multiplier, force);
-            glm_vec4_add(current[id0].p, force, current[id0].p);
-            glm_vec4_sub(current[id1].p, force, current[id1].p);
-
         }
 
-        if (k == 1 && cloth->cdat->flg != 0)
+        // Test contact every second substep. The collision pose is constant
+        // until this call returns, even though particle positions change.
+        const bool second = warmup ? (k & 1) != 0 : k == 1;
+        if (second && cloth->cdat->flg != 0)
         {
-            for (i = 0; collision[i].dat != NULL && i < 5; i++)
+            if (!warmup || k == 1)
             {
-                sceVu0CopyMatrix(c2w[i], cp[collision[i].bone_id].lwmtx);
-                sceVu0Normalize(c2w[i][0], c2w[i][0]);
-                sceVu0Normalize(c2w[i][1], c2w[i][1]);
-                sceVu0Normalize(c2w[i][2], c2w[i][2]);
-                sceVu0ScaleVector(c2w[i][0], c2w[i][0], collision_scale);
-                sceVu0ScaleVector(c2w[i][1], c2w[i][1], collision_scale);
-                sceVu0ScaleVector(c2w[i][2], c2w[i][2], collision_scale);
-                motSetInvMatrix(w2c[i], c2w[i]);
+                for (i = 0; i < 5 && collision[i].dat != NULL; i++)
+                {
+                    sceVu0CopyMatrix(c2w[i], cp[collision[i].bone_id].lwmtx);
+                    sceVu0Normalize(c2w[i][0], c2w[i][0]);
+                    sceVu0Normalize(c2w[i][1], c2w[i][1]);
+                    sceVu0Normalize(c2w[i][2], c2w[i][2]);
+                    sceVu0ScaleVector(c2w[i][0], c2w[i][0], collision_scale);
+                    sceVu0ScaleVector(c2w[i][1], c2w[i][1], collision_scale);
+                    sceVu0ScaleVector(c2w[i][2], c2w[i][2], collision_scale);
+                    motSetInvMatrix(w2c[i], c2w[i]);
+                }
             }
 
             for (i = 0; i < cloth->p_num; i++)
@@ -1157,7 +1291,7 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
                 sceVu0CopyVector(p, current[i].p);
                 sceVu0CopyVector(v, current[i].v);
 
-                for (j = 0; collision[j].dat != NULL && j < 5; j++)
+                for (j = 0; j < 5 && collision[j].dat != NULL; j++)
                 {
                     u_char hit;
 
@@ -1182,7 +1316,17 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
             }
         }
 
-        if (dat->type == 0)
+        // The first substep saved each world-space pin in old. Restore it
+        // after springs and contact, at the same point as the first pinning.
+        if (warmup && k != 0)
+        {
+            for (i = 0; i < cloth->p_num; i++)
+            {
+                if (Restrict[i])
+                    glm_vec4_copy(current[i].old, current[i].p);
+            }
+        }
+        else if (dat->type == 0)
         {
             u_short id0;
             u_short id1;
@@ -1225,6 +1369,8 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
                     if (cloth->cdat->rist_vtx != NULL)
                     {
                         sceVu0ApplyMatrix(current[id].p, l2w_rist, cloth->cdat->rist_vtx[cnt]);
+                        if constexpr (warmup)
+                            Restrict[id] = wristPin;
                         cnt++;
                     }
                 }
@@ -1262,21 +1408,110 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
         {
             glm_vec4_sub(current[i].p, current[i].old, current[i].v);
             glm_vec4_scale(current[i].v, dat->Kd, current[i].v);
+            if constexpr (warmup)
+                glm_vec4_copy(current[i].p, current[i].old);
         }
 
-        for (i = 0; i < cloth->p_num; i++)
+        if constexpr (!warmup)
         {
-            sceVu0CopyVector(current[i].old, current[i].p);
+            for (i = 0; i < cloth->p_num; i++)
+                sceVu0CopyVector(current[i].old, current[i].p);
         }
     }
 
+    // Ordinary pins keep their input vertices. Wrist pins use rist_vtx,
+    // so they must be written back along with the free particles.
     for (i = 0; i < cloth->p_num; i++)
     {
-        if (Restrict[i] == 0)
+        if (!Restrict[i] || (warmup && Restrict[i] == wristPin))
         {
             sceVu0ApplyMatrix(vtx[i], w2l, current[i].p);
         }
     }
+}
+
+void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLISION_DAT *collision, float scale, float collision_scale, u_int mdl_no)
+{
+    acsMoveClothSteps<1>(vtx, cloth, cp, collision, scale, collision_scale, mdl_no);
+}
+
+// The packet normally owns the particles and springs, separate from the
+// mesh, pose and static descriptors. If a buffer is shared, intermediate
+// mesh writes or pose reads could feed the next step. Keep the old loop.
+#if defined(__GNUC__)
+__attribute__((noinline)) // Keep the checks off the ordinary frame's stack.
+#endif
+static bool acsCanBatchCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp,
+                             COLLISION_DAT *collision)
+{
+    struct Span {
+        const void *ptr;
+        size_t size;
+
+        bool overlaps(Span other) const
+        {
+            const auto a = reinterpret_cast<uintptr_t>(ptr);
+            const auto b = reinterpret_cast<uintptr_t>(other.ptr);
+            return a <= b ? b - a < size : a - b < other.size;
+        }
+    };
+    const Span writes[] = {
+        {vtx, cloth->p_num * sizeof(*vtx)},
+        {cloth->particle, cloth->p_num * sizeof(*cloth->particle)},
+        {cloth->spring, cloth->spring_num * sizeof(*cloth->spring)},
+        {cloth, sizeof(*cloth)},
+    };
+    for (const Span &a : writes)
+    {
+        for (const Span *b = writes; b < &a; ++b)
+            if (a.overlaps(*b))
+                return false;
+    }
+
+    const auto changes = [&](const void *ptr, size_t size) {
+        for (const Span &a : writes)
+            if (a.overlaps({ptr, size}))
+                return true;
+        return false;
+    };
+    const auto poseChanges = [&](u_int bone) {
+        return changes(cp[bone].lwmtx, sizeof(sceVu0FMATRIX));
+    };
+    CLOTH_DAT *cd = cloth->cdat;
+    if (changes(cd, sizeof(*cd)) || changes(cd->dat, sizeof(*cd->dat)) || poseChanges(cd->bone_id))
+        return false;
+    if (cd->dat->type == 1)
+    {
+        if (poseChanges(cd->bone_id2) || (cd->rist_vtx && changes(cd->rist_vtx, 4 * sizeof(*cd->rist_vtx))))
+            return false;
+    }
+    if (cd->flg)
+    {
+        for (u_int i = 0; i < 5; i++)
+        {
+            if (changes(&collision[i], sizeof(*collision)))
+                return false;
+            if (!collision[i].dat)
+                break;
+            if (poseChanges(collision[i].bone_id) ||
+                changes(collision[i].dat, collision[i].type == 0 ? sizeof(SPHERE) : sizeof(TUBE)))
+                return false;
+        }
+    }
+    return true;
+}
+
+static void acsWarmCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp,
+                         COLLISION_DAT *collision, float scale, u_int mdl_no)
+{
+    constexpr unsigned steps = 60;
+    if (acsCanBatchCloth(vtx, cloth, cp, collision))
+    {
+        acsMoveClothSteps<steps>(vtx, cloth, cp, collision, scale, 1.0f, mdl_no);
+        return;
+    }
+    for (u_int i = 0; i < steps; i++)
+        acsMoveCloth(vtx, cloth, cp, collision, scale, 1.0f, mdl_no);
 }
 
 u_char acsCheckCollisionSphere(SPHERE *sphere, float *current, float *relative_v, float Ke)
@@ -1419,7 +1654,9 @@ u_char acsCheckCollisionTube(TUBE *tube, float *current, float *relative_v, floa
 void SetLWS2(SgCOORDUNIT *cp, SgCAMERA *camera)
 {
     sceVu0CopyMatrix(cp->lwmtx, cp->matrix);
+#ifndef __vita__
     sceVu0MulMatrix(cp->workm, camera->ws, cp->lwmtx);
+#endif
 
     cp->flg = 1;
 }

@@ -270,8 +270,51 @@ u_short mikupan_controller_game_bitmask[MIKUPAN_CONTROLLER_LOGICAL_COUNT] = {
     0x800,   0x100,   0x200,   0x400,
 };
 
+#ifdef __vita__
+// main_vita pumps SDL before the frame, never between the two game ticks.
+// Share only raw samples. Mapping, button edges, repeat counters and queued
+// actions still run on both ticks, and every new frame polls SDL afresh.
+static struct FramePadState
+{
+    bool button_valid[SDL_GAMEPAD_BUTTON_COUNT];
+    bool buttons[SDL_GAMEPAD_BUTTON_COUNT];
+    bool axis_valid[SDL_GAMEPAD_AXIS_COUNT];
+    Sint16 axes[SDL_GAMEPAD_AXIS_COUNT];
+    bool mouse_valid;
+    SDL_MouseButtonFlags mouse;
+} frame_pad;
+
+static bool FrameButton(SDL_Gamepad *pad, SDL_GamepadButton button)
+{
+    if ((unsigned)button >= SDL_GAMEPAD_BUTTON_COUNT) return false;
+    if (!frame_pad.button_valid[button])
+    {
+        frame_pad.buttons[button] = SDL_GetGamepadButton(pad, button);
+        frame_pad.button_valid[button] = true;
+    }
+    return frame_pad.buttons[button];
+}
+
+static Sint16 FrameAxis(SDL_Gamepad *pad, SDL_GamepadAxis axis)
+{
+    if ((unsigned)axis >= SDL_GAMEPAD_AXIS_COUNT) return 0;
+    if (!frame_pad.axis_valid[axis])
+    {
+        frame_pad.axes[axis] = SDL_GetGamepadAxis(pad, axis);
+        frame_pad.axis_valid[axis] = true;
+    }
+    return frame_pad.axes[axis];
+}
+#else
+static constexpr auto FrameButton = SDL_GetGamepadButton;
+static constexpr auto FrameAxis = SDL_GetGamepadAxis;
+#endif
+
 static void MikuPan_CloseCurrentGamepad(void)
 {
+#ifdef __vita__
+    frame_pad = {};
+#endif
     if (mikupan_gamepad != NULL)
     {
         SDL_RumbleGamepad(mikupan_gamepad, 0, 0, 0);
@@ -442,6 +485,9 @@ void MikuPan_ControllerProcessEvent(const SDL_Event *event)
 
 void MikuPan_LegacyMouseBeginFrame(void)
 {
+#ifdef __vita__
+    frame_pad = {};
+#endif
     MikuPan_UpdateCursorAutoHide();
 
     legacy_mouse_claimed_previous = legacy_mouse_claimed;
@@ -472,12 +518,16 @@ void MikuPan_LegacyMouseBeginFrame(void)
     float mouse_x = 0.0f;
     float mouse_y = 0.0f;
     const SDL_MouseButtonFlags buttons = SDL_GetMouseState(&mouse_x, &mouse_y);
+#ifdef __vita__
+    frame_pad.mouse = buttons;
+    frame_pad.mouse_valid = true;
+#endif
     int window_width = 0;
     int window_height = 0;
     int pixel_width = 0;
     int pixel_height = 0;
-    SDL_GetWindowSize(window, &window_width, &window_height);
-    SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height);
+    MikuPan_GetFrameWindowSize(window, &window_width, &window_height);
+    MikuPan_GetFrameWindowSizeInPixels(window, &pixel_width, &pixel_height);
     if (window_width <= 0 || window_height <= 0 || pixel_width <= 0 || pixel_height <= 0)
     {
         legacy_mouse_pending_moved = 0;
@@ -496,11 +546,13 @@ void MikuPan_LegacyMouseBeginFrame(void)
     /* The 640x448 screen sits centred in the picture, and the picture in the
      * window -- with bars whenever the aspect ratio is not the window's. */
     int picture[4];
+    int render_width, render_height;
+    MikuPan_GetRenderResolutionSize(&render_width, &render_height);
     MikuPan_ConvertScreenToNDCCoord(picture,
                                     (float)pixel_width,
                                     (float)pixel_height,
-                                    (float)MikuPan_GetRenderResolutionWidth(),
-                                    (float)MikuPan_GetRenderResolutionHeight());
+                                    (float)render_width,
+                                    (float)render_height);
     MikuPan_GetPS2Viewport(picture[2], picture[3], &viewport_x, &viewport_y,
                            &viewport_width, &viewport_height, &viewport_scale);
     if (viewport_scale <= 0.0f)
@@ -1171,7 +1223,16 @@ static void MikuPan_InjectSpecialAction(int *pressed_buttons, int action)
 static void MikuPan_ApplySpecialActions(int *pressed_buttons,
                                         const bool *key_states)
 {
+#ifdef __vita__
+    if (!frame_pad.mouse_valid)
+    {
+        frame_pad.mouse = SDL_GetMouseState(NULL, NULL);
+        frame_pad.mouse_valid = true;
+    }
+    const SDL_MouseButtonFlags mouse_buttons = frame_pad.mouse;
+#else
     const SDL_MouseButtonFlags mouse_buttons = SDL_GetMouseState(NULL, NULL);
+#endif
     int wheel_direction = 0;
     if (runtime_wheel_steps > 0)
     {
@@ -1380,13 +1441,13 @@ int MikuPan_ReadController(unsigned char *rdata)
             switch (mikupan_controller_map[i].kind)
             {
                 case MIKUPAN_CONTROLLER_BIND_BUTTON:
-                    pressed = SDL_GetGamepadButton(
+                    pressed = FrameButton(
                         mikupan_gamepad, (SDL_GamepadButton) mikupan_controller_map[i].code);
                     strength = pressed ? 255 : 0;
                     break;
                 case MIKUPAN_CONTROLLER_BIND_AXIS:
                 {
-                    int value = SDL_GetGamepadAxis(mikupan_gamepad,
+                    int value = FrameAxis(mikupan_gamepad,
                         (SDL_GamepadAxis)mikupan_controller_map[i].code);
                     if (value < 0) value = -value;
                     pressed = value != 0;
@@ -1468,7 +1529,7 @@ int MikuPan_ReadController(unsigned char *rdata)
             int raw = 0;
             if (b.axis >= 0)
             {
-                raw = SDL_GetGamepadAxis(mikupan_gamepad, (SDL_GamepadAxis) b.axis);
+                raw = FrameAxis(mikupan_gamepad, (SDL_GamepadAxis) b.axis);
                 if (b.invert)
                 {
                     raw = -raw;

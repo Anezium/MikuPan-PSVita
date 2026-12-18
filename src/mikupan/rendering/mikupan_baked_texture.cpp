@@ -20,6 +20,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -38,6 +39,22 @@ namespace fs = std::filesystem;
 
 constexpr uint64_t kSectorSize = 0x800;
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+struct TexturePreload
+{
+    static constexpr unsigned capacity = 128;
+    static constexpr unsigned player_capacity = 64;
+    static constexpr unsigned max_bytes = 512 * 1024;
+    static constexpr unsigned max_deferrals = 24;
+    static constexpr unsigned large_read = 256 * 1024;
+    uint32_t owners[capacity], player[player_capacity];
+    unsigned next = 0, count = 0, filled = 0, allocated = 0, player_count = 0;
+    bool title = false, stopped = false, fast_read = false;
+    unsigned char deferred = 0;
+    std::unique_ptr<uint8_t[]> pixels;
+};
+#endif
+
 /// The loaded pack. Archive entries are read on the IOP thread and texture
 /// pixels on the render thread, so each has its own file handle.
 struct Pack
@@ -54,6 +71,12 @@ struct Pack
     std::mutex entry_mutex;
     std::ifstream entry_file;
     std::ifstream pixel_file;
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    TexturePreload preload{};
+    // Kept separate from g_textures until first use. Some mapped objects
+    // are hidden by events or aren't drawn in the starting room.
+    std::vector<unsigned int> prepared;
+#endif
 };
 
 std::unique_ptr<Pack> g_pack;
@@ -516,6 +539,13 @@ unsigned int CreateTexture(uint32_t id)
     const TextureEntry& e = pack.directory[id];
     const uint32_t owner = e.owner;
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    if (!g_textures[owner] && pack.prepared[owner])
+    {
+        g_textures[owner] = pack.prepared[owner];
+        pack.prepared[owner] = 0;
+    }
+#endif
     if (g_textures[owner] == 0)
     {
         const size_t bytes = (size_t)e.width * e.height * 4;
@@ -577,6 +607,9 @@ int MikuPan_BakedTexture_Prepare(void)
     if (g_pack != nullptr)
     {
         g_textures.assign(g_pack->header.texture_count, 0);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        g_pack->prepared.assign(g_textures.size(), 0);
+#endif
         g_state = MIKUPAN_BAKE_READY;
         spdlog::info("Texture pack loaded: {} textures, {} 2D textures",
                      g_textures.size(), g_pack->tex2d.size());
@@ -691,6 +724,28 @@ void MikuPan_BakedTexture_StampEntry(int file_no, unsigned int start_sector,
     }
 }
 
+static inline uint32_t SelectedMeshTexture(uint32_t id, uint32_t info)
+{
+    if (id == kNoTexture || !g_pack) return kNoTexture;
+    if (info & kInfoCostume) id += (uint32_t)g_player_costume;
+    const uint32_t frames = info & kInfoFramesMask;
+    if (frames > 1)
+        id += (uint32_t)std::min(std::max(g_animation_frame, 0), (int)frames - 1);
+    return id;
+}
+
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+int MikuPan_BakedTexture_CanBatchMesh(const void *slot)
+{
+    uint32_t w[4];
+    std::memcpy(w, slot, sizeof(w));
+    if (w[2] != kSlotMarker) return 0;
+    if (w[0] == kNoTexture) return 1;
+    const uint32_t id = SelectedMeshTexture(w[0], w[1]);
+    return id < g_textures.size() && g_textures[id] != 0;
+}
+#endif
+
 void MikuPan_BakedTexture_BindMesh(const void* slot)
 {
     uint32_t w[4];
@@ -707,26 +762,8 @@ void MikuPan_BakedTexture_BindMesh(const void* slot)
         return;
     }
 
-    uint32_t id = w[0];
     const uint32_t info = w[1];
-
-    if (id == kNoTexture || g_pack == nullptr)
-    {
-        return;
-    }
-
-    if (info & kInfoCostume)
-    {
-        id += (uint32_t)g_player_costume;
-    }
-
-    const uint32_t frames = info & kInfoFramesMask;
-    if (frames > 1)
-    {
-        id += (uint32_t)std::min(std::max(g_animation_frame, 0),
-                                 (int)frames - 1);
-    }
-
+    const uint32_t id = SelectedMeshTexture(w[0], info);
     if (id >= g_textures.size())
     {
         return;
@@ -739,6 +776,10 @@ void MikuPan_BakedTexture_BindMesh(const void* slot)
     {
         return;
     }
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    MikuPan_VitaGpuTouchTexture(texture);
+#endif
 
     MikuPan_ActiveTextureCached(GL_TEXTURE0);
     MikuPan_BindTexture2DCached(texture);
@@ -753,6 +794,199 @@ int MikuPan_BakedTexture_IsList(const void* data)
 {
     return data != nullptr && std::memcmp(data, kPackMagic, 4) == 0;
 }
+
+static void ApplyListState(const TextureListHeader &h)
+{
+    if (h.flags & kListFlagPlayer)
+    {
+        /// The costume's TIM2 files used to upload colour CLUTs.
+        g_player_costume = (int)h.costume;
+        g_player_black_white = 0;
+    }
+}
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+static std::atomic<unsigned> g_game_read_bytes{0};
+
+void MikuPan_BakedTexture_SetGameReadBytes(unsigned bytes)
+{
+    g_game_read_bytes.store(bytes, std::memory_order_relaxed);
+}
+
+void MikuPan_BakedTexture_ResetPreload(void)
+{
+    if (g_pack) g_pack->preload = {};
+}
+
+void MikuPan_BakedTexture_DiscardUnused(void)
+{
+    if (!g_pack) return;
+    for (auto &id : g_pack->prepared)
+    {
+        if (id) MikuPan_GPUReleaseTexture(id);
+        id = 0;
+    }
+}
+
+void MikuPan_BakedTexture_BeginTitle(void)
+{
+    MikuPan_BakedTexture_ResetPreload();
+    MikuPan_BakedTexture_DiscardUnused();
+    if (g_pack) g_pack->preload.title = true;
+}
+
+static bool PreloadHeader(const void *list, unsigned size, TextureListHeader &h)
+{
+    if (!g_pack || size < sizeof(h) || !MikuPan_BakedTexture_IsList(list))
+        return false;
+    std::memcpy(&h, list, sizeof(h));
+    return h.build_stamp == g_pack->header.build_stamp &&
+           h.count <= (size - sizeof(h)) / sizeof(uint32_t);
+}
+
+static void QueueImages(const void *list, unsigned count)
+{
+    auto &q = g_pack->preload;
+    const auto *ids = static_cast<const uint8_t *>(list) + sizeof(TextureListHeader);
+    for (unsigned i = 0; i < count && q.count < q.capacity; ++i)
+    {
+        uint32_t id;
+        std::memcpy(&id, ids + i * sizeof(id), sizeof(id));
+        if (id >= g_textures.size()) continue;
+        const TextureEntry &e = g_pack->directory[id];
+        const uint32_t owner = e.owner;
+        if (g_textures[owner] || g_pack->prepared[owner] ||
+            std::find(q.owners, q.owners + q.count, owner) != q.owners + q.count)
+            continue;
+
+        const auto &image = g_pack->directory[owner];
+        const uint64_t bytes = uint64_t(e.width) * e.height * 4;
+        if (!bytes || bytes > q.max_bytes || e.width != image.width || e.height != image.height)
+            continue;
+        q.owners[q.count++] = owner;
+    }
+}
+
+void MikuPan_BakedTexture_QueueModel(const void *list, unsigned size, int title)
+{
+    TextureListHeader h;
+    if (!g_pack || g_pack->preload.title != (title != 0) || g_pack->preload.stopped ||
+        !PreloadHeader(list, size, h) || h.flags)
+        return;
+    QueueImages(list, h.count);
+}
+
+int MikuPan_BakedTexture_QueuePlayer(const void *list, int file_no)
+{
+    if (!g_pack || !g_pack->preload.title || file_no < 0 ||
+        (size_t)file_no >= g_pack->entry_sizes.size())
+        return 0;
+
+    auto &q = g_pack->preload;
+    const unsigned size = g_pack->entry_sizes[file_no];
+    TextureListHeader h;
+    if (q.player_count || q.stopped || size < 16 || !PreloadHeader(list, size - 16, h) ||
+        (h.flags & ~kListFlagPlayer) || !h.count || h.count > q.player_capacity)
+        return 0;
+
+    // The following MPK overwrites this PK2. Save the original ids, including
+    // aliases, and select the costume at exactly the normal call site.
+    std::memcpy(q.player, static_cast<const uint8_t *>(list) + sizeof(h),
+                h.count * sizeof(q.player[0]));
+    for (unsigned i = 0; i < h.count; ++i)
+        if (q.player[i] >= g_textures.size()) return 0;
+    q.player_count = h.count;
+    ApplyListState(h);
+    QueueImages(list, h.count);
+    return 1;
+}
+
+void MikuPan_BakedTexture_EndTitle(void)
+{
+    if (!g_pack || !g_pack->preload.title) return;
+
+    // The player list replaces a real load. Publish all its aliases and
+    // finish missing images synchronously even after a short read or skip.
+    // Other models keep their regular first-use LoadList calls.
+    auto &q = g_pack->preload;
+    q.pixels.reset();
+    for (unsigned i = 0; i < q.player_count; ++i)
+    {
+        const uint32_t id = q.player[i];
+        if (!g_textures[id]) CreateTexture(id);
+    }
+    MikuPan_BakedTexture_ResetPreload();
+}
+
+// One bounded read OR one upload per frame of the mission title or READY.
+// Never publish a partial texture or force reclamation during preloading.
+void MikuPan_BakedTexture_StepPreload(void)
+{
+    if (!g_pack) return;
+    auto &q = g_pack->preload;
+    if (q.stopped || q.next == q.count) return;
+    const uint32_t id = q.owners[q.next];
+    unsigned &target = q.title ? g_pack->prepared[id] : g_textures[id];
+    if (!g_textures[id] && !target)
+    {
+        const auto &e = g_pack->directory[id];
+        const unsigned bytes = (unsigned)e.width * e.height * 4;
+        if (q.filled < bytes)
+        {
+            // The archive and texture pack share a storage device. Leave
+            // large game reads alone for at most part of the title. Never
+            // defer READY or the upload of a slice already in memory.
+            if (q.title && q.fast_read && q.deferred < q.max_deferrals &&
+                g_game_read_bytes.load(std::memory_order_relaxed) >= q.large_read)
+            {
+                ++q.deferred;
+                return;
+            }
+
+            if (q.allocated < bytes)
+            {
+                q.pixels.reset();
+                q.pixels.reset(new (std::nothrow) uint8_t[bytes]);
+                q.allocated = q.pixels ? bytes : 0;
+            }
+            const unsigned take = std::min(bytes - q.filled, q.title ? 65536u : 32768u);
+            // Very slow storage needs every step. Keep the original schedule
+            // until a full 64 KiB title slice has fit inside a single refresh.
+            using Clock = std::chrono::steady_clock;
+            const bool measure = q.title && !q.fast_read && take == 65536;
+            const auto start = measure ? Clock::now() : Clock::time_point{};
+            if (q.pixels && ReadAt(g_pack->pixel_file, e.offset + q.filled,
+                                   q.pixels.get() + q.filled, take))
+            {
+                q.filled += take;
+                if (measure && Clock::now() - start < std::chrono::milliseconds(16))
+                    q.fast_read = true;
+                return;
+            }
+        }
+        else if (MikuPan_VitaGpuCanPreloadTexture(e.width, e.height))
+        {
+            target = MikuPan_GPUCreateTextureRGBA8(e.width, e.height, q.pixels.get(),
+                                                   e.width * 4, 1, 0);
+        }
+
+        if (!target)
+        {
+            q.pixels.reset();
+            q.stopped = true;
+            if (!q.title) MikuPan_BakedTexture_ResetPreload();
+            return;
+        }
+    }
+
+    q.filled = 0;
+    if (++q.next == q.count)
+    {
+        q.pixels.reset();
+        q.next = q.count = q.allocated = 0;
+    }
+}
+#endif
 
 void MikuPan_BakedTexture_LoadList(const void* list)
 {
@@ -777,14 +1011,24 @@ void MikuPan_BakedTexture_LoadList(const void* list)
         return;
     }
 
-    if (h.flags & kListFlagPlayer)
-    {
-        /// The costume's TIM2 files used to upload colour CLUTs.
-        g_player_costume = (int)h.costume;
-        g_player_black_white = 0;
-    }
+    ApplyListState(h);
 
     const uint8_t* ids = (const uint8_t*)list + sizeof(h);
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // Mark already-resident entries in this list hot first so creating missing
+    // textures later in the same list can never evict an earlier sibling.
+    for (uint32_t i = 0; i < h.count; i++)
+    {
+        uint32_t id;
+        std::memcpy(&id, ids + i * 4, 4);
+
+        if (id < g_textures.size() && g_textures[id] != 0)
+        {
+            MikuPan_VitaGpuTouchTexture(g_textures[id]);
+        }
+    }
+#endif
 
     for (uint32_t i = 0; i < h.count; i++)
     {
@@ -818,6 +1062,9 @@ void MikuPan_BakedTexture_Shutdown(void)
 
     if (g_pack != nullptr)
     {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        MikuPan_BakedTexture_DiscardUnused();
+#endif
         for (size_t id = 0; id < g_textures.size(); id++)
         {
             if (g_textures[id] != 0 && g_pack->directory[id].owner == id)
@@ -831,6 +1078,86 @@ void MikuPan_BakedTexture_Shutdown(void)
     g_pack.reset();
     g_state = MIKUPAN_BAKE_IDLE;
 }
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+size_t MikuPan_BakedTexture_DiscardPreparedForEviction(int force)
+{
+    if (!g_pack || (!force && g_pack->preload.title))
+    {
+        return 0;
+    }
+
+    size_t freed = 0;
+    for (unsigned int& id : g_pack->prepared)
+    {
+        if (id == 0)
+        {
+            continue;
+        }
+        uint32_t last_frame = 0;
+        size_t bytes = 0;
+        int is_cdram = 0;
+        if (MikuPan_VitaGpuGetTextureUsage(id, &last_frame, &bytes, &is_cdram))
+        {
+            freed += bytes;
+        }
+        MikuPan_GPUReleaseTexture(id);
+        id = 0;
+    }
+    return freed;
+}
+
+void MikuPan_BakedTexture_CollectEvictable(
+    void (*callback)(uint32_t owner, unsigned int gpu_id, void *userdata),
+    void *userdata)
+{
+    if (!g_pack || !callback)
+    {
+        return;
+    }
+
+    const size_t count = g_textures.size();
+    for (size_t id = 0; id < count; ++id)
+    {
+        if (g_textures[id] != 0 && g_pack->directory[id].owner == id)
+        {
+            callback((uint32_t)id, g_textures[id], userdata);
+        }
+    }
+}
+
+int MikuPan_BakedTexture_EvictOwner(uint32_t owner)
+{
+    if (!g_pack || owner >= g_textures.size()
+        || g_pack->directory[owner].owner != owner || g_textures[owner] == 0)
+    {
+        return 0;
+    }
+
+    const unsigned int gpu_id = g_textures[owner];
+    g_textures[owner] = 0;
+    MikuPan_GPUReleaseTexture(gpu_id);
+    return 1;
+}
+
+void MikuPan_BakedTexture_ClearEvictedAliases(void)
+{
+    if (!g_pack)
+    {
+        return;
+    }
+
+    const size_t count = g_textures.size();
+    for (size_t id = 0; id < count; ++id)
+    {
+        if (g_textures[id] != 0
+            && g_textures[g_pack->directory[id].owner] == 0)
+        {
+            g_textures[id] = 0;
+        }
+    }
+}
+#endif
 
 }// MIKUPAN_EXTERN_C
 

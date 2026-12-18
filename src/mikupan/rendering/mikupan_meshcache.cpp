@@ -50,6 +50,26 @@ MIKUPAN_NAMESPACE_BEGIN
 
 static unsigned int g_insert_counter = 0;
 
+// A partial group upload falls back to single meshes. Only count the
+// group once its final index buffer or replacement colours are resident.
+static unsigned int JoinedMeshCount(int kind)
+{
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+    if (kind >= MIKUPAN_CHARACTER_PAIR &&
+        kind < MIKUPAN_CHARACTER_PAIR + MIKUPAN_CHARACTER_RUN_MAX - 1)
+        return 2 + kind - MIKUPAN_CHARACTER_PAIR;
+    if (kind >= MIKUPAN_RECEIVER_PAIR &&
+        kind < MIKUPAN_RECEIVER_PAIR + MIKUPAN_ROOM_RUN_MAX - 1)
+        return 2 + kind - MIKUPAN_RECEIVER_PAIR;
+    if (kind >= MIKUPAN_MESHCACHE_KIND_ROOM_PAIR &&
+        kind < MIKUPAN_MESHCACHE_KIND_ROOM_PAIR + MIKUPAN_ROOM_RUN_MAX - 1)
+        return 2 + kind - MIKUPAN_MESHCACHE_KIND_ROOM_PAIR;
+#else
+    (void)kind;
+#endif
+    return 0;
+}
+
 unsigned int MikuPan_MeshCache_GetInsertCount(void)
 {
     return g_insert_counter;
@@ -67,6 +87,13 @@ static unsigned long long g_cache_tick = 0;
 static unsigned long long g_cache_bytes = 0;
 static unsigned int g_cache_buffers = 0;
 static unsigned int g_cache_entries = 0;
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+static bool g_refresh_pending = false;
+static unsigned long long g_all_marked_tick = 0;
+// Low bits track the existing one-frame grace period. A palette-only
+// refresh leaves UVs, topology, skin bindings and unlit geometry intact.
+static constexpr unsigned char kReuseGeometry = 4;
+#endif
 
 /// Record a buffer (slot 0..3 = vbo, 4 = ibo) growing to `size`, updating the
 /// global byte total. MikuPan_GPUUploadBuffer only ever grows a buffer, so the
@@ -93,6 +120,11 @@ static int account_buffer(MikuPan_MeshCacheEntry *e, int slot, long long size)
 /// them.
 static void after_upload(MikuPan_MeshCacheEntry *e, int slot, long long size)
 {
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+    // Preserve the expanded byte budget for LRU and the loading screen.
+    if (e->actor && (slot == 0 || slot == 1))
+        size = e->actor->original * (slot == 0 ? 32 : 8);
+#endif
     if (account_buffer(e, slot, size))
     {
         evict_to_budget(0);
@@ -133,9 +165,51 @@ void MikuPan_MeshCache_Init(void)
     g_initialised = 1;
 }
 
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+// Bound all live CPU plans together. Falling back to a normal group is safe
+// both on exhaustion and when this optional allocation is refused.
+static unsigned int g_indexed_actor_bytes;
+
+MikuPan_IndexedActor *MikuPan_MeshCache_AllocateIndexedActor(
+    MikuPan_MeshCacheEntry *e, int n, int count, int strips)
+{
+    if (!e || e->actor || n <= 0 || n > 2048 || count <= 0 || count > n ||
+        strips <= 0 || strips > n / 3) return nullptr;
+    constexpr unsigned budget = 192u * 1024u;
+    const unsigned size = sizeof(MikuPan_IndexedActor) + 15 + 10 * n + 48 * count + 2 * strips;
+    if (size > budget - g_indexed_actor_bytes) return nullptr;
+    auto *a = (MikuPan_IndexedActor *)malloc(size);
+    if (!a) return nullptr;
+    g_indexed_actor_bytes += size;
+    a->bytes = size;
+    a->original = n;
+    a->count = count;
+    a->strips = strips;
+    a->resident = 0;
+    a->pose = (unsigned char *)(((uintptr_t)(a + 1) + 15u) & ~(uintptr_t)15);
+    a->pairs = (unsigned *)(a->pose + 32 * count);
+    a->source = a->pairs + 2 * count;
+    a->uvs = (float *)(a->source + 2 * n);
+    a->map = (unsigned short *)(a->uvs + 2 * count);
+    a->lengths = a->map + n;
+    return e->actor = a;
+}
+
+void MikuPan_MeshCache_ReleaseIndexedActor(MikuPan_MeshCacheEntry *e)
+{
+    if (!e->actor) return;
+    g_indexed_actor_bytes -= e->actor->bytes;
+    free(e->actor);
+    e->actor = nullptr;
+}
+#endif
+
 static void destroy_entry(MikuPan_MeshCacheEntry *e)
 {
     if (e == NULL) return;
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+    MikuPan_MeshCache_ReleaseIndexedActor(e);
+#endif
 
     for (int i = 0; i < 5; i++)
     {
@@ -272,7 +346,8 @@ void MikuPan_MeshCache_Shutdown(void)
     g_initialised = 0;
 }
 
-MikuPan_MeshCacheEntry *MikuPan_MeshCache_Lookup(void *pPUHead, int kind)
+MikuPan_MeshCacheEntry *MikuPan_MeshCache_Lookup(
+    void *pPUHead, void *sgd_top, int pipeline_type, int kind)
 {
     if (!g_initialised || pPUHead == NULL) return NULL;
     unsigned int h = hash_ptr(pPUHead);
@@ -280,6 +355,20 @@ MikuPan_MeshCacheEntry *MikuPan_MeshCache_Lookup(void *pPUHead, int kind)
     {
         if (e->pPUHead == pPUHead && e->kind == kind)
         {
+            if (e->sgd_top != sgd_top || e->pipeline_type != pipeline_type)
+                return NULL;
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+            if (!e->vao) return NULL;
+            if (e->rebuild)
+            {
+                if (!(e->rebuild & kReuseGeometry)) return NULL;
+                // Preserve both the streaming history and the first-use
+                // notification that LoadUncoverCtrl sees after a refresh.
+                e->rebuild = 0;
+                const unsigned joined = JoinedMeshCount(kind);
+                g_insert_counter += joined ? joined : 1;
+            }
+#endif
             e->last_used = ++g_cache_tick; /* keep hot entries out of the LRU */
             return e;
         }
@@ -287,8 +376,13 @@ MikuPan_MeshCacheEntry *MikuPan_MeshCache_Lookup(void *pPUHead, int kind)
     return NULL;
 }
 
+#ifdef MIKUPAN_VITA_PACKED_PRESETS
+static MikuPan_MeshCacheEntry *InsertCacheEntry(
+    void *pPUHead, void *sgd_top, int pipeline_type, int kind, bool packed)
+#else
 MikuPan_MeshCacheEntry *MikuPan_MeshCache_Insert(
     void *pPUHead, void *sgd_top, int pipeline_type, int kind)
+#endif
 {
     if (!g_initialised) MikuPan_MeshCache_Init();
 
@@ -296,7 +390,15 @@ MikuPan_MeshCacheEntry *MikuPan_MeshCache_Insert(
         (enum MikuPan_PipelineType)pipeline_type);
     if (p == NULL) return NULL;
 
-    const int num_vbos = (p->num_buffers > 4) ? 4 : (int)p->num_buffers;
+    int num_vbos = (p->num_buffers > 4) ? 4 : (int)p->num_buffers;
+    int vao_type = pipeline_type;
+#ifdef MIKUPAN_VITA_PACKED_PRESETS
+    if (packed)
+    {
+        num_vbos = 2;
+        vao_type = MIKUPAN_PACKED_PRESET_VAO;
+    }
+#endif
     const unsigned int buffers_needed = (unsigned int)num_vbos + 1u;
 
     /// Evict any existing entry for this exact key first. Insert is only reached
@@ -311,6 +413,29 @@ MikuPan_MeshCacheEntry *MikuPan_MeshCache_Insert(
             MikuPan_MeshCacheEntry *cur = *link;
             if (cur->pPUHead == pPUHead && cur->kind == kind)
             {
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+                // A lighting change is still a miss. Rebuild the packets and
+                // count the insertion for LoadUncoverCtrl, but keep the handles
+                // when the owner and the complete VAO layout match.
+                if (cur->rebuild && cur->vao && cur->sgd_top == sgd_top &&
+                    cur->pipeline_type == pipeline_type && cur->num_vbos == num_vbos)
+                {
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+                    MikuPan_MeshCache_ReleaseIndexedActor(cur);
+#endif
+                    cur->rebuild = 0;
+                    cur->preset_vertices = NULL;
+                    cur->preset_color_bytes = 0;
+                    cur->index_count = 0;
+                    memset(cur->stream_valid, 0, sizeof(cur->stream_valid));
+                    memset(cur->stream_change_streak, 0, sizeof(cur->stream_change_streak));
+                    memset(cur->stream_unhashed, 0, sizeof(cur->stream_unhashed));
+                    cur->last_used = ++g_cache_tick;
+                    if (!JoinedMeshCount(kind)) ++g_insert_counter;
+                    MikuPan_ResetGLBindCache();
+                    return cur;
+                }
+#endif
                 *link = cur->next;
                 destroy_entry(cur);
                 break; /* keys are unique, so at most one match */
@@ -362,11 +487,16 @@ MikuPan_MeshCacheEntry *MikuPan_MeshCache_Insert(
     }
     account_buffer(e, 4, MIKUPAN_MESHCACHE_BUF_INITIAL);
     e->vao = MikuPan_GPURegisterVertexArray(
-        pipeline_type, (unsigned int)e->num_vbos, e->vbo, e->ibo);
+        vao_type, (unsigned int)e->num_vbos, e->vbo, e->ibo);
+    if (!e->vao)
+    {
+        destroy_entry(e);
+        return NULL;
+    }
 
     e->last_used = ++g_cache_tick;
     g_cache_entries++;
-    g_insert_counter++;
+    if (!JoinedMeshCount(kind)) ++g_insert_counter;
 
     /// The cached bind shadows in mikupan_pipeline.c are now stale — anything
     /// the caller does next will go through MikuPan_BindVAO / BindBufferCached
@@ -383,13 +513,53 @@ MikuPan_MeshCacheEntry *MikuPan_MeshCache_Insert(
     return e;
 }
 
+#ifdef MIKUPAN_VITA_PACKED_PRESETS
+MikuPan_MeshCacheEntry *MikuPan_MeshCache_Insert(
+    void *pPUHead, void *sgd_top, int pipeline_type, int kind)
+{
+    return InsertCacheEntry(pPUHead, sgd_top, pipeline_type, kind, false);
+}
+
+MikuPan_MeshCacheEntry *MikuPan_MeshCache_InsertPackedPreset(
+    void *pPUHead, void *sgd_top, int pipeline_type, int kind)
+{
+    if (pipeline_type != POSITION3_NORMAL3_UV2 && pipeline_type != POSITION3_NORMAL3_UV2_SOA)
+        return NULL;
+    return InsertCacheEntry(pPUHead, sgd_top, pipeline_type, kind, true);
+}
+#endif
+
+static inline bool UploadSlot(MikuPan_MeshCacheEntry *entry, int slot,
+                              unsigned int id, unsigned int size, const void *data)
+{
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+    if (!entry->vao) return false;
+    (void)slot;
+    if (MikuPan_GPUUploadMeshBuffer(id, size, data, entry->vao)) return true;
+
+    // A previous, smaller buffer may still be resident. Do not draw it
+    // with the new index count, or publish a hash for the missing bytes.
+    // Keep the entry alive until the caller finishes all its uploads.
+    MikuPan_GPUReleaseVertexArray(entry->vao);
+    entry->vao = 0;
+    MikuPan_GPUBindVertexArray(0);
+    MikuPan_ResetGLBindCache();
+    return false;
+#else
+    (void)entry;
+    (void)slot;
+    MikuPan_GPUUploadBuffer(id, size, data);
+    return true;
+#endif
+}
+
 void MikuPan_MeshCache_UploadVbo(MikuPan_MeshCacheEntry *entry,
                                  int idx, long long size, const void *data)
 {
     if (entry == NULL || idx < 0 || idx >= entry->num_vbos || size <= 0) return;
 
-    MikuPan_GPUUploadBuffer(entry->vbo[idx], (unsigned int)size, data);
-    after_upload(entry, idx, size);
+    if (UploadSlot(entry, idx, entry->vbo[idx], (unsigned int)size, data))
+        after_upload(entry, idx, size);
 }
 
 void MikuPan_MeshCache_UploadIbo(MikuPan_MeshCacheEntry *entry,
@@ -397,8 +567,11 @@ void MikuPan_MeshCache_UploadIbo(MikuPan_MeshCacheEntry *entry,
 {
     if (entry == NULL || size <= 0) return;
 
-    MikuPan_GPUUploadBuffer(entry->ibo, (unsigned int)size, data);
-    after_upload(entry, 4, size);
+    if (UploadSlot(entry, 4, entry->ibo, (unsigned int)size, data))
+    {
+        g_insert_counter += JoinedMeshCount(entry->kind);
+        after_upload(entry, 4, size);
+    }
 }
 
 static unsigned long long meshcache_hash(const void *data, long long size)
@@ -435,18 +608,36 @@ void MikuPan_MeshCache_StreamVbo(MikuPan_MeshCacheEntry *entry,
 
     /// A stream whose bytes changed on each of its last few hashed uploads
     /// (an animated CPU-skinned mesh) is uploaded without hashing: the hash
-    /// would only confirm the change. Every MIKUPAN_MESHCACHE_HOT_RECHECK-th
-    /// upload is hashed again so a stream that stops changing (pause, idle
-    /// pose) returns to the dedupe below. Uploading unchanged bytes draws
-    /// exactly what skipping would, so this only trades hashing for copying.
+    /// would only confirm the change. Recheck periodically so a stream
+    /// that stops changing (pause, idle pose) returns to the dedupe below.
+    /// Uploading unchanged bytes draws exactly what skipping would.
+#ifdef __vita__
+    // Animated character meshes often enter this mode together. At the end
+    // of the interval, use the first two words to prove a change before
+    // hashing two full frames of vertices. A matching prefix cannot justify
+    // skipping a write. It always goes through the full check below.
+    if (entry->stream_unhashed[idx] == MIKUPAN_MESHCACHE_HOT_RECHECK &&
+        !entry->stream_valid[idx] && size == entry->stream_size[idx] &&
+        size >= (long long)sizeof(entry->stream_hash[idx]) &&
+        memcmp(&entry->stream_hash[idx], data, sizeof(entry->stream_hash[idx])) != 0)
+        entry->stream_unhashed[idx] = 0;
+#endif
     if (entry->stream_change_streak[idx] >= MIKUPAN_MESHCACHE_HOT_STREAK &&
         entry->stream_unhashed[idx] < MIKUPAN_MESHCACHE_HOT_RECHECK)
     {
         entry->stream_unhashed[idx]++;
         /// The VBO no longer matches the stored hash.
         entry->stream_valid[idx] = 0;
-        MikuPan_GPUUploadBuffer(entry->vbo[idx], (unsigned int)size, data);
-        after_upload(entry, idx, size);
+#ifdef __vita__
+        if (entry->stream_unhashed[idx] == MIKUPAN_MESHCACHE_HOT_RECHECK)
+        {
+            entry->stream_size[idx] = size;
+            if (size >= (long long)sizeof(entry->stream_hash[idx]))
+                memcpy(&entry->stream_hash[idx], data, sizeof(entry->stream_hash[idx]));
+        }
+#endif
+        if (UploadSlot(entry, idx, entry->vbo[idx], (unsigned int)size, data))
+            after_upload(entry, idx, size);
         return;
     }
 
@@ -483,12 +674,174 @@ void MikuPan_MeshCache_StreamVbo(MikuPan_MeshCacheEntry *entry,
         entry->stream_change_streak[idx]++;
     }
 
-    MikuPan_GPUUploadBuffer(entry->vbo[idx], (unsigned int)size, data);
+    if (!UploadSlot(entry, idx, entry->vbo[idx], (unsigned int)size, data)) return;
     entry->stream_hash[idx]  = h;
     entry->stream_size[idx]  = size;
     entry->stream_valid[idx] = 1;
     after_upload(entry, idx, size);
 }
+
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+// UploadSlot keeps the entry alive while the caller finishes its upload
+// sequence. Before retrying as individual meshes, retire every block of
+// the failed run so the normal GXM reclaim path can reuse those bytes.
+static bool RemoveFailedUpload(MikuPan_MeshCacheEntry *entry)
+{
+    auto **link = &g_buckets[hash_ptr(entry->pPUHead)];
+    while (*link && *link != entry) link = &(*link)->next;
+    if (!*link) return false;
+    *link = entry->next;
+    destroy_entry(entry);
+    return true;
+}
+
+void MikuPan_MeshCache_DiscardFailedRun(MikuPan_MeshCacheEntry *entry)
+{
+    if (!entry || entry->vao || !JoinedMeshCount(entry->kind)) return;
+    RemoveFailedUpload(entry);
+}
+
+#if defined(MIKUPAN_VITA_PACKED_PRESETS) || defined(MIKUPAN_VITA_EXTEND_PRESET_RUNS)
+void MikuPan_MeshCache_DiscardFailedNewPreset(MikuPan_MeshCacheEntry *entry)
+{
+    if (!entry || entry->vao || JoinedMeshCount(entry->kind)) return;
+    // Insert counts a single immediately. Cancel just this failed insertion
+    // before retrying or streaming, so LoadUncoverCtrl can still settle.
+    if (RemoveFailedUpload(entry)) --g_insert_counter;
+}
+#endif
+
+void MikuPan_MeshCache_EndRunReplacement(unsigned int before)
+{
+    // This is a one-for-one replacement of already counted geometry.
+    g_insert_counter = before;
+}
+
+void MikuPan_MeshCache_MarkPreset(void *head)
+{
+    if (!g_initialised || !head) return;
+    // SgClearPreRenderPrim visits every mesh in the block. Joined sequences
+    // never cross a block and always begin with a nonzero colour offset.
+    for (auto *e = g_buckets[hash_ptr(head)]; e; e = e->next)
+        if (e->pPUHead == head && e->preset_vertices && !e->rebuild)
+        {
+            e->rebuild = 1;
+            g_refresh_pending = true;
+        }
+}
+
+MikuPan_MeshCacheEntry *MikuPan_MeshCache_FindRunForRelight(
+    void *pPUHead, void *owner, int pipeline, const void *vertices,
+    int vertex_count, int mesh_type, int strips, int kind)
+{
+    if (!g_refresh_pending || !vertices || !g_initialised || !pPUHead) return NULL;
+    auto *e = g_buckets[hash_ptr(pPUHead)];
+    while (e && (e->pPUHead != pPUHead || e->kind != kind)) e = e->next;
+    if (!e || !e->rebuild || !e->vao || e->sgd_top != owner ||
+        e->pipeline_type != pipeline || e->preset_vertices != vertices ||
+        e->preset_count != vertex_count || e->preset_type != mesh_type ||
+        e->preset_strips != strips)
+        return NULL;
+
+    return e;
+}
+
+bool MikuPan_MeshCache_RelightPreset(MikuPan_MeshCacheEntry *e, int slot,
+                                     unsigned int bytes, const void *colors)
+{
+    if (!e || !e->rebuild || !e->vao || !colors || slot < 0 ||
+        slot >= e->num_vbos || !bytes || bytes != e->preset_color_bytes)
+        return false;
+
+    // Protect the entry from eviction during upload. A rejected packet
+    // still goes through Insert and must count only once for LoadUncover.
+    e->rebuild = 0;
+    e->last_used = ++g_cache_tick;
+    MikuPan_MeshCache_UploadVbo(e, slot, bytes, colors);
+    if (!e->vao) return false;
+    const unsigned int joined = JoinedMeshCount(e->kind);
+    g_insert_counter += joined ? joined : 1;
+    return true;
+}
+
+static void RefreshEntries(void *sgd_top, bool palette)
+{
+    // ScenePrerender visits each owner after changing the global palette.
+    // A hit, relight or insert advances the tick. Until then, every live
+    // entry was already marked and another full table walk is redundant.
+    MikuPan_ResetGLBindCache();
+    if (g_all_marked_tick == g_cache_tick) return;
+    if (!sgd_top) g_all_marked_tick = g_cache_tick;
+
+    // SgMapUnit and chapter loads still invalidate the owning SGD or
+    // release all entries. Unused models stay eligible for LRU eviction.
+    for (int b = 0; b < MIKUPAN_MESHCACHE_BUCKETS; ++b)
+        for (auto *e = g_buckets[b]; e; e = e->next)
+            if (!e->rebuild && (!sgd_top || e->sgd_top == sgd_top))
+            {
+                // SgPreRender may visit the same owner immediately after
+                // this pass. Entries already waiting keep their original
+                // deadline. Incomplete uploads always require a full retry.
+                e->rebuild = 1;
+                if (palette && !e->preset_vertices && e->vao && e->index_count > 0)
+                    e->rebuild |= kReuseGeometry;
+                g_refresh_pending = true;
+            }
+}
+
+void MikuPan_MeshCache_RefreshLighting(void *sgd_top)
+{
+    RefreshEntries(sgd_top, false);
+}
+
+void MikuPan_MeshCache_RefreshPalette(void)
+{
+    RefreshEntries(NULL, true);
+}
+
+static void CollectEntries(bool force, bool trim)
+{
+    if (!g_refresh_pending && !trim) return;
+    // Lighting can change after the last scene draw. Allow one complete
+    // frame to reuse those buffers. Repeated changes never extend the grace.
+    g_refresh_pending = false;
+    bool released = false;
+    for (auto &bucket : g_buckets)
+    {
+        auto **link = &bucket;
+        while (*link)
+        {
+            auto *e = *link;
+            if ((e->rebuild & ~kReuseGeometry) == 1 && !force)
+            {
+                ++e->rebuild;
+                g_refresh_pending = true;
+            }
+            // Same protection as find_lru_victim_link: the newest entry
+            // can still be in the middle of a sequence of buffer uploads.
+            else if (e->rebuild || (trim && e->last_used != g_cache_tick))
+            {
+                *link = e->next;
+                destroy_entry(e);
+                released = true;
+                continue;
+            }
+            link = &e->next;
+        }
+    }
+    if (released) MikuPan_ResetGLBindCache();
+}
+
+void MikuPan_MeshCache_CollectRefresh(int force)
+{
+    CollectEntries(force != 0, false);
+}
+
+void MikuPan_MeshCache_TrimIdle(void)
+{
+    CollectEntries(true, true);
+}
+#endif
 
 void MikuPan_MeshCache_InvalidateSgd(void *sgd_top)
 {
@@ -516,6 +869,9 @@ void MikuPan_MeshCache_InvalidateSgd(void *sgd_top)
 
 void MikuPan_MeshCache_Flush(void)
 {
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+    g_refresh_pending = false;
+#endif
     for (int b = 0; b < MIKUPAN_MESHCACHE_BUCKETS; b++)
     {
         MikuPan_MeshCacheEntry *e = g_buckets[b];

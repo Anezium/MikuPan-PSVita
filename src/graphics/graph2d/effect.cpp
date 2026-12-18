@@ -24,6 +24,9 @@
 #include "graphics/graph3d/sglib.h"
 #include "ingame/event/ev_main.h"
 #include "ingame/ig_glob.h"
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+#include "ingame/info/inf_disp.h"
+#endif
 #include "ingame/photo/pht_make.h"
 #include "main/glob.h"
 #include "mikupan/debug/mikupan_logging_c.h"
@@ -2083,7 +2086,22 @@ void EffectZSort2()
                 SetEneSeal(ec);
                 break;
             case EF_ENEFIRE:
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+                // Only these two cases in this sorted list can still run.
+                // IG31 then draws camera effects and negative circles. The
+                // only later snapshot reader on that path is the finder.
+                for (j = i + 1; j < num; ++j)
+                {
+                    const int next = ecm[efzsort[j]].dat.uc8[0];
+                    if (next == EF_ENEFIRE || next == EF_ENEOUT)
+                        break;
+                }
+                MikuPan_SetFinalAuraDraw(j == num && !InformationDispMayDrawFinder());
+#endif
                 SetEneFire(ec);
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+                MikuPan_SetFinalAuraDraw(false);
+#endif
                 break;
         }
     }

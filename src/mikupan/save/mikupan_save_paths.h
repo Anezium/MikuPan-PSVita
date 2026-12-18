@@ -139,10 +139,15 @@ inline bool WriteSaveFileAtomically(const std::filesystem::path &path,
         std::filesystem::remove(backup, ignored);
         std::error_code rotate_error;
         std::filesystem::rename(path, backup, rotate_error);
-        if (!rotate_error)
+        if (rotate_error)
         {
-            rotated = backup;
+            // Some filesystems would still allow the next rename to replace
+            // the live slot, leaving no copy of the previous save.
+            std::filesystem::remove(temporary, ignored);
+            error = "Cannot preserve the previous save file.";
+            return false;
         }
+        rotated = backup;
     }
 
     std::error_code publish_error;

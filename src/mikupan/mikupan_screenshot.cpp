@@ -8,12 +8,26 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef MIKUPAN_USE_GXM_BACKEND
+#include <zlib.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+#endif
 
 
 MIKUPAN_NAMESPACE_BEGIN
 
 static int g_screenshot_pending = 0;
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+// The Vita executable already links zlib. Use its block checksums, keeping
+// the stored blocks and complete PNG stream identical to the desktop path.
+static unsigned int adler32_compute(const unsigned char *buf, size_t len)
+{
+    return (unsigned int)adler32_z(1, buf, len);
+}
+#else
 static unsigned int s_crc_table[256];
 static int          s_crc_table_built = 0;
 
@@ -53,6 +67,8 @@ static unsigned int adler32_compute(const unsigned char *buf, size_t len)
     return (b << 16) | a;
 }
 
+#endif
+
 static void put_u32_be(unsigned char *p, unsigned int v)
 {
     p[0] = (unsigned char)((v >> 24) & 0xff);
@@ -69,10 +85,15 @@ static int write_chunk(FILE *f, const char *type4, const unsigned char *data, si
     if (fwrite(hdr, 1, 8, f) != 8) return 0;
     if (len > 0 && fwrite(data, 1, len, f) != len) return 0;
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    unsigned int crc = (unsigned int)crc32_z(0, (const unsigned char *)type4, 4);
+    if (len > 0) crc = (unsigned int)crc32_z(crc, data, len);
+#else
     unsigned int crc = 0xffffffffu;
     crc = crc32_update(crc, (const unsigned char *) type4, 4);
     if (len > 0) crc = crc32_update(crc, data, len);
     crc ^= 0xffffffffu;
+#endif
 
     unsigned char crc_be[4];
     put_u32_be(crc_be, crc);
@@ -121,17 +142,27 @@ static int MikuPan_ScreenshotWritePngInternal(
         unsigned char *dst = filtered + (size_t) y * (1u + row_bytes);
         const unsigned char *src = rgba + (size_t) y * src_row_bytes;
         dst[0] = 0;
-        for (int x = 0; x < width; x++)
+        if (preserve_alpha)
+        {
+            memcpy(dst + 1, src, src_row_bytes);
+            continue;
+        }
+        int x = 0;
+#if defined(MIKUPAN_USE_GXM_BACKEND) && defined(__ARM_NEON)
+        for (; x + 16 <= width; x += 16)
+        {
+            const uint8x16x4_t rgba16 = vld4q_u8(src + (size_t)x * 4);
+            const uint8x16x3_t rgb16 = {{rgba16.val[0], rgba16.val[1], rgba16.val[2]}};
+            vst3q_u8(dst + 1 + (size_t)x * 3, rgb16);
+        }
+#endif
+        for (; x < width; ++x)
         {
             const size_t source = (size_t) x * 4u;
             const size_t destination = 1u + (size_t) x * channel_count;
             dst[destination + 0u] = src[source + 0u];
             dst[destination + 1u] = src[source + 1u];
             dst[destination + 2u] = src[source + 2u];
-            if (preserve_alpha)
-            {
-                dst[destination + 3u] = src[source + 3u];
-            }
         }
     }
 
@@ -183,8 +214,8 @@ static int MikuPan_ScreenshotWritePngInternal(
 
     if (ok) ok = write_chunk(f, "IEND", NULL, 0);
 
-    fclose(f);
-    return ok;
+    // Buffered writes can fail at close, for example on a full card.
+    return fclose(f) == 0 && ok;
 }
 
 int MikuPan_ScreenshotWritePng(const char *path, const unsigned char *rgba,

@@ -15,6 +15,21 @@ MIKUPAN_EXTERN_C {
 
 void MikuPan_InitUi(SDL_Window *window);
 SDL_Window *MikuPan_GetUiWindow(void);
+#ifdef __vita__
+void MikuPan_InvalidateFrameWindowSize(void);
+void MikuPan_GetFrameWindowSize(SDL_Window *window, int *width, int *height);
+void MikuPan_GetFrameWindowSizeInPixels(SDL_Window *window, int *width, int *height);
+#else
+static inline void MikuPan_InvalidateFrameWindowSize(void) {}
+static inline void MikuPan_GetFrameWindowSize(SDL_Window *window, int *width, int *height)
+{
+    SDL_GetWindowSize(window, width, height);
+}
+static inline void MikuPan_GetFrameWindowSizeInPixels(SDL_Window *window, int *width, int *height)
+{
+    SDL_GetWindowSizeInPixels(window, width, height);
+}
+#endif
 int MikuPan_UiIsMenuOpen(void);
 void MikuPan_RenderUi(void);
 void MikuPan_StartFrameUi(void);
@@ -34,6 +49,7 @@ int MikuPan_SelectWindowSizeOption(int index);
 void MikuPan_RefreshWindowSizeListLabels(void);
 void MikuPan_RefreshRenderResolutionListLabels(void);
 void MikuPan_RefreshGpuDriverListLabels(void);
+void MikuPan_GetRenderResolutionSize(int *out_width, int *out_height);
 int MikuPan_GetRenderResolutionWidth(void);
 int MikuPan_GetRenderResolutionHeight(void);
 int MikuPan_GetRenderResolutionOptionCount(void);

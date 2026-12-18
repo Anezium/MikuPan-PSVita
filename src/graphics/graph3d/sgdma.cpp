@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "ee/kernel.h"
 #include "sce/libgraph.h"
@@ -152,8 +153,9 @@ void AppendDmaBuffer(int size)
     ptag->pad[0] = ptag->pad[1] = 0;
 
     ((int *)ptag)[0] = size | 0x30000000;
-    *(uint64_t*)&((int *)ptag)[1] = ((uint64_t)&objwork[sbuffer_p]);
-    //((int *)ptag)[1] = (u_int)(&objwork[sbuffer_p]) & 0xfffffff;
+    // The address starts at byte four of the tag, even on a 64-bit host.
+    const uint64_t address = (uintptr_t)&objwork[sbuffer_p];
+    memcpy((unsigned char *)ptag + sizeof(u_int), &address, sizeof(address));
 
     sbuffer_p += size;
     vu1tag_num++;

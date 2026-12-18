@@ -6,6 +6,15 @@
 
 #include "graphics/graph3d/sglib.h"
 
+#if defined(MIKUPAN_USE_GXM_BACKEND) && defined(__GNUC__)
+#define MIKUPAN_PHOTO_FAST_DCT
+#include <array>
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#define MIKUPAN_PHOTO_NEON
+#include <arm_neon.h>
+#endif
+#endif
+
 // most of the code in this file has been taken from the following sources:
 // https://github.com/mattseabrook/LZSS/blob/main/1989/LZSS.C
 // https://www-igm.univ-mlv.fr/~mac/ENS/DOC/COMP/BITIO.C
@@ -27,6 +36,23 @@ typedef struct {
     u_char mask;
     int rack;
 } BIT_FILE;
+
+// Encoder state is separate from the decoder. ExpandFile can take several
+// game ticks and keeps its input, quantizer and strip between calls.
+struct PhotoBitWriter
+{
+    char *data;
+    u_int capacity;
+    u_int offset;
+    int zeroes;
+#ifdef MIKUPAN_PHOTO_FAST_DCT
+    int pending;
+    u_int rack;
+#else
+    u_char mask;
+    int rack;
+#endif
+};
 
 DCT_ROOT ZigZag[N * N] = 
 {
@@ -57,23 +83,30 @@ static u_char pixelstrip[N][COLS];
 static float C[N][N];
 static float Ct[N][N];
 static int InputRunLength;
-static int OutputRunLength;
 static int quantum[N][N];
 static char repair_flg;
 
-static void InitCompress(char quality);
-static void ForwardDCT(u_char **input, int (*output)[N]);
+static void InitCompress(char quality, float C[N][N], float Ct[N][N], int quantum[N][N]);
+static void ForwardDCT(u_char **input, int (*output)[N],
+                       const float C[N][N], const float Ct[N][N]);
 static void InverseDCT(int (*input)[N], u_char **output);
-static void WriteDCTData(BIT_FILE *output_file, int (*output_data)[N]);
+static void WriteDCTData(PhotoBitWriter *output_file, int (*output_data)[N],
+                         const int quantum[N][N]);
 static u_short *ReadPixelStrip(u_short *input, u_char (*strip)[COLS], u_char type);
 static int InputCode(BIT_FILE *input_file);
 static void ReadDCTData(BIT_FILE *input_file, int (*input_data)[N]);
-static void OutputCode(BIT_FILE *output_file, int code);
+static void OutputCode(PhotoBitWriter *output_file, int code);
 static u_short *WritePixelStrip(u_short *output, u_char (*strip)[COLS], u_char type);
-static void OutputBits(BIT_FILE *bit_file, u_int code, int count);
+static void OutputBits(PhotoBitWriter *bit_file, u_int code, int count);
 static int InputBits(BIT_FILE *bit_file, int bit_count);
 
-float SlideEncode(u_char *base, u_char *addrs, int max_size)
+#if defined(MIKUPAN_USE_GXM_BACKEND) && defined(__GNUC__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define MIKUPAN_PHOTO_WORD_KEYS
+template <bool RecordMatch>
+static void InsertPhotoKey(short int r);
+#endif
+
+float SlideEncode(u_char *base, u_char *addrs, int max_size, u_int keep_bytes)
 {
     short int s;
     short int r;
@@ -145,6 +178,11 @@ float SlideEncode(u_char *base, u_char *addrs, int max_size)
         
         if ((mask <<= 1) == 0)
         {
+            // The caller retries with the DCT codec once the payload exceeds
+            // the album budget. A completed block can only grow the stream.
+            if (size + (u_int)codeptr > keep_bytes)
+                return 1.0f;
+
             for (i = 0; i < codeptr; i++)
             {
                 *addrs++ = code[i];
@@ -171,6 +209,21 @@ float SlideEncode(u_char *base, u_char *addrs, int max_size)
             s = (s + 1) & (BUF_SIZE - 1);
             r = (r + 1) & (BUF_SIZE - 1);
 
+#ifdef MIKUPAN_PHOTO_WORD_KEYS
+            // Intermediate positions still update the exact tree. Skip
+            // match tracking only if another insertion follows and its
+            // bucket will remain nonempty after deleting s. That next
+            // insertion necessarily overwrites matchpos and matchlen.
+            if (i + 1 < lastmatchlen)
+            {
+                const int next = rson[BUF_SIZE + 1 + text[(r + 1) & (BUF_SIZE - 1)]];
+                if (next != BUF_SIZE && next != s)
+                {
+                    InsertPhotoKey<false>(r);
+                    continue;
+                }
+            }
+#endif
             insert_node(r);
         }
 
@@ -190,6 +243,8 @@ float SlideEncode(u_char *base, u_char *addrs, int max_size)
     
     if (codeptr > 1)
     {
+        if (size + (u_int)codeptr > keep_bytes)
+            return 1.0f;
         for (i = 0; i < codeptr; i++)
         {
             *addrs++ = code[i];
@@ -306,6 +361,93 @@ void init_tree()
     }
 }
 
+#ifdef MIKUPAN_PHOTO_WORD_KEYS
+// The root already identifies byte zero. Compare the rest in big-endian
+// order so clz(xor) gives the length and one compare gives the tree side.
+// memcpy permits an unaligned key, even next to the end of the ring.
+static inline uint32_t ReadKeyWord(const u_char *p)
+{
+    uint32_t word;
+    __builtin_memcpy(&word, p, sizeof(word));
+    return __builtin_bswap32(word);
+}
+
+template <bool RecordMatch>
+static void InsertPhotoKey(short int r)
+{
+    static_assert(F == 18);
+    const u_char *key = text + r;
+    int parent = BUF_SIZE + 1 + key[0];
+    short *edge = &rson[parent];
+    rson[r] = lson[r] = BUF_SIZE;
+    int best = 0;
+    int position = matchpos;
+    int p;
+
+    for (;;)
+    {
+        p = *edge;
+        if (p == BUF_SIZE)
+        {
+            *edge = r;
+            dad[r] = parent;
+            if constexpr (RecordMatch)
+            {
+                matchlen = best;
+                matchpos = position;
+            }
+            return;
+        }
+
+        const u_char *value = text + p;
+        uint32_t a, b;
+        int offset;
+#pragma GCC unroll 4
+        for (offset = 1; offset <= F - 4; offset += 4)
+        {
+            a = ReadKeyWord(key + offset);
+            b = ReadKeyWord(value + offset);
+            if (a != b)
+                break;
+        }
+        if (offset == F - 1)
+        {
+            a = (uint32_t)key[offset] << 24;
+            b = (uint32_t)value[offset] << 24;
+            if (a == b)
+                break;
+        }
+
+        // Ties keep the first match along the original tree path.
+        int common = offset + (__builtin_clz(a ^ b) >> 3);
+        if (RecordMatch && common > best)
+        {
+            best = common;
+            position = p;
+        }
+        parent = p;
+        edge = (a > b ? rson : lson) + p;
+    }
+
+    if constexpr (RecordMatch)
+    {
+        matchpos = p;
+        matchlen = F;
+    }
+    dad[r] = dad[p];
+    lson[r] = lson[p];
+    rson[r] = rson[p];
+    dad[lson[p]] = r;
+    dad[rson[p]] = r;
+    *edge = r;
+    dad[p] = BUF_SIZE;
+}
+
+void insert_node(short int r)
+{
+    InsertPhotoKey<true>(r);
+}
+#else
 void insert_node(short int r)
 {
     short int p;
@@ -384,6 +526,7 @@ void insert_node(short int r)
     
 	dad[p] = BUF_SIZE;
 }
+#endif
 
 void delete_node(short int p)
 {
@@ -444,11 +587,13 @@ float CompressFile(u_short *input, char *output, u_int max_tmp, char quality)
     int j;
     u_char *input_array[N];
     int output_array[N][N];
-    BIT_FILE bit_file;
+    PhotoBitWriter bit_file = {};
+    u_char strip[N][COLS];
+    float forward[N][N], transpose[N][N];
+    int factors[N][N];
     u_int size;
     u_short *top;
     u_short *addr;
-    int64_t tmp;
 
     ((int*)output)[2] = 0;
     ((int*)output)[1] = 1;
@@ -456,56 +601,53 @@ float CompressFile(u_short *input, char *output, u_int max_tmp, char quality)
     ((int*)output)[7] = quality;
 
 
-    bit_file.file = (char*)&(((int*)output)[N]);
-    bit_file.mask = 0x80;
-    bit_file.rack = 0;
-    
-    InitCompress(quality);
+    bit_file.data = output;
+    bit_file.capacity = max_tmp;
+    bit_file.offset = N * sizeof(int);
+    InitCompress(quality, forward, transpose, factors);
     
     top = &input[N];
     
     for (i = 0; i < 3; i++)
     {
-        OutputRunLength = 0;
-        InputRunLength = 0;
-        
+        bit_file.zeroes = 0;
+#ifdef MIKUPAN_PHOTO_FAST_DCT
+        bit_file.pending = 0;
+#else
         bit_file.mask = 0x80;
+#endif
         bit_file.rack = 0;
         
-        ((int *)output)[i + 4] = (int)((int64_t)bit_file.file - (int64_t)output);
+        ((int *)output)[i + 4] = (int)bit_file.offset;
 
         addr = top;
         
         for (row = 0, addr = top; row < 128; row += N)
         {
-            addr = ReadPixelStrip(addr, pixelstrip, i);
+            addr = ReadPixelStrip(addr, strip, i);
 
             for (col = 0; col < COLS; col += N)
             {                
                 for (j = 0; j < N; j++)
                 {
-                    input_array[j] = &pixelstrip[j][col];
+                    input_array[j] = &strip[j][col];
                 }
 
-                ForwardDCT(input_array, output_array);
-                WriteDCTData(&bit_file, output_array);
+                ForwardDCT(input_array, output_array, forward, transpose);
+                WriteDCTData(&bit_file, output_array, factors);
             }
         }
 
         OutputCode(&bit_file, 1);
 
-        bit_file.file++;
-        tmp = (int64_t)bit_file.file;
-        
-        if (((int64_t)tmp & 0xf) != 0)
-        {
-            tmp = (int64_t)bit_file.file + (16 - ((int64_t)tmp & 0xf));
-        }
-
-        bit_file.file = (char *)tmp;
+        // Original stream leaves the partial byte untouched and aligns the
+        // next colour plane to an absolute 16-byte address.
+        ++bit_file.offset;
+        const uintptr_t next = (uintptr_t)output + bit_file.offset;
+        bit_file.offset += (u_int)((0u - next) & 15u);
     }
 
-    size = (int)((int64_t)tmp - (int64_t)output);
+    size = bit_file.offset;
     *(u_int *)output = size;
     
     return (float)size / max_tmp;
@@ -568,7 +710,7 @@ void ExpandFile(char *input, u_short *output2)
         output = output2;
         in_header = (u_int *)input;
 
-        InitCompress(quality);
+        InitCompress(quality, C, Ct, quantum);
     }
     
     row = photo_expand.cnt;
@@ -584,7 +726,6 @@ void ExpandFile(char *input, u_short *output2)
             bit_file.mask = 0x80;
             bit_file.rack = 0;
             
-            OutputRunLength = 0;
             InputRunLength = 0;
         }
         
@@ -623,7 +764,7 @@ void ExpandFile(char *input, u_short *output2)
     }
 }
 
-static void InitCompress(char quality)
+static void InitCompress(char quality, float C[N][N], float Ct[N][N], int quantum[N][N])
 {
     u_int i;
     u_int j;
@@ -658,7 +799,58 @@ static void InitCompress(char quality)
     }
 }
 
-static void ForwardDCT(u_char **input, int (*output)[N])
+#ifdef MIKUPAN_PHOTO_NEON
+// Vectorise over four output columns, never over the eight inputs.
+// Accumulate in increasing k order, as in the scalar DCT. On Cortex-A9
+// VMLA uses the same two rounding steps as multiply followed by add.
+static inline void PhotoDCTAccumulate(float32x4_t x, const float rows[][N],
+                                      float32x4_t &a, float32x4_t &b)
+{
+    a = vmlaq_lane_f32(a, vld1q_f32(rows[0]), vget_low_f32(x), 0);
+    b = vmlaq_lane_f32(b, vld1q_f32(rows[0] + 4), vget_low_f32(x), 0);
+    a = vmlaq_lane_f32(a, vld1q_f32(rows[1]), vget_low_f32(x), 1);
+    b = vmlaq_lane_f32(b, vld1q_f32(rows[1] + 4), vget_low_f32(x), 1);
+    a = vmlaq_lane_f32(a, vld1q_f32(rows[2]), vget_high_f32(x), 0);
+    b = vmlaq_lane_f32(b, vld1q_f32(rows[2] + 4), vget_high_f32(x), 0);
+    a = vmlaq_lane_f32(a, vld1q_f32(rows[3]), vget_high_f32(x), 1);
+    b = vmlaq_lane_f32(b, vld1q_f32(rows[3] + 4), vget_high_f32(x), 1);
+}
+
+static inline int32x4_t RoundPhotoDCT(float32x4_t x)
+{
+    // Add +/-0.5 according to the sign of each lane, then truncate.
+    const uint32x4_t sign = vandq_u32(vreinterpretq_u32_f32(x), vdupq_n_u32(0x80000000u));
+    const uint32x4_t half = vreinterpretq_u32_f32(vdupq_n_f32(0.5f));
+    return vcvtq_s32_f32(vaddq_f32(x, vreinterpretq_f32_u32(vorrq_u32(sign, half))));
+}
+
+static void ForwardDCT(u_char **input, int (*output)[N],
+                       const float C[N][N], const float Ct[N][N])
+{
+    static_assert(N == 8);
+    float temp[N][N];
+    for (int i = 0; i < N; ++i)
+    {
+        const int16x8_t row = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(input[i]))),
+                                         vdupq_n_s16(128));
+        float32x4_t a = vdupq_n_f32(0.0f), b = a;
+        PhotoDCTAccumulate(vcvtq_f32_s32(vmovl_s16(vget_low_s16(row))), Ct, a, b);
+        PhotoDCTAccumulate(vcvtq_f32_s32(vmovl_s16(vget_high_s16(row))), Ct + 4, a, b);
+        vst1q_f32(temp[i], a);
+        vst1q_f32(temp[i] + 4, b);
+    }
+    for (int i = 0; i < N; ++i)
+    {
+        float32x4_t a = vdupq_n_f32(0.0f), b = a;
+        PhotoDCTAccumulate(vld1q_f32(C[i]), temp, a, b);
+        PhotoDCTAccumulate(vld1q_f32(C[i] + 4), temp + 4, a, b);
+        vst1q_s32(output[i], RoundPhotoDCT(a));
+        vst1q_s32(output[i] + 4, RoundPhotoDCT(b));
+    }
+}
+#else
+static void ForwardDCT(u_char **input, int (*output)[N],
+                       const float C[N][N], const float Ct[N][N])
 {
     float temp[N][N];
     float temp1;
@@ -696,6 +888,7 @@ static void ForwardDCT(u_char **input, int (*output)[N])
         }
     }
 }
+#endif
 
 static void InverseDCT(int (*input)[N], u_char **output)
 {
@@ -749,7 +942,44 @@ static void InverseDCT(int (*input)[N], u_char **output)
     }
 }
 
-static void WriteDCTData(BIT_FILE *output_file, int (*output_data)[N])
+#ifdef MIKUPAN_PHOTO_FAST_DCT
+// For the four album qualities d is 2..37. The rounded DCT magnitude
+// is at most 2048 (8x8, pixels <=128 and |C|<=0.5). Ties are exact
+// binary halves and any nontie is >=1/(2*d) away, so ROUND(float(n)/d)
+// agrees with signed integer rounding. The upward reciprocal is exact
+// for this range because (2048 + 18) * 37 < 2^17.
+static inline int QuantizePhotoDCT(int value, int d)
+{
+    static constexpr auto reciprocal = [] {
+        std::array<unsigned, 38> table{};
+        for (unsigned i = 1; i < table.size(); ++i)
+            table[i] = ((1u << 17) + i - 1) / i;
+        return table;
+    }();
+    if (d < 1 || d > 37)
+        return ROUND((float)value / d);
+    const unsigned magnitude = value < 0 ? -value : value;
+    const int q = ((magnitude + d / 2) * reciprocal[d]) >> 17;
+    return value < 0 ? -q : q;
+}
+
+static void WriteDCTData(PhotoBitWriter *out, int (*values)[N],
+                         const int factors[N][N])
+{
+    for (const auto &at : ZigZag)
+    {
+        const int row = at.row, col = at.col;
+        const int value = values[row][col];
+        const int d = factors[row][col];
+        if (2 * (value < 0 ? -value : value) < d)
+            ++out->zeroes;
+        else
+            OutputCode(out, QuantizePhotoDCT(value, d));
+    }
+}
+#else
+static void WriteDCTData(PhotoBitWriter *output_file, int (*output_data)[N],
+                         const int quantum[N][N])
 {
     int i;
     int row;
@@ -765,7 +995,24 @@ static void WriteDCTData(BIT_FILE *output_file, int (*output_data)[N])
         OutputCode(output_file, ROUND(result));
     }
 }
+#endif
 
+#ifdef MIKUPAN_PHOTO_NEON
+static u_short *ReadPixelStrip(u_short *input, u_char (*strip)[COLS], u_char type)
+{
+    static_assert(COLS % 8 == 0);
+    const int16x8_t shift = vdupq_n_s16(5 * type - 10);
+    for (int i = 0; i < N; ++i)
+    {
+        for (int j = 0; j < COLS; j += 8, input += 8)
+        {
+            const uint8x8_t x = vmovn_u16(vshlq_u16(vld1q_u16(input), shift));
+            vst1_u8(strip[i] + j, vmax_u8(vand_u8(x, vdup_n_u8(31)), vdup_n_u8(1)));
+        }
+    }
+    return input;
+}
+#else
 static u_short *ReadPixelStrip(u_short *input, u_char (*strip)[COLS], u_char type)
 {
     int row;
@@ -802,6 +1049,7 @@ static u_short *ReadPixelStrip(u_short *input, u_char (*strip)[COLS], u_char typ
 
     return input;
 }
+#endif
 
 static int InputCode(BIT_FILE *input_file)
 {
@@ -855,8 +1103,30 @@ static void ReadDCTData(BIT_FILE *input_file, int (*input_data)[N])
     }
 }
 
-static void OutputCode(BIT_FILE *output_file, int code)
+#ifdef MIKUPAN_PHOTO_FAST_DCT
+static void OutputCode(PhotoBitWriter *out, int code)
 {
+    if (!code)
+    {
+        ++out->zeroes;
+        return;
+    }
+    while (out->zeroes > 0)
+    {
+        const int run = out->zeroes > 16 ? 16 : out->zeroes;
+        OutputBits(out, run - 1, 6);  // 00 plus the 4-bit zero run
+        out->zeroes -= run;
+    }
+    const unsigned magnitude = code < 0 ? -code : code;
+    const unsigned bits = 32 - __builtin_clz(magnitude);
+    const unsigned header = bits < 3 ? bits + 1 : bits + 5;
+    const unsigned value = code < 0 ? ((1u << bits) - 1) - magnitude : magnitude;
+    OutputBits(out, ((header & 15u) << bits) | value, bits + (bits < 3 ? 3 : 4));
+}
+#else
+static void OutputCode(PhotoBitWriter *output_file, int code)
+{
+    int &OutputRunLength = output_file->zeroes;
     int top_of_range;
     int abs_code;
     int bit_count;
@@ -921,6 +1191,7 @@ static void OutputCode(BIT_FILE *output_file, int code)
         OutputBits(output_file, (code + top_of_range), bit_count);
     }
 }
+#endif
 
 static u_short *WritePixelStrip(u_short *output, u_char (*strip)[COLS], u_char type)
 {
@@ -957,7 +1228,24 @@ static u_short *WritePixelStrip(u_short *output, u_char (*strip)[COLS], u_char t
     return output;
 }
 
-static void OutputBits(BIT_FILE *bit_file, u_int code, int count)
+#ifdef MIKUPAN_PHOTO_FAST_DCT
+static void OutputBits(PhotoBitWriter *out, u_int code, int count)
+{
+    // Append MSB first. At most 7 pending bits plus one code (<= 15).
+    // Only the low pending bits are live after a complete byte is emitted.
+    out->rack = (out->rack << count) | code;
+    out->pending += count;
+    while (out->pending >= 8)
+    {
+        out->pending -= 8;
+        // Discarded quality passes still count every byte.
+        if (out->offset < out->capacity)
+            out->data[out->offset] = (char)(out->rack >> out->pending);
+        ++out->offset;
+    }
+}
+#else
+static void OutputBits(PhotoBitWriter *bit_file, u_int code, int count)
 {
     u_int mask;
 
@@ -974,16 +1262,18 @@ static void OutputBits(BIT_FILE *bit_file, u_int code, int count)
         
         if ( bit_file->mask == 0 )
         {
-            *bit_file->file = bit_file->rack;
-            
-            bit_file->file++;
-    	    bit_file->rack = 0;
+            // Count all bytes, including those in a discarded quality pass.
+            if (bit_file->offset < bit_file->capacity)
+                bit_file->data[bit_file->offset] = (char)bit_file->rack;
+            ++bit_file->offset;
+            bit_file->rack = 0;
             bit_file->mask = 0x80;
         }
         
         mask >>= 1;
     }
 }
+#endif
 
 static int InputBits(BIT_FILE *bit_file, int bit_count)
 {

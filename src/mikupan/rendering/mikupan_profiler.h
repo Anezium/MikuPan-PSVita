@@ -88,8 +88,19 @@ typedef enum
 
 /* ── Section timing ─────────────────────────────────────────────────── */
 
+#ifdef __vita__
+// Keep the desktop scopes free even in builds without link-time optimization.
+// Vita's coarse sections and optional draw timers are independent.
+static inline Uint64 MikuPan_PerfBegin(void) { return 0; }
+static inline void MikuPan_PerfEnd(MikuPan_PerfSection sect, Uint64 t0)
+{
+    (void)sect;
+    (void)t0;
+}
+#else
 Uint64 MikuPan_PerfBegin(void);
 void   MikuPan_PerfEnd(MikuPan_PerfSection sect, Uint64 t0);
+#endif
 
 /// Scope helper state. C++ users wrap this in MikuPan_PerfScopeGuard below;
 /// C/GNU users can still use __attribute__((cleanup)).
@@ -476,6 +487,11 @@ typedef enum
     MIKUPAN_PERF_SKIN_REJECT_WEIGHTED_POS_LIST_MISS,
     MIKUPAN_PERF_SKIN_REJECT_WEIGHTED_NRM_LIST_MISS,
     MIKUPAN_PERF_SKIN_REJECT_LEGACY_PREPASS,
+    /* The mirror reflection folds the flip into the model matrix, which the
+     * world-space bone palette never sees. */
+    MIKUPAN_PERF_SKIN_REJECT_MIRROR_PASS,
+    /* blocksm exceeds the backend program's bone palette (GXM MAX_BONES). */
+    MIKUPAN_PERF_SKIN_REJECT_BONE_LIMIT,
     MIKUPAN_PERF_SKIN_REJECT_COUNT
 } MikuPan_PerfSkinRejectReason;
 

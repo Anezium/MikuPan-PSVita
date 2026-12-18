@@ -212,14 +212,28 @@ void MikuPan_RenderWorldUntexturedTriangles3D(const sceVu0FVECTOR* vertices, int
 void MikuPan_RenderBoundingBox(sceVu0FVECTOR* vertices);
 void MikuPan_RenderCameraDebug(void);
 void MikuPan_RenderSprite(MikuPan_Rect src, MikuPan_Rect dst, u_char r, u_char g, u_char b, u_char a, MikuPan_TextureInfo* texture_info);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+/// YUV420p movie quad: `y_info` carries the luma plane (its width/height drive
+/// the half-texel inset), `u_texture`/`v_texture` the two half-size chroma
+/// planes. Same rect, aspect mapping, fade colour and 2D state as
+/// MikuPan_RenderSprite; the conversion runs in MOVIE_YUV_SHADER.
+void MikuPan_RenderMovieSprite(MikuPan_Rect src, MikuPan_Rect dst,
+                               u_char r, u_char g, u_char b, u_char a,
+                               MikuPan_TextureInfo* y_info,
+                               unsigned int u_texture, unsigned int v_texture);
+#endif
 int MikuPan_CapturePauseScreen(u_int addr);
 int MikuPan_RenderPauseScreen(u_int addr, u_char r, u_char g, u_char b, u_char a);
 int MikuPan_GetPauseScreenCaptureTexture(u_int addr, unsigned int *texture_id, int *width, int *height);
 void MikuPan_ClearPauseScreenCapture(u_int addr);
 void MikuPan_UpdatePhotoPreviewTextureRGBA(int width, int height,
                                            const unsigned char *rgba);
-void MikuPan_UpdatePhotoBasePreviewTextureRGBA(int width, int height,
-                                               const unsigned char *rgba);
+int MikuPan_HasPhotoPreviewTexture(int width, int height);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+const MikuPan_TextureInfo *MikuPan_CapturePhotoFade(unsigned char *work);
+#endif
+int MikuPan_UpdatePhotoBasePreviewTextureRGBA(int width, int height,
+                                              const unsigned char *rgba);
 void MikuPan_UpdatePhotoNegativeSourceTextureRGBA(int width, int height,
                                                   const unsigned char *rgba);
 void MikuPan_SetPhotoNegativeSourceTextureReference(unsigned int texture_id,
@@ -288,6 +302,10 @@ void MikuPan_RenderSprite3DWithState(sceGsTex0* tex, float* buffer,
 void MikuPan_RenderSprite3DWithStateGSAlpha(sceGsTex0* tex, float* buffer,
                                             u_long gs_alpha);
 void MikuPan_RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex_count);
+#ifdef __vita__
+void MikuPan_RenderWaterGrid(sceGsTex0 *tex, float *buffer, int vertex_count,
+                             const uint16_t *indices, int index_count);
+#endif
 void MikuPan_RenderUntexturedTriangles3D(float *buffer, int vertex_count,
                                        int depth_mode,
                                        MikuPan_GPUBlendMode blend_mode);
@@ -328,6 +346,12 @@ void MikuPan_RenderScreenCopyTriangles3DResolve(sceGsTex0 *tex,
                                                 int vertex_count,
                                                 int depth_mode,
                                                 MikuPan_GPUBlendMode blend_mode);
+#ifdef __vita__
+/// Five vertices per particle (centre, top, right, bottom, left).
+void MikuPan_RenderGhostAuraFans(sceGsTex0 *tex, float *buffer, int vertex_count,
+                                 int depth_mode, MikuPan_GPUBlendMode blend_mode);
+void MikuPan_RenderScreenCopyDeformGrid(sceGsTex0 *tex, float *buffer, int cols, int rows);
+#endif
 void MikuPan_RenderScreenCopyTriangles3DFullDeform(sceGsTex0 *tex,
                                                    float *buffer,
                                                    int vertex_count,
@@ -336,6 +360,8 @@ void MikuPan_RenderScreenCopyTriangles3DFullDeform(sceGsTex0 *tex,
 int MikuPan_RenderPauseScreenDeformTriangles(u_int addr, float *buffer,
                                              int vertex_count, int depth_mode,
                                              MikuPan_GPUBlendMode blend_mode);
+/// The two ghost seal passes have distinct colours but share the same 17x17 topology.
+void MikuPan_RenderEnemyOutGrid(int slot, sceGsTex0 *fallback, float vertices[17 * 17][12]);
 int MikuPan_RenderEnemyOutScreenCaptureTriangles(int slot,
                                                  float *buffer,
                                                  int vertex_count,
@@ -378,7 +404,11 @@ void MikuPan_RenderScreenCopyTriangles3DSTQ(sceGsTex0 *tex, float *buffer, int v
  * vertices. buffer must hold only vertices the indices reference (the
  * screen-copy tests read every vertex in it). On Vita the vertices and
  * 16-bit indices are uploaded as they are; elsewhere the list is expanded. */
-#define MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES (16 * 16 * 2 * 3)
+#ifdef __vita__
+#define MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES (32 * 24 * 2 * 3) /* full-screen grid */
+#else
+#define MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES (16 * 16 * 2 * 3) /* parts only */
+#endif
 void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(sceGsTex0 *tex, float *buffer,
                                                    int vertex_count,
                                                    const uint16_t *indices,
@@ -394,6 +424,9 @@ void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(sceGsTex0 *tex, float *buffer
  * No-ops outside PS Vita. */
 void MikuPan_ScreenCopyPhaseBegin(void);
 void MikuPan_ScreenCopyPhaseEnd(void);
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+void MikuPan_SetFinalAuraDraw(bool enabled);
+#endif
 const MikuPan_TextureInfo *MikuPan_GetScreenCopyTextureInfo(void);
 const MikuPan_ScreenCopyDebugInfo *MikuPan_GetScreenCopyDebugInfo(void);
 void MikuPan_SetupFntTexture();
@@ -448,7 +481,14 @@ void MikuPan_Setup3D();
 void MikuPan_Shutdown();
 void MikuPan_EndFrame();
 void MikuPan_SetModelTransformMatrix(sceVu0FVECTOR* m);
+#ifdef __vita__
+void MikuPan_SetRoomTransformBatch(bool active);
+#endif
 void MikuPan_DeferModelTransformMatrix(sceVu0FVECTOR* m);
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+u_int *MikuPan_TryCharacterRun(u_int *vuvn, u_int *first, bool post);
+#endif
+void MikuPan_RenderPresetNode(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUHead, int *remaining);
 void MikuPan_RenderMeshType0x32(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUHead);
 void MikuPan_RenderMeshType0x82(unsigned int* pVUVN, unsigned int *pPUHead);
 void MikuPan_RenderShadowSilhouettePrepared(unsigned int* pVUVN, unsigned int *pPUHead,
@@ -477,16 +517,23 @@ int MikuPan_ReadPhotoCaptureRectRGBA8TopLeft(int ps2_x, int ps2_y,
                                              int ps2_w, int ps2_h,
                                              int width, int height,
                                              unsigned char *out_rgba);
+// A nonzero token means the preview is ready for GPU sampling, but the
+// caller must still resolve the CPU pixels with MikuPan_VitaGpuReadPhoto.
 int MikuPan_ReadCurrentSceneCaptureRectRGBA8TopLeft(int ps2_x, int ps2_y,
                                                    int ps2_w, int ps2_h,
                                                    int width, int height,
-                                                   unsigned char *out_rgba);
+                                                   unsigned char *out_rgba, unsigned int *token);
 int MikuPan_CaptureEnemyOutScreen(int slot);
 void MikuPan_ClearEnemyOutScreenCapture(int slot);
 int MikuPan_GetEnemyOutScreenCaptureTexture(int slot, unsigned int *texture_id,
                                             int *width, int *height);
 void MikuPan_SetPhotoCaptureScreenCopyEffectsSuppressed(int suppressed);
 int MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed(void);
+#ifdef __vita__
+int MikuPan_CanReuseBlackPhotoBackground(void);
+void MikuPan_BeginPhotoReviewBackground(void);
+void MikuPan_EndPhotoReviewBackground(void);
+#endif
 int MikuPan_ScreenCopyConsoleLogEnabled(void);
 int MikuPan_DisableScreenDeformEnabled(void);
 int MikuPan_DisablePartsDeformEnabled(void);
@@ -551,6 +598,42 @@ const MikuPan_ShadowDebugInfo *MikuPan_GetShadowDebugInfo(void);
 void         MikuPan_ShadowDebugProbeTexture(void);
 void         MikuPan_ShadowDebugRecordCasterMeshType(int mesh_type);
 void         MikuPan_ShadowDebugRecordReceiverMeshType(int mesh_type);
+
+/// ----- Opt-in Vita dynamic shadows ---------------------------------------
+/// The port's PS2 projector shadow re-emits the room as receiver geometry and
+/// starts a new scene for every caster, which on SGX543 means a full
+/// colour+depth tile reload of the 960x544 scene per caster. These modes keep
+/// the player's shadow only, with exactly one caster pass per frame that runs
+/// before the scene opens, so the scene is never split.
+///
+///   0 OFF          - nothing (port default)
+///   1 PLAYER_FAST  - Miku's shadow, 128x128 R8 (16 KiB)
+///   2 PLAYER_SHARP - Miku's shadow, 256x256 R8 (64 KiB)
+enum
+{
+    MIKUPAN_SHADOW_MODE_OFF = 0,
+    MIKUPAN_SHADOW_MODE_PLAYER_FAST = 1,
+    MIKUPAN_SHADOW_MODE_PLAYER_SHARP = 2,
+};
+
+/// Select a mode; also sets the enabled flag and the R8 silhouette size.
+void MikuPan_SetShadowMode(int mode);
+int  MikuPan_GetShadowMode(void);
+/// Side length of the silhouette map a mode uses, 0 for an unknown mode.
+int  MikuPan_ShadowModeResolution(int mode);
+/// 1 when room (non-player) casters may run. Player-only modes return 0.
+int  MikuPan_ShadowRoomCastersEnabled(void);
+/// 1 when the player's caster pass runs before the scene opens.
+int  MikuPan_ShadowCasterDeferred(void);
+/// Marks the deferred silhouette map as freshly written (pre-pass).
+void MikuPan_ShadowCasterMarkReady(void);
+/// Consumes that mark: 1 once per frame, in DrawShadow.
+int  MikuPan_ShadowCasterTake(void);
+/// Rasterises the remembered player caster into the silhouette map. Called
+/// from MikuPan_BeginRenderedTick(), before the scene pass opens, so it
+/// costs one 16/64 KiB load+store instead of a 960x544 scene split.
+/// Returns 1 when the map was written.
+int  MikuPan_ShadowPlayerCasterPrePass(void);
 
 
 MIKUPAN_NAMESPACE_END

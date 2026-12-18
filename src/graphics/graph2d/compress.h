@@ -30,7 +30,8 @@ extern u_char text[BUF_SIZE + F - 1];
 extern short int matchpos;
 extern short int matchlen;
 
-float SlideEncode(u_char *base, u_char *addrs, int max_size);
+// With a finite limit, return 1 before writing an unusable payload.
+float SlideEncode(u_char *base, u_char *addrs, int max_size, u_int keep_bytes = ~0u);
 void SlideDecode(u_char *base, u_char *addrs);
 void init_tree();
 void insert_node(short int r);

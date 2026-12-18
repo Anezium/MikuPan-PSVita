@@ -5,6 +5,7 @@
 
 #include "mikupan/debug/mikupan_logging_c.h"
 #include "mikupan/rendering/mikupan_meshcache.h"
+#include "mikupan/rendering/mikupan_baked_texture.h"
 
 #include <stdio.h>
 
@@ -257,8 +258,11 @@ void SgMapRebuld(void *sgd_top)
     }
 }
 
-void SgMapUnit(void *sgd_top)
+void SgMapUnit(void *sgd_top, bool title_model)
 {
+#ifndef MIKUPAN_USE_GXM_BACKEND
+    (void)title_model;
+#endif
     int i;
     int j;
     int size;
@@ -417,6 +421,13 @@ void SgMapUnit(void *sgd_top)
 
             switch(*intpointer)
             {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+            case 0x50:
+                // The first word is the byte displacement to the next unit.
+                if (title_model && intpointer[-1] >= 16)
+                    MikuPan_BakedTexture_QueueModel(intpointer + 3, intpointer[-1] - 16, 1);
+            break;
+#endif
             case VUVN:
                 vuvnprim = intpointer-1;
             break;

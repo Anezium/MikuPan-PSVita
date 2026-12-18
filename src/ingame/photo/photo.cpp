@@ -346,7 +346,9 @@ void GetRecordSubject(PICTURE_WRK *pic)
     {
         sort[i][0] = photo_wrk.spcl_pht_score[i - 12];
         sort[i][1] = 6;
-        sort[i][2] = photo_wrk.ene[i].no;// bug??
+        // Slots 12..15 describe special photos. Their second byte holds
+        // the subject number written by SpecialPhotoMakeJudge.
+        sort[i][2] = photo_wrk.spcl_pht_no[i - 12][1];
     }
 
     for (i = 0; i < 16; i++)

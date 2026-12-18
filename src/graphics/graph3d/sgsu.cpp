@@ -18,6 +18,9 @@
 #include "graphics/graph3d/sglight.h"
 #include "graphics/graph3d/sg_skin_inline.h"
 #include "main/glob.h"
+#ifdef __vita__
+#include "ingame/event/ev_load.h"
+#endif
 #include "mikupan/debug/mikupan_logging_c.h"
 #include "mikupan/rendering/mikupan_baked_texture.h"
 #include "mikupan/rendering/mikupan_profiler.h"
@@ -228,104 +231,60 @@ void SetVU1Header()
     FlushModel(0);
 }
 
+// Only the final list's work registers survive CalcVertexBuffer. The
+// packet builders read the two output arrays after the lists are complete.
+template<bool normals>
+static void SkinWeightedLists(const VERTEXLIST *lists, sceVu0FVECTOR *dst, u_int source)
+{
+    const sceVu0FVECTOR *src = (const sceVu0FVECTOR *) MikuPan_GetHostPointer(source);
+    for (int i = 0; i < lists->list_num; ++i)
+    {
+        const ONELIST &bones = lists->lists[i];
+        SgSkinCalcList<normals>(dst, src, bones.vIdx,
+                                lcp[bones.cn0].lwmtx, lcp[bones.cn1].lwmtx);
+        dst += bones.vIdx;
+        src += 2 * bones.vIdx;
+    }
+}
+
 void CalcVertexBuffer(u_int *prim)
 {
+    if (prim[3] == 0 || lphead->pWeightedList == 0)
+        return;
+
+    const VERTEXLIST *positions =
+        (const VERTEXLIST *) MikuPan_GetHostPointer(lphead->pWeightedList);
+    const VERTEXLIST *normals =
+        (const VERTEXLIST *) &positions->lists[positions->list_num];
+    const VERTEXLIST *last = normals->list_num > 0 ? normals : positions;
+    if (last->list_num > 0)
+    {
+        const ONELIST &bones = last->lists[last->list_num - 1];
+        load_matrix_0(lcp[bones.cn0].lwmtx);
+        load_matrix_1(lcp[bones.cn1].lwmtx);
+    }
+
 #ifdef __vita__
     if (mikupan_hidden_game_tick)
-    {
-        // Only the packet builders read the vertex/normal scratch data.
-        // Leave the shared matrices as if both lists had been processed.
-        if (prim[3] != 0 && lphead->pWeightedList != 0)
-        {
-            const VERTEXLIST *positions =
-                (const VERTEXLIST *) MikuPan_GetHostPointer(lphead->pWeightedList);
-            const VERTEXLIST *normals =
-                (const VERTEXLIST *) &positions->lists[positions->list_num];
-            const VERTEXLIST *last = normals->list_num > 0 ? normals : positions;
-            if (last->list_num > 0)
-            {
-                const ONELIST &bones = last->lists[last->list_num - 1];
-                load_matrix_0(lcp[bones.cn0].lwmtx);
-                load_matrix_1(lcp[bones.cn1].lwmtx);
-            }
-        }
         return;
-    }
 #endif
-
     MikuPan_VitaSectionTimer vita_sect_sv_calc(MIKUPAN_VITA_SECT_SV_CALC);
-    int i;
-    int j;
-    sceVu0FVECTOR *vpd;
-    sceVu0FVECTOR *vps;
-    VERTEXLIST *vli;
-
-    if (prim[3] == 0)
-    {
-        return;
-    }
-
-    //vli = (VERTEXLIST *)lphead->pWeightedList;
-    vli = (VERTEXLIST *) MikuPan_GetHostPointer(lphead->pWeightedList);
-
-    //if (vli == NULL)
-    if (lphead->pWeightedList == 0)
-    {
-        return;
-    }
-
-    //vps = lphead->pWeightedVertex;
-    vps = (sceVu0FVECTOR *) MikuPan_GetHostPointer(lphead->pWeightedVertex);
-    vpd = vertex_buffer;
-
-    /// Bone matrices live in locals for the inner loops (see
-    /// sg_skin_inline.h); work_matrix_0/1 are still loaded per list so they
-    /// end up holding what the original per-vertex calls left there.
-    sceVu0FMATRIX bm0;
-    sceVu0FMATRIX bm1;
-
-    for (i = 0; i < vli->list_num; i++)
-    {
-        load_matrix_0(lcp[vli->lists[i].cn0].lwmtx);
-        load_matrix_1(lcp[vli->lists[i].cn1].lwmtx);
-        //load_matrix_0(lcp[vli->lists[i].cn0].workm);
-        //load_matrix_1(lcp[vli->lists[i].cn1].workm);
-        memcpy(bm0, work_matrix_0, sizeof(bm0));
-        memcpy(bm1, work_matrix_1, sizeof(bm1));
-
-        for (j = 0; j < vli->lists[i].vIdx; j++, vpd += 1, vps += 2)
-        {
-            SgSkinCalcPosition(*vpd, vps, bm0, bm1);
-        }
-    }
-
-    //vps = lphead->pWeightedNormal;
-    vps = (sceVu0FVECTOR *) MikuPan_GetHostPointer(lphead->pWeightedNormal);
-    vpd = normal_buffer;
-
-    vli = (VERTEXLIST *) &vli->lists[vli->list_num];
-
-    for (i = 0; i < vli->list_num; i++)
-    {
-        load_matrix_0(lcp[vli->lists[i].cn0].lwmtx);
-        load_matrix_1(lcp[vli->lists[i].cn1].lwmtx);
-        //load_matrix_0(lcp[vli->lists[i].cn0].workm);
-        //load_matrix_1(lcp[vli->lists[i].cn1].workm);
-        memcpy(bm0, work_matrix_0, sizeof(bm0));
-        memcpy(bm1, work_matrix_1, sizeof(bm1));
-
-        for (j = 0; j < vli->lists[i].vIdx; j++, vpd += 1, vps += 2)
-        {
-            SgSkinCalcNormal(*vpd, vps, bm0, bm1);
-        }
-    }
+    SkinWeightedLists<false>(positions, vertex_buffer, lphead->pWeightedVertex);
+    SkinWeightedLists<true>(normals, normal_buffer, lphead->pWeightedNormal);
 }
 
 extern int MikuPan_IsShadowPassActive(void);
 extern int MikuPan_IsShadowReceiverPassActive(void);
+extern int MikuPan_IsMirrorReflectionPass(void);
 
 static int g_gpu_skin_enabled = 1;
 static int g_gpu_weighted_skin_enabled = 1;
+/* Backend ceiling on the bone count of one draw (0 = unlimited). GXM sets it
+ * to the length of its vertex-uniform bone palette. */
+static int g_gpu_skin_max_bones = 0;
+/* Whether the most recent SkinPrepare* attempt failed because of that ceiling.
+ * SkinReset() clears it so it never leaks across packets. */
+static int g_skin_reject_bone_limit = 0;
 static int g_skin_mode = 0;
 static int g_skin_vcount = 0;
 static int g_skin_vtype = 0;
@@ -353,6 +312,7 @@ static VERTEXLIST *g_skin_weighted_normal_list = NULL;
 static void SkinReset(void)
 {
     g_skin_mode = 0;
+    g_skin_reject_bone_limit = 0;
     g_skin_vcount = 0;
     g_skin_vtype = 0;
     g_skin_mesh_b0 = 0;
@@ -397,7 +357,19 @@ static int SkinAllowed(void)
 {
     return g_gpu_skin_enabled
         && !MikuPan_IsShadowPassActive()
-        && !MikuPan_IsShadowReceiverPassActive();
+        && !MikuPan_IsShadowReceiverPassActive()
+#ifdef __vita__
+        /* On Vita viewProj is not flipped per-model in the reflection pass,
+         * so vertex-stage skinning would draw the character unmirrored. */
+        && !MikuPan_IsMirrorReflectionPass()
+#endif
+        ;
+}
+
+/* The palette holds more bones than the backend program can index. */
+static int SkinBoneLimitHit(void)
+{
+    return g_gpu_skin_max_bones > 0 && g_skin_palette_bones > g_gpu_skin_max_bones;
 }
 
 static int SkinAllowedForMeshType(int mtype)
@@ -433,9 +405,19 @@ static int SkinGpuRejectReason(int mesh_allowed, int weighted, int prepare_faile
     {
         return MIKUPAN_PERF_SKIN_REJECT_RECEIVER_PASS;
     }
+#ifdef __vita__
+    if (MikuPan_IsMirrorReflectionPass())
+    {
+        return MIKUPAN_PERF_SKIN_REJECT_MIRROR_PASS;
+    }
+#endif
     if (weighted && !g_gpu_weighted_skin_enabled)
     {
         return MIKUPAN_PERF_SKIN_REJECT_WEIGHTED_DISABLED;
+    }
+    if (g_skin_reject_bone_limit)
+    {
+        return MIKUPAN_PERF_SKIN_REJECT_BONE_LIMIT;
     }
     if (prepare_failed)
     {
@@ -570,6 +552,12 @@ static int SkinPreparePlain(u_int *loop_prim, int vnum, int vtype)
         SkinReset();
         return 0;
     }
+    if (SkinBoneLimitHit())
+    {
+        SkinReset();
+        g_skin_reject_bone_limit = 1;
+        return 0;
+    }
 
     g_skin_mode = vtype;
     return 1;
@@ -670,6 +658,12 @@ static int SkinPrepareWeighted(u_int *loop_prim, int vnum, int vtype)
         SkinReset();
         return 0;
     }
+    if (SkinBoneLimitHit())
+    {
+        SkinReset();
+        g_skin_reject_bone_limit = 1;
+        return 0;
+    }
 
     g_skin_mode = vtype;
     return 1;
@@ -678,7 +672,76 @@ static int SkinPrepareWeighted(u_int *loop_prim, int vnum, int vtype)
 /// The per-vertex skinning loops below run on every animated mesh, every
 /// pass, every frame. They use the inline helpers of sg_skin_inline.h (same
 /// math, same results) with the bone matrices held in locals.
-static void SkinCopyLoop(sceVu0FVECTOR *vp, u_int *prim, int vnum)
+#if SG_SKIN_USE_NEON
+static __attribute__((noinline, cold)) void SkinResolveTaggedPair(
+    u_int a, u_int b, const float *&p, const float *&n)
+{
+    p = (const float *) SgSkinHostPtr(a);
+    n = (const float *) SgSkinHostPtr(b);
+}
+
+// MappingVUVNData writes untagged offsets. Subtracting one rejects null.
+// The unsigned OR is >= either operand, so the common check can only
+// reject extra pairs. Tagged offsets still use the standard translator.
+static inline void SkinResolvePair(const u_int *prim, const float *&p, const float *&n)
+{
+    const u_int a = prim[0], b = prim[1];
+    if (__builtin_expect(((a - 1u) | (b - 1u)) < SG_SKIN_PS2_RAM_BYTES - 1u, 1))
+    {
+        p = (const float *)(ps2_virtual_ram + a);
+        n = (const float *)(ps2_virtual_ram + b);
+        return;
+    }
+    SkinResolveTaggedPair(a, b, p, n);
+}
+
+// Keeping the two visible kernels out of SetVUVNDataPost avoids saving
+// their NEON registers on the weighted, copy-only and hidden paths.
+template<bool per_vertex>
+static __attribute__((noinline)) void SkinCalcLoopNeon(sceVu0FVECTOR *vp, const u_int *prim, int vnum)
+{
+    if (vnum <= 0)
+        return;
+
+    SgSkinBone bm0, bm1;
+    int loaded0 = 256, loaded1 = 256; // outside either signed or unsigned char
+    if (!per_vertex)
+    {
+        bm0 = SgSkinLoadBone(work_matrix_0);
+        bm1 = SgSkinLoadBone(work_matrix_1);
+    }
+    for (int i = 0; i < vnum; i++, vp += 2, prim += 2)
+    {
+        const float *p, *n;
+        SkinResolvePair(prim, p, n);
+        if (per_vertex)
+        {
+            const char *cn = (const char *)p;
+            const int c0 = cn[0x1c], c1 = cn[0x1d];
+            if (c0 != loaded0)
+            {
+                bm0 = SgSkinLoadBone(lcp[c0].lwmtx);
+                loaded0 = c0;
+            }
+            if (c1 != loaded1)
+            {
+                bm1 = SgSkinLoadBone(lcp[c1].lwmtx);
+                loaded1 = c1;
+            }
+        }
+        SgSkinCalcData(vp, p, n, bm0, bm1);
+    }
+
+    // Only the final matrices are observed outside the type 3 loop.
+    if (per_vertex)
+    {
+        SgSkinStoreBone(work_matrix_0, bm0);
+        SgSkinStoreBone(work_matrix_1, bm1);
+    }
+}
+#endif
+
+static void SkinCopyLoop(sceVu0FVECTOR *vp, u_int *prim, int vnum, bool *same = nullptr)
 {
 #ifdef __vita__
     // Keep the packet header, trailer and DMA write position, not the vertex payload.
@@ -687,12 +750,83 @@ static void SkinCopyLoop(sceVu0FVECTOR *vp, u_int *prim, int vnum)
         return;
     }
 #endif
+#if SG_SKIN_USE_NEON
+    // Establish a range for all the pairs before grouping both vectors
+    // into one write. Unusual pointers and overlapping packets use the
+    // standard address checks below, in original read/write order.
+    if (vnum >= 32)
+    {
+        const unsigned words = (unsigned)vnum * 2u;
+        uint32x4_t lo = vdupq_n_u32(~0u), hi = vdupq_n_u32(0);
+        const u_int *end = prim + words;
+        // An overlapping first block handles a partial group with no
+        // scalar tail and no load beyond the final offset.
+        unsigned step = 2u * (((vnum - 1u) & 7u) + 1u);
+        const u_int *it = prim;
+        do
+        {
+            const auto v = vld1q_u32_x4(it);
+            lo = vminq_u32(lo, vminq_u32(vminq_u32(v.val[0], v.val[1]), vminq_u32(v.val[2], v.val[3])));
+            hi = vmaxq_u32(hi, vmaxq_u32(vmaxq_u32(v.val[0], v.val[1]), vmaxq_u32(v.val[2], v.val[3])));
+            it += step;
+            step = 16;
+        } while (it != end);
+        auto l = vmin_u32(vget_low_u32(lo), vget_high_u32(lo));
+        auto h = vmax_u32(vget_low_u32(hi), vget_high_u32(hi));
+        unsigned first = vget_lane_u32(vpmin_u32(l, l), 0);
+        unsigned last = vget_lane_u32(vpmax_u32(h, h), 0);
+        const uintptr_t dst = (uintptr_t)vp, limit = dst + words * sizeof(*vp);
+        const uintptr_t ram = (uintptr_t)ps2_virtual_ram;
+        if (first && last <= SG_SKIN_PS2_RAM_BYTES - sizeof(*vp)
+            && ((uintptr_t)end <= dst || (uintptr_t)prim >= limit)
+            && (ram + first >= limit || ram + last + sizeof(*vp) <= dst))
+        {
+            // Test the packet already at this exact destination.
+            // Compare all 32 bytes including W, signed zeros and NaN bits.
+            // On a miss recopy this whole packet. Earlier matches need no
+            // repair, even if a later upload fails and falls back to singles.
+            if (same && *same)
+            {
+                const uint8_t *old = (const uint8_t *)vp;
+                uint8x16_t a = vdupq_n_u8(0), b = a;
+                for (const u_int *p = prim; p != end; p += 2, old += 32)
+                {
+                    const auto prev = vld1q_u8_x2(old);
+                    a = vorrq_u8(a, veorq_u8(prev.val[0], vld1q_u8(ps2_virtual_ram + p[0])));
+                    b = vorrq_u8(b, veorq_u8(prev.val[1], vld1q_u8(ps2_virtual_ram + p[1])));
+                }
+                const auto d = vreinterpretq_u32_u8(vorrq_u8(a, b));
+                const auto pair = vorr_u32(vget_low_u32(d), vget_high_u32(d));
+                if (!vget_lane_u32(vpmax_u32(pair, pair), 0)) return;
+                *same = false;
+            }
+            do
+            {
+                const uint8_t *p = ps2_virtual_ram + prim[0];
+                const uint8_t *n = ps2_virtual_ram + prim[1];
+                const uint8x16x2_t out = {{vld1q_u8(p), vld1q_u8(n)}};
+                vst1q_u8_x2((uint8_t *)vp[0], out);
+                vp += 2;
+                prim += 2;
+            } while (prim != end);
+            return;
+        }
+    }
+#endif
+    if (same) *same = false;
     for (int i = 0; i < vnum; i++, vp += 2, prim += 2)
     {
+#if SG_SKIN_USE_NEON
+        const float *p, *n;
+        SkinResolvePair(prim, p, n);
+        vst1q_u8((uint8_t *)vp[0], vld1q_u8((const uint8_t *)p));
+        vst1q_u8((uint8_t *)vp[1], vld1q_u8((const uint8_t *)n));
+#else
         const void *s0 = SgSkinHostPtr(prim[0]);
         const void *s1 = SgSkinHostPtr(prim[1]);
         memcpy(vp[0], s0, sizeof(sceVu0FVECTOR));
         memcpy(vp[1], s1, sizeof(sceVu0FVECTOR));
+#endif
     }
 }
 
@@ -709,6 +843,9 @@ static void SkinCalcLoopType2(sceVu0FVECTOR *vp, u_int *prim, int vnum)
     }
 #endif
 
+#if SG_SKIN_USE_NEON
+    SkinCalcLoopNeon<false>(vp, prim, vnum);
+#else
     sceVu0FMATRIX bm0;
     sceVu0FMATRIX bm1;
     memcpy(bm0, work_matrix_0, sizeof(bm0));
@@ -719,6 +856,7 @@ static void SkinCalcLoopType2(sceVu0FVECTOR *vp, u_int *prim, int vnum)
         SgSkinCalcData(vp, (const float *) SgSkinHostPtr(prim[0]),
                        (const float *) SgSkinHostPtr(prim[1]), bm0, bm1);
     }
+#endif
 }
 
 static void SkinCalcLoopType3(sceVu0FVECTOR *vp, u_int *prim, int vnum)
@@ -737,6 +875,9 @@ static void SkinCalcLoopType3(sceVu0FVECTOR *vp, u_int *prim, int vnum)
     }
 #endif
 
+#if SG_SKIN_USE_NEON
+    SkinCalcLoopNeon<true>(vp, prim, vnum);
+#else
     /// Each vertex names its own bone pair, usually the same as the previous
     /// vertex: reload the matrices only when the pair changes. lcp does not
     /// change during the loop, and work_matrix_0/1 still end up holding the
@@ -769,6 +910,7 @@ static void SkinCalcLoopType3(sceVu0FVECTOR *vp, u_int *prim, int vnum)
         SgSkinCalcData(vp, (const float *) cn,
                        (const float *) SgSkinHostPtr(prim[1]), bm0, bm1);
     }
+#endif
 }
 
 static int SkinTryGpuWeighted(u_int *prim, int vnum, int vtype, int mesh_allowed)
@@ -823,6 +965,21 @@ void MikuPan_SetGpuWeightedSkinningEnabled(int enabled)
     {
         SkinReset();
     }
+}
+
+void MikuPan_SetGpuSkinMaxBones(int bones)
+{
+    g_gpu_skin_max_bones = bones > 0 ? bones : 0;
+    if (g_gpu_skin_max_bones == 0 || SkinBoneLimitHit())
+    {
+        SkinReset();
+        g_skin_reject_bone_limit = SkinBoneLimitHit();
+    }
+}
+
+int MikuPan_GpuSkinMaxBones(void)
+{
+    return g_gpu_skin_max_bones;
 }
 
 int MikuPan_SkinMode(void)
@@ -920,7 +1077,7 @@ const void *MikuPan_SkinPalette(int *out_bones)
     return g_skin_palette;
 }
 
-u_int *SetVUVNData(u_int *prim)
+u_int *SetVUVNData(u_int *prim, float *staged, bool *same)
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_SKIN_PREP);
     VUVN_PRIM *vh;
@@ -941,12 +1098,19 @@ u_int *SetVUVNData(u_int *prim)
     /* Rigid meshes copy every vertex here each pass: use the inlined copy
      * loop (same host-pointer mapping, same bytes) instead of two out-of-line
      * calls per vertex. */
-    SkinCopyLoop(vp, prim, vh->vnum);
+    // A grouped draw consumes the gathered vectors directly. The host DMA
+    // shim never reads this vertex payload. Keep both packet headers, tags,
+    // buffer offsets and FlushModel calls on the original path.
+    SkinCopyLoop(staged ? (sceVu0FVECTOR *)staged : vp, prim, vh->vnum, same);
 
     return (u_int *) bak;
 }
 
-u_int *SetVUVNDataPost(u_int *prim, int allow_gpu_skin)
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+u_int *SetVUVNDataPost(u_int *prim, int allow_gpu_skin, float *staged, bool grouped_copy)
+#else
+u_int *SetVUVNDataPost(u_int *prim, int allow_gpu_skin, float *staged)
+#endif
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_SKIN_PREP);
     MikuPan_VitaSectionTimer vita_sect_sv_copy(MIKUPAN_VITA_SECT_SV_COPY);
@@ -997,7 +1161,13 @@ u_int *SetVUVNDataPost(u_int *prim, int allow_gpu_skin)
         default:
             MikuPan_PerfRecordSkinPath(vh->vtype, MIKUPAN_PERF_SKIN_COPY, allow_gpu_skin, vh->vnum);
             MikuPan_PerfRecordSkinReject(vh->vtype, MIKUPAN_PERF_SKIN_REJECT_UNSUPPORTED_VTYPE, vh->vnum);
-            SkinCopyLoop(vp, prim, vh->vnum);
+            // Only the plain copy path can participate in a character run.
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+            // The caller gathers the verified group once. Header, SkinReset,
+            // tags, write position and FlushModel still execute per packet.
+            if (grouped_copy) break;
+#endif
+            SkinCopyLoop(staged ? (sceVu0FVECTOR *)staged : vp, prim, vh->vnum);
             break;
     }
 
@@ -1013,7 +1183,19 @@ void printTEX0(sceGsTex0 *tex0)
              tex0->CBP, tex0->CPSM, tex0->CSM, tex0->CSA, tex0->CLD);
 }
 
-void SetVUMeshData(u_int *prim)
+int SgShouldPrepareMesh(void)
+{
+#ifdef __vita__
+    // LoadUncoverCtrl waits for mesh cache inserts to settle. Let the hidden
+    // tick populate the cache while the fade is pending. In normal gameplay
+    // geometry and materials are bound on the immediately following draw.
+    return !mikupan_hidden_game_tick || LoadUncoverPending();
+#else
+    return 1;
+#endif
+}
+
+void SetVUMeshData(u_int *prim, int prepare_mesh, float *staged, bool *same)
 {
     int mtype;
     u_int *read_p;
@@ -1035,8 +1217,9 @@ void SetVUMeshData(u_int *prim)
             FlushModel(0);
             break;
         case VUPROG_SG_PRESET2:
-            read_p = SetVUVNData(vuvnprim);
-            MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER*)vuvnprim, (SGDPROCUNITHEADER*)prim, (float*)read_p);
+            read_p = SetVUVNData(vuvnprim, staged, same);
+            if (prepare_mesh)
+                MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER*)vuvnprim, (SGDPROCUNITHEADER*)prim, (float*)read_p);
 
             read_p[0] = 0x14000000 | ((u_int) DRAWTYPE2 >> 3);
             read_p[1] = 0x17000000;
@@ -1064,7 +1247,8 @@ void SetVUMeshData(u_int *prim)
             FlushModel(0);
             break;
         case 0x82:
-            MikuPan_RenderMeshType0x82(vuvnprim, prim);
+            if (prepare_mesh)
+                MikuPan_RenderMeshType0x82(vuvnprim, prim);
 
             AppendDmaTag((u_int) &prim[4], prim[2]);
             AppendDmaTag((u_int) & ((u_char *) vuvnprim)[16],
@@ -1100,7 +1284,11 @@ void SetVUMeshData(u_int *prim)
     }
 }
 
-void SetVUMeshDataPost(u_int *prim)
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+void SetVUMeshDataPost(u_int *prim, int prepare_mesh, float *staged, bool grouped_copy)
+#else
+void SetVUMeshDataPost(u_int *prim, int prepare_mesh, float *staged)
+#endif
 {
     int mtype;
     u_int *read_p;
@@ -1124,10 +1312,15 @@ void SetVUMeshDataPost(u_int *prim)
             FlushModel(0);
             break;
         case VUPROG_SG_PRESET2:
-            read_p = SetVUVNDataPost(vuvnprim, SkinAllowedForMeshType(mtype));
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+            read_p = SetVUVNDataPost(vuvnprim, SkinAllowedForMeshType(mtype), staged, grouped_copy);
+#else
+            read_p = SetVUVNDataPost(vuvnprim, SkinAllowedForMeshType(mtype), staged);
+#endif
 
-            /// Needs to be its own function since the actual type is 0x10
-            MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER *)vuvnprim, (SGDPROCUNITHEADER *)prim, (float *)read_p);
+            // SetVUVNDataPost above also updates shared bone matrices on hidden ticks.
+            if (prepare_mesh)
+                MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER *)vuvnprim, (SGDPROCUNITHEADER *)prim, (float *)read_p);
 
             read_p[0] = 0x14000000 | ((u_int) DRAWTYPE2W >> 3);
             read_p[1] = 0x17000000;
@@ -1159,22 +1352,21 @@ void SetVUMeshDataPost(u_int *prim)
 
 void SetCoordData(u_int *prim)
 {
-    int j;
-    float abs;
-    SgCOORDUNIT *llp;
-
     if (prim[3] == 0)
     {
         return;
     }
 
-    for (j = 1; j < blocksm - 1; j++)
+#ifndef __vita__
+    // Only the old VU path needs inverse bone scales in workm. The Vita
+    // skin loops read lwmtx, and lighting below still runs on both ticks.
+    for (int j = 1; j < blocksm - 1; j++)
     {
-        llp = &lcp[j];
+        SgCOORDUNIT *llp = &lcp[j];
 
         Vu0CopyMatrix(llp->workm, llp->lwmtx);
 
-        abs = SgCalcLen(llp->workm[0][0], llp->workm[1][0], llp->workm[2][0]);
+        float abs = SgCalcLen(llp->workm[0][0], llp->workm[1][0], llp->workm[2][0]);
         abs += SgCalcLen(llp->workm[0][1], llp->workm[1][1], llp->workm[2][1]);
         abs += SgCalcLen(llp->workm[0][2], llp->workm[1][2], llp->workm[2][2]);
 
@@ -1186,6 +1378,7 @@ void SetCoordData(u_int *prim)
 
         llp->workm[3][3] = 3.0f / abs;
     }
+#endif
 
     SetLightData(&lcp[prim[2]], &lcp[prim[2]]);
 }
@@ -1197,6 +1390,8 @@ void SgSortUnitPrim(u_int *prim)
         return;
     }
 
+    const int prepare_mesh = SgShouldPrepareMesh();
+
     while (prim[0] != 0)
     {
         switch (prim[1])
@@ -1205,14 +1400,30 @@ void SgSortUnitPrim(u_int *prim)
                 vuvnprim = prim;
                 break;
             case VUPROG_SG_PRESET0:
-                SetVUMeshData(prim);
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+                if (prepare_mesh)
+                {
+                    if (auto *last = MikuPan_TryCharacterRun(vuvnprim, prim, false))
+                    {
+                        prim = last;
+                        break;
+                    }
+                }
+#endif
+                SetVUMeshData(prim, prepare_mesh);
                 break;
             case VUPROG_SG_PRESET2:
-                SetMaterialDataVU(prim);
+                if (prepare_mesh)
+                    SetMaterialDataVU(prim);
                 break;
             case 4:
                 if (CheckBoundingBox(prim) == 0)
                 {
+#ifdef __vita__
+                    // A local-space mesh in the post block can inherit this
+                    // transform even when the last rigid bounds are rejected.
+                    MikuPan_SetModelTransformMatrix(lcp[prim[2]].lwmtx);
+#endif
                     return;
                 }
 
@@ -1222,7 +1433,7 @@ void SgSortUnitPrim(u_int *prim)
 
                 if (CheckCoordCache(prim[2]) == 0)
                 {
-                    SetLightData(&lcp[prim[2]], NULL);
+                    SetDrawLightData(&lcp[prim[2]]);
                     SetVU1Header();
                 }
                 break;
@@ -1242,6 +1453,8 @@ void SgSortUnitPrimPost(u_int *prim)
         return;
     }
 
+    const int prepare_mesh = SgShouldPrepareMesh();
+
     while (prim[0] != 0)
     {
         switch (prim[1])
@@ -1250,10 +1463,21 @@ void SgSortUnitPrimPost(u_int *prim)
                 vuvnprim = prim;
                 break;
             case VUPROG_SG_PRESET0:
-                SetVUMeshDataPost(prim);
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+                if (prepare_mesh)
+                {
+                    if (auto *last = MikuPan_TryCharacterRun(vuvnprim, prim, true))
+                    {
+                        prim = last;
+                        break;
+                    }
+                }
+#endif
+                SetVUMeshDataPost(prim, prepare_mesh);
                 break;
             case VUPROG_SG_PRESET2:
-                SetMaterialDataVU(prim);
+                if (prepare_mesh)
+                    SetMaterialDataVU(prim);
                 break;
             case VUPROG_SG_SHADOW:
                 SetMaterialPointerCoordVU();

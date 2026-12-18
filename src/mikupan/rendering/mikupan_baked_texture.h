@@ -2,6 +2,9 @@
 #ifndef MIKUPAN_BAKED_TEXTURE_H
 #define MIKUPAN_BAKED_TEXTURE_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 /// Baked textures (IMG_TEX.BIN, see src/mikupan/bake/
 /// mikupan_bake_format.h). The pack is baked from the user's data on first
 /// launch and kept next to the configuration. The archive entries it
@@ -50,11 +53,30 @@ void MikuPan_BakedTexture_StampEntry(int file_no, unsigned int start_sector,
 /// Mesh bind sites: binds the texture a mesh texture slot (the 16 data bytes
 /// of its A+D packet) names. kNoTexture keeps the current binding.
 void MikuPan_BakedTexture_BindMesh(const void *slot);
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+/// A batch must not suppress a second texture creation attempt after a failure.
+int MikuPan_BakedTexture_CanBatchMesh(const void *slot);
+#endif
 
 /// Texture lists (MikuPanBake::TextureListHeader): creates a model's GPU
 /// textures when it loads. A player costume list also selects the costume.
 int MikuPan_BakedTexture_IsList(const void *data);
 void MikuPan_BakedTexture_LoadList(const void *list);
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+/// Hint from the serialized IOP whole-file reader. Zero means idle.
+void MikuPan_BakedTexture_SetGameReadBytes(unsigned bytes);
+/// Copy only ids while the source models are still mapped. Title loads
+/// finish the player list before entering gameplay. All other models still
+/// call LoadList at first use, even on a short or interrupted introduction.
+void MikuPan_BakedTexture_BeginTitle(void);
+int MikuPan_BakedTexture_QueuePlayer(const void *list, int file_no);
+void MikuPan_BakedTexture_EndTitle(void);
+void MikuPan_BakedTexture_DiscardUnused(void);
+void MikuPan_BakedTexture_ResetPreload(void);
+void MikuPan_BakedTexture_QueueModel(const void *list, unsigned size, int title);
+void MikuPan_BakedTexture_StepPreload(void);
+#endif
 
 /// LoadTextureAnimation(): the frame of the model being drawn.
 void MikuPan_BakedTexture_SetAnimationFrame(int frame);
@@ -63,6 +85,18 @@ void MikuPan_BakedTexture_SetPlayerBlackWhite(int black_white);
 
 /// Waits for (or cancels) a running bake and releases the textures.
 void MikuPan_BakedTexture_Shutdown(void);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+/// Discard unused speculative preloads (when not in title preload or forced).
+size_t MikuPan_BakedTexture_DiscardPreparedForEviction(int force);
+/// Visit every live owner texture currently resident in GPU memory.
+void MikuPan_BakedTexture_CollectEvictable(
+    void (*callback)(uint32_t owner, unsigned int gpu_id, void *userdata),
+    void *userdata);
+/// Release one owner texture from GPU memory (re-loaded from the pack on use).
+int MikuPan_BakedTexture_EvictOwner(uint32_t owner);
+/// Clear alias slots whose owner was evicted in the preceding batch.
+void MikuPan_BakedTexture_ClearEvictedAliases(void);
+#endif
 
 #ifdef __cplusplus
 }

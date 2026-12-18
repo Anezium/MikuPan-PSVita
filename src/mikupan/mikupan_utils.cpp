@@ -3,6 +3,9 @@
 
 #include "main/glob.h"
 #include "mikupan/gs/mikupan_gs_memory.h"
+#ifdef MIKUPAN_VITA_NATIVE_SCENE
+#include "mikupan/mikupan_config.h"
+#endif
 
 #include <cmath>
 #include <stdlib.h>
@@ -315,6 +318,21 @@ void MikuPan_ConvertScreenToNDCCoord(int *out, float ref_width,
                                      float ref_height, float target_width,
                                      float target_height)
 {
+#ifdef MIKUPAN_VITA_NATIVE_SCENE
+    // Auto rounds the logical picture width to whole pixels (791x448
+    // on Vita). Fitting that rounded aspect again truncates 544 to 543
+    // and filters the entire native scene vertically. Undo only the
+    // half-pixel rounding of the width, also for the input transform.
+    if (mikupan_configuration.renderer.aspect_mode == MIKUPAN_ASPECT_AUTO &&
+        ref_width == 960.0f && ref_height == 544.0f && target_height > 0.0f &&
+        fabsf(target_width * ref_height - ref_width * target_height) <= 0.5f * ref_height)
+    {
+        out[0] = out[1] = 0;
+        out[2] = (int)ref_width;
+        out[3] = (int)ref_height;
+        return;
+    }
+#endif
     float target_aspect = target_width / target_height;
     float window_aspect = (float)ref_width / (float)ref_height;
 

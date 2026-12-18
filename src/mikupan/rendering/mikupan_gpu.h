@@ -167,6 +167,7 @@ void MikuPan_GPUSetPresentInterval(int interval);
 void MikuPan_GPURecordGameTicks(int ticks, uint64_t tick1);
 #ifdef __vita__
 int MikuPan_GPUFullSpeedInBackoff(int enabled, int room);
+int MikuPan_GPUAdaptiveTick(int eligible, int room);
 #endif
 void MikuPan_GPUFlushRenderPass(void);
 void MikuPan_GPUBeginRenderPass(void);
@@ -179,6 +180,11 @@ unsigned int MikuPan_GPUGetSceneTextureId(void);
 unsigned int MikuPan_GPUGetSceneWidth(void);
 unsigned int MikuPan_GPUGetSceneHeight(void);
 int MikuPan_GPUGetSceneMSAA(void);
+/* Size the scene target would be allocated at with the current
+ * settings. Differs from MikuPan_GPUGetSceneWidth/Height until the
+ * change is applied, which the renderer does at a frame boundary. */
+unsigned int MikuPan_GPUGetRequestedSceneWidth(void);
+unsigned int MikuPan_GPUGetRequestedSceneHeight(void);
 
 unsigned int MikuPan_GPUCreateBuffer(unsigned int size,
                                      MikuPan_GPUBufferKind kind);
@@ -189,6 +195,16 @@ unsigned int MikuPan_GPUGetFreeBufferSlotCount(void);
 unsigned int MikuPan_GPUGetMaxBufferCount(void);
 void MikuPan_GPUUploadBuffer(unsigned int id, unsigned int size,
                              const void *data);
+#ifdef __vita__
+// Call immediately before the two consecutive uploads for one indexed draw.
+int MikuPan_GPUPrepareIndexedStream(unsigned int vertex_bytes, unsigned int index_bytes);
+#endif
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+// Each checked upload targets a private mesh VAO. If persistent allocation
+// fails after GPU idle, all blocks of that rejected draw may be reclaimed.
+int MikuPan_GPUUploadMeshBuffer(unsigned int id, unsigned int size, const void *data,
+                                unsigned int mesh_vao);
+#endif
 void MikuPan_GPUUpdateUniformCPUBuffer(unsigned int id, unsigned int size,
                                        const void *data);
 
@@ -199,6 +215,54 @@ unsigned int MikuPan_GPUCreateTextureRGBA8(int width, int height,
                                            int pitch,
                                            int repeat,
                                            int mipmaps);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+/// Whether one speculative upload fits without reclaiming GPU memory.
+int MikuPan_VitaGpuCanPreloadTexture(int width, int height);
+/// Mark a GXM texture as live on the current frame for LRU cache eviction.
+void MikuPan_VitaGpuTouchTexture(unsigned int id);
+/// Query GXM texture residency metadata. Returns 1 when `id` is live.
+int MikuPan_VitaGpuGetTextureUsage(unsigned int id, uint32_t *out_last_frame,
+                                   size_t *out_bytes, int *out_is_cdram);
+/// Current monotonic GXM frame counter.
+uint32_t MikuPan_VitaGpuGetFrameIndex(void);
+/// Return success independently of an optional deferred readback token.
+int MikuPan_VitaGpuSubmitPhoto(unsigned int source, unsigned int id,
+                               const float *vertices, unsigned int *token);
+int MikuPan_VitaGpuReadPhoto(unsigned int token, int width, int height,
+                             unsigned char *out, int wait);
+int MikuPan_VitaGpuMatchesSpriteUpload(int pipeline, const float *vertices, unsigned int bytes);
+/* --- Planar YUV420p movie textures ----------------------------------------
+ * The .pss FMV path uploads Y/U/V as three U8_R textures and converts to RGB
+ * in movie_yuv_f.gxp. That removes the whole sws_scale pass and drops the
+ * per-frame upload from W*H*4 to W*H*1.5 bytes. The plane ring holds
+ * kMovieYuvRingSlots (5) frames of planes, the same window the deferred-free
+ * queue waits out, so a slot is only rewritten after the GPU is done with it.
+ */
+/// Build the plane ring for a WxH movie. Returns 1 when movie_yuv_f is loaded
+/// and every plane is a strided R8 surface; 0 means the caller must keep the
+/// RGBA sws_scale path. Recreates the ring when the size changes.
+int MikuPan_VitaGpuMovieYuvCreateRing(int width, int height);
+void MikuPan_VitaGpuMovieYuvDestroyRing(void);
+/// Upload one frame's planes into the next ring slot; out_ids receives
+/// {Y, U, V}. Returns 1 on success, 0 when the ring is missing or a plane is
+/// unusable (wrong pitch, null data).
+int MikuPan_VitaGpuMovieYuvUploadFrame(const void *y, int y_stride,
+                                       const void *u, int u_stride,
+                                       const void *v, int v_stride,
+                                       unsigned int out_ids[3]);
+/// Select the colour constants the shader uses: MPEG limited or JPEG full
+/// range, BT.601 or BT.709 coefficients.
+void MikuPan_VitaGpuMovieYuvSetColorimetry(int full_range, int bt709);
+void MikuPan_VitaGpuDrawPhotoPreview(unsigned int texture, unsigned int black,
+                                    const float *vertices);
+int MikuPan_VitaGpuPhotoFade(unsigned int src, int x, int y, int w, int h,
+                             unsigned int dst, int width, int height, unsigned char *work);
+/// Tightly packed 4- or 8-bit rows with a full palette. The image
+/// fills the upper left corner. Pixels outside it are RGBA zero.
+unsigned int MikuPan_GPUCreateTextureIndexed(int width, int height, const uint8_t* indices,
+                                              const uint32_t* palette, int colors,
+                                              int image_width, int image_height);
+#endif
 unsigned int MikuPan_GPUCreateTextureR8Target(int width, int height);
 unsigned int MikuPan_GPUCreateRenderTextureRGBA8(int width, int height);
 unsigned int MikuPan_GPUCreateDepthTexture(int width, int height);
@@ -302,6 +366,13 @@ unsigned int MikuPan_GPUGetBoundTexture0(void);
 /// storage slot 0 for the next draw(s) in the active pass. Pass 0 to unbind.
 /// Used by the GPU skinning path to supply the bone-matrix palette.
 void MikuPan_GPUSetVertexStorageBuffer(unsigned int buffer_id);
+
+/// Supply the bone-matrix palette for the next skinned draw to a backend with
+/// no vertex storage buffer. `palette` points at `bones` sceVu0FMATRIX rows
+/// (64 B each, lcp[].lwmtx layout: rows 0..2 rotate, row 3 translates and row
+/// 3's w carries the PS2 normal scale) and stays valid until the next skinning
+/// call. Backends with a storage buffer ignore it.
+void MikuPan_GPUSetSkinPalette(const void *palette, int bones, unsigned long long hash);
 
 void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count);
 void MikuPan_GPUDrawElements(unsigned int gl_mode, int count,

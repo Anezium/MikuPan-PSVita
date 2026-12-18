@@ -5,6 +5,7 @@
 #include "main.h"
 #include <string.h>
 #include "main/glob.h"
+#include "ingame/photo/pht_make.h"
 #include "main/gamemain.h"
 #include "outgame/title.h"
 #include "os/system.h"
@@ -32,10 +33,12 @@
 #include "mikupan/ui/mikupan_ui.h"
 #include "os/eeiop/se_cmd.h"
 #include "mikupan/rendering/mikupan_gpu.h"
+#ifdef MIKUPAN_USE_GXM_BACKEND
+#include "mikupan/gameplay/mikupan_photo_capture.h"
+#endif
 #ifdef __vita__
 #include "ingame/map/furn_ctl.h"
 #include "ingame/menu/pause.h"
-#include "ingame/photo/pht_make.h"
 #include "mikupan/mikupan_config.h"
 #include "mikupan/ui/mikupan_rml_options.h"
 #include "mikupan/ui/mikupan_rml_save_load.h"
@@ -162,6 +165,11 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 
 SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
 {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
+        event->type == SDL_EVENT_WINDOW_FOCUS_LOST)
+        MikuPan_ServiceAlbumExport(ALBUM_EXPORT_BACKGROUND);
+#endif
     if (event->type == SDL_EVENT_QUIT)
     {
         return SDL_APP_SUCCESS;  /* end the program, reporting success to the OS. */
@@ -191,9 +199,9 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
 static bool MikuPan_FullSpeedEligible(void)
 {
 #ifdef __vita__
-    const bool enabled = mikupan_configuration.renderer.frame_rate_mode == 1;
-    const bool backoff = MikuPan_GPUFullSpeedInBackoff(enabled, room_wrk.room_no);
-    if (!enabled || backoff || !mikupan_game_initialized ||
+    const int mode = mikupan_configuration.renderer.frame_rate_mode;
+    const bool backoff = MikuPan_GPUFullSpeedInBackoff(mode == MIKUPAN_FRAME_FULL_30, room_wrk.room_no);
+    if (mode == MIKUPAN_FRAME_VARIABLE || backoff || !mikupan_game_initialized ||
         sys_wrk.game_mode != GAME_MODE_INGAME || sys_wrk.reset != 0 ||
         movie_wrk.play_event_sta != 0 ||
         ((ingame_wrk.stts & INGAME_STTS_DSP3D_OFF) != 0 && furn_disp_flg != 1) ||
@@ -251,6 +259,9 @@ static void MikuPan_RunGameTick(void)
 
 SDL_AppResult SDL_AppIterate(void *appstate)
 {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    MikuPan_ServiceAlbumExport(ALBUM_EXPORT_POLL);
+#endif
     MikuPan_ServiceMissingDataFolderDialog();
     MikuPan_ServiceDataSourceBrowser();
     MikuPan_Undub_ServiceBrowser();
@@ -281,13 +292,25 @@ SDL_AppResult SDL_AppIterate(void *appstate)
             MikuPan_RmlDataSetupShow();
         }
 
+#ifdef __vita__
+        MikuPan_GPUAdaptiveTick(0, 0);
+#endif
         MikuPan_GPUSetPresentInterval(1);
         MikuPan_EndFrame();
         MikuPan_FrameLimiter_Wait(&frame_limiter);
         return SDL_APP_CONTINUE;
     }
 
-    const bool two = MikuPan_FullSpeedEligible();
+    const bool eligible = MikuPan_FullSpeedEligible();
+#ifdef __vita__
+    const bool adaptive = mikupan_configuration.renderer.frame_rate_mode == MIKUPAN_FRAME_ADAPTIVE_60;
+    // Always inform the scheduler when leaving gameplay, even on a mode switch.
+    const bool extra = MikuPan_GPUAdaptiveTick(adaptive && eligible, room_wrk.room_no);
+    const bool two = adaptive ? extra : eligible;
+#else
+    const bool adaptive = false;
+    const bool two = eligible;
+#endif
     uint64_t tick1 = 0;
     if (two)
     {
@@ -318,7 +341,7 @@ SDL_AppResult SDL_AppIterate(void *appstate)
     MikuPan_FinderMouseUpdate();
 
     MikuPan_GPURecordGameTicks(two ? 2 : 1, tick1);
-    MikuPan_GPUSetPresentInterval(two ? 2 : 1);
+    MikuPan_GPUSetPresentInterval(two && !adaptive ? 2 : 1);
     MikuPan_EndFrame();
 
     MikuPan_FrameLimiter_Wait(&frame_limiter);
@@ -328,6 +351,10 @@ SDL_AppResult SDL_AppIterate(void *appstate)
 
 void SDL_AppQuit(void *appstate, SDL_AppResult result)
 {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    MikuPan_ServiceAlbumExport(ALBUM_EXPORT_FINISH);
+    MikuPan_FinishPhotoCompression();
+#endif
     if (mikupan_game_initialized)
     {
         IopShutDown();
@@ -347,6 +374,7 @@ void InitGameFirst()
     sys_wrk.reset = 0;
     gra3dInitFirst();
     gra2dInitBG();
+    PhotoMakeSaveInit();
     MovieInitWrk();
     realtime_scene_flg = 0;
     sys_wrk.game_mode = GAME_MODE_INIT;

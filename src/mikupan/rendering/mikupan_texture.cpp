@@ -26,6 +26,23 @@ static MikuPan_TextureInfo *curr_fnt_texture = NULL;
 static int curr_fnt_texture_index = 0;
 static int hd_font_textures_enabled = 1;
 static MikuPan_TextureInfo g_photo_preview_texture = {0};
+#ifdef MIKUPAN_USE_GXM_BACKEND
+// A borrowed tiled target must never be destroyed or overwritten as a
+// regular uploaded texture. Only the renderer owns its lifetime.
+static MikuPan_TextureInfo g_photo_preview_ref = {};
+// Same power-of-two extent as the raw GS texture. The 640x224 content
+// occupies its top left corner, including the original half-texel inset.
+// The fade spans multiple frames and must survive scene buffer resizing.
+static MikuPan_TextureInfo g_photo_fade_target = {1024, 256, 0, 0, 0};
+
+const MikuPan_TextureInfo *MikuPan_GetPhotoFadeTarget()
+{
+    auto &target = g_photo_fade_target;
+    if (!target.id)
+        target.id = MikuPan_GPUCreateRenderTextureRGBA8(target.width, target.height);
+    return &target;
+}
+#endif
 static MikuPan_TextureInfo g_photo_base_preview_texture = {0};
 static MikuPan_TextureInfo g_photo_negative_source_texture = {0};
 static int g_photo_preview_queued = 0;
@@ -169,6 +186,14 @@ int MikuPan_IsPhotoDebugNegativeLayerEnabled(void)
 
 void MikuPan_TextureShutdown(void)
 {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    g_photo_preview_ref = {};
+    if (g_photo_fade_target.id)
+    {
+        MikuPan_GPUReleaseTexture(g_photo_fade_target.id);
+        g_photo_fade_target.id = 0;
+    }
+#endif
     for (int i = 0; i < 6; i++)
     {
         if (fnt_texture[i] != NULL)
@@ -314,6 +339,34 @@ void MikuPan_SetFontTexture(int fnt)
     MikuPan_ApplyFontTexture(fnt);
 }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+void MikuPan_ReferencePhotoPreview(unsigned int id, int width, int height)
+{
+    g_photo_preview_ref = {width, height, id, 0, 0};
+    g_photo_debug.texture_valid = id != 0;
+    g_photo_debug.texture_id = id;
+    g_photo_debug.texture_width = width;
+    g_photo_debug.texture_height = height;
+    if (id)
+        ++g_photo_debug.texture_update_count;
+}
+#endif
+
+static const MikuPan_TextureInfo &PhotoPreview()
+{
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    if (g_photo_preview_ref.id)
+        return g_photo_preview_ref;
+#endif
+    return g_photo_preview_texture;
+}
+
+int MikuPan_HasPhotoPreviewTexture(int width, int height)
+{
+    const auto &preview = PhotoPreview();
+    return preview.id && preview.width == width && preview.height == height;
+}
+
 void MikuPan_UpdatePhotoPreviewTextureRGBA(int width, int height,
                                            const unsigned char *rgba)
 {
@@ -322,9 +375,10 @@ void MikuPan_UpdatePhotoPreviewTextureRGBA(int width, int height,
         return;
     }
 
-    if (g_photo_preview_texture.id == 0 ||
-        g_photo_preview_texture.width != width ||
-        g_photo_preview_texture.height != height)
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    g_photo_preview_ref = {};
+#endif
+    if (!MikuPan_HasPhotoPreviewTexture(width, height))
     {
         if (g_photo_preview_texture.id != 0)
         {
@@ -357,12 +411,12 @@ void MikuPan_UpdatePhotoPreviewTextureRGBA(int width, int height,
 }
 
 
-void MikuPan_UpdatePhotoBasePreviewTextureRGBA(int width, int height,
-                                               const unsigned char *rgba)
+int MikuPan_UpdatePhotoBasePreviewTextureRGBA(int width, int height,
+                                              const unsigned char *rgba)
 {
     if (width <= 0 || height <= 0 || rgba == NULL)
     {
-        return;
+        return 0;
     }
 
     if (g_photo_base_preview_texture.id == 0 ||
@@ -380,11 +434,12 @@ void MikuPan_UpdatePhotoBasePreviewTextureRGBA(int width, int height,
         g_photo_base_preview_texture.height = height;
         g_photo_base_preview_texture.tex0 = 0;
         g_photo_base_preview_texture.hash = 0;
-        return;
+        return g_photo_base_preview_texture.id != 0;
     }
 
     MikuPan_GPUUploadTextureRGBA8(
         g_photo_base_preview_texture.id, width, height, rgba, width * 4);
+    return 1;
 }
 
 void MikuPan_UpdatePhotoNegativeSourceTextureRGBA(int width, int height,
@@ -433,7 +488,7 @@ void MikuPan_UpdatePhotoNegativeSourceTextureRGBA(int width, int height,
 void MikuPan_QueuePhotoPreviewTexture(int x, int y, int w, int h,
                                       u_char alpha)
 {
-    if (g_photo_preview_texture.id == 0 || w <= 0 || h <= 0)
+    if (PhotoPreview().id == 0 || w <= 0 || h <= 0)
     {
         return;
     }
@@ -559,7 +614,7 @@ void MikuPan_ClearPhotoNegativeOverlay(void)
     g_photo_debug.negative_strength = 0.0f;
 }
 
-static void MikuPan_RenderPhotoTextureInfo(MikuPan_TextureInfo *texture_info,
+static void MikuPan_RenderPhotoTextureInfo(const MikuPan_TextureInfo *texture_info,
                                              int x, int y, int w, int h,
                                              u_char alpha,
                                              float negative_strength)
@@ -603,7 +658,14 @@ static void MikuPan_RenderPhotoTextureInfo(MikuPan_TextureInfo *texture_info,
     MikuPan_StreamUploadFull(GL_ARRAY_BUFFER, pipeline->buffers[0].id,
                              (GLsizeiptr)sizeof(verts), verts);
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    const bool ordinary = texture_info == &PhotoPreview() && !g_photo_base_preview_active &&
+                          negative_strength == 0.0f && alpha == 0x80;
+    MikuPan_VitaGpuDrawPhotoPreview(texture_info->id,
+        ordinary ? MikuPan_PhotoReviewBlackSerial() : 0, &verts[0][0]);
+#else
     MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, 6);
+#endif
     MikuPan_PerfDrawCall();
 
     if (negative_strength != 0.0f)
@@ -622,13 +684,13 @@ static void MikuPan_RenderPhotoBasePreviewTexture(int x, int y, int w, int h,
 void MikuPan_RenderPhotoPreviewTexture(int x, int y, int w, int h,
                                        u_char alpha)
 {
-    if (g_photo_preview_texture.id == 0 || w <= 0 || h <= 0)
+    if (PhotoPreview().id == 0 || w <= 0 || h <= 0)
     {
         return;
     }
 
     MikuPan_RenderPhotoTextureInfo(
-        &g_photo_preview_texture,
+        &PhotoPreview(),
         x, y, w, h, alpha, g_photo_preview_negative_strength);
 
     g_photo_preview_negative_strength = 0.0f;
@@ -664,7 +726,7 @@ int MikuPan_RenderPhotoPreviewOverlayForFrame(void)
     }
 
     if (g_photo_debug.effect_overlay_active &&
-        g_photo_preview_texture.id != 0 &&
+        PhotoPreview().id != 0 &&
         g_photo_preview_w > 0 &&
         g_photo_preview_h > 0)
     {
@@ -825,7 +887,7 @@ static void MikuPan_RenderPhotoPreviewFrameBorder(int enabled)
     const float b = 0xa1 / 255.0f;
 
     if (!enabled ||
-        g_photo_preview_texture.id == 0 ||
+        PhotoPreview().id == 0 ||
         g_photo_preview_w <= 0 ||
         g_photo_preview_h <= 0)
     {
@@ -903,7 +965,7 @@ void MikuPan_RenderQueuedPhotoPreviewTexture(void)
     if (!rendered_preview &&
         !g_photo_debug.force_negative_preview_enabled &&
         preview_context &&
-        g_photo_preview_texture.id != 0 &&
+        PhotoPreview().id != 0 &&
         g_photo_preview_w > 0 &&
         g_photo_preview_h > 0)
     {

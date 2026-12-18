@@ -1073,14 +1073,40 @@ static void _SetScrData(/* a0 4 */ Q_WORDDATA *dst, /* a1 5 */ SCRDEF *src)
     //);
 }
 
+#ifdef __vita__
+// Every full-screen deformation quad uses the same winding and, in the
+// unmodulated path, shares all four corner attributes with its neighbours.
+// Write the native vertex once per grid point. Leave the effect simulation,
+// RNG and the PS2 packet cursor to the original code on both ticks.
+template<typename WriteVertex>
+static void EffectScrDrawGrid(sceGsTex0 *tex, int cols, int rows, WriteVertex write)
+{
+    if (cols <= 0 || cols > 32 || rows <= 0 || rows > 24)
+        return;
+
+    if (mikupan_hidden_game_tick)
+    {
+        if (!MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed())
+            MikuPan_FlushTexturedSpriteBatch();
+        return;
+    }
+
+    float vertices[33 * 25][12];
+    const int stride = cols + 1;
+    for (int j = 0; j <= rows; ++j)
+        for (int i = 0; i <= cols; ++i)
+            write(vertices[j * stride + i], j, i);
+
+    MikuPan_RenderScreenCopyDeformGrid(tex, &vertices[0][0], cols, rows);
+}
+#endif
+
 void MakeScrDeformPacket(/* s1 17 */ int pnumw, /* 0x0(sp) */ int pnumh, /* s2 18 */ u_long tex0, /* s7 23 */ SCRDEF (*scrdef)[33], /* s0 16 */ int alp)
 {
 	/* s4 20 */ int i;
 	/* s6 22 */ int j;
 	/* s5 21 */ int k;
 	/* s3 19 */ Q_WORDDATA *ppbuf;
-    float render_buffer[EFFECT_SCR_DEFORM_MAX_VERTICES][12];
-    int render_vertices = 0;
     
     Reserve2DPacket(0x1000);
     
@@ -1152,6 +1178,15 @@ void MakeScrDeformPacket(/* s1 17 */ int pnumw, /* 0x0(sp) */ int pnumh, /* s2 1
 
     float screen_copy_yoff = GetYOffsetf();
 
+#ifdef __vita__
+    EffectScrDrawGrid((sceGsTex0 *)&tex0, pnumw, pnumh, [&](float *dst, int row, int col) {
+        const SCRDEF &point = scrdef[row][col];
+        EffectScrWriteScreenCopyVertex(dst, point.stq[0], point.stq[1] - screen_copy_yoff,
+                                       point.vtw[0], point.vtw[1], 0.0f, 0x80, 0x80, 0x80, alp);
+    });
+#else
+    float render_buffer[EFFECT_SCR_DEFORM_MAX_VERTICES][12];
+    int render_vertices = 0;
     for (j = 0; j < pnumh; j++)
     {
         for (i = 0; i < pnumw; i++)
@@ -1194,6 +1229,7 @@ void MakeScrDeformPacket(/* s1 17 */ int pnumw, /* 0x0(sp) */ int pnumh, /* s2 1
         render_vertices,
         1,
         MIKUPAN_GPU_BLEND_NORMAL);
+#endif
 }
 
 void SetDeform0(/* 0x2850(sp) */ int type, /* f20 58 */ float rate, /* 0x2854(sp) */ u_char alp)
@@ -1411,6 +1447,19 @@ void SetDeform0(/* 0x2850(sp) */ int type, /* f20 58 */ float rate, /* 0x2854(sp
         }
     }
 
+#ifdef __vita__
+    // With colour modulation each strip can assign different colours to
+    // the same point. Keep the expanded path in that case.
+    if (!swch)
+    {
+        EffectScrDrawGrid(&sd1.g_GsTex0, vnumw, pnumh, [&](float *dst, int row, int col) {
+            EffectScrWriteScreenCopyVertex(dst, tx[row][col], ty[row][col] - yoff,
+                                           vtw[row][col][0], vtw[row][col][1],
+                                           0.0f, 0x80, 0x80, 0x80, alp);
+        });
+    }
+    else
+#endif
     {
         float render_buffer[EFFECT_SCR_DEFORM0_MAX_VERTICES][12];
         int render_vertices = 0;
@@ -2136,6 +2185,20 @@ void SetDeform3(/* 0x81f0(sp) */ int type, /* f20 58 */ float rate, /* 0x81f4(sp
         }
     }
 
+#ifdef __vita__
+    // With colour modulation each strip can assign different colours to
+    // the same point. Keep the expanded path in that case.
+    if (!swch)
+    {
+        EffectScrDrawGrid(&sd1.g_GsTex0, pnumw, pnumh, [&](float *dst, int row, int col) {
+            EffectScrWriteScreenCopyVertex(dst, tx[row][col], ty[row][col] - yoff,
+                                           vt[row][col][0] + vtw[row][col][0],
+                                           vt[row][col][1] + vtw[row][col][1],
+                                           0.0f, 0x80, 0x80, 0x80, alp);
+        });
+    }
+    else
+#endif
     {
         float render_buffer[EFFECT_SCR_DEFORM_MAX_VERTICES][12];
         int render_vertices = 0;
@@ -2201,6 +2264,23 @@ void SetDeform3(/* 0x81f0(sp) */ int type, /* f20 58 */ float rate, /* 0x81f4(sp
     
     eff_deform.pass = 1;
     eff_deform.type = type;
+}
+
+// _SetScrData is a no-op and EffectScrDrawGrid skips hidden ticks.
+// Advance the shared RNG once per vertex even when we omit the local vtw writes.
+static inline int EffectScrDeformDrawRows(int cols, int rows)
+{
+#ifdef __vita__
+    if (mikupan_hidden_game_tick)
+    {
+        for (int i = 0; i < cols * rows; ++i)
+            (void)vu0Rand();
+        return 0;
+    }
+#else
+    (void)cols;
+#endif
+    return rows;
 }
 
 void SetDeform4(/* 0x6720(sp) */ int type, /* f20 58 */ float rate, /* 0x6724(sp) */ u_char alp)
@@ -2306,7 +2386,8 @@ void SetDeform4(/* 0x6720(sp) */ int type, /* f20 58 */ float rate, /* 0x6724(sp
     fz = r; // unlikely?
     // or lw?
     
-    for (j = 0; j < vnumh; j++)
+    const int draw_rows = EffectScrDeformDrawRows(vnumw, vnumh);
+    for (j = 0; j < draw_rows; j++)
     {
         for (i = 0; i < vnumw; i++)
         {
@@ -2457,7 +2538,8 @@ void SetDeform5(/* 0x6720(sp) */ int type, /* f21 59 */ float rate, /* 0x6724(sp
 
     fz = r; // unlikely?
     
-    for (j = 0; j < vnumh; j++)
+    const int draw_rows = EffectScrDeformDrawRows(vnumw, vnumh);
+    for (j = 0; j < draw_rows; j++)
     {
         for (i = 0; i < vnumw; i++)
         {
@@ -2599,7 +2681,8 @@ void SetDeform6(/* 0x6720(sp) */ int type, /* f20 58 */ float rate, /* 0x6724(sp
     fz = r; // unlikely?
     // or lw?
     
-    for (j = 0; j < vnumh; j++)
+    const int draw_rows = EffectScrDeformDrawRows(vnumw, vnumh);
+    for (j = 0; j < draw_rows; j++)
     {
         for (i = 0; i < vnumw; i++)
         {
@@ -3319,7 +3402,6 @@ void SubDither3(/* s0 16 */ int type, /* f27 65 */ float alp, /* f28 66 */ float
         .prim = SCE_GIF_SET_TAG(1, SCE_GS_TRUE, SCE_GS_TRUE, 342, SCE_GIF_PACKED, 5),
     };
 	/* 0x120(sp) */ u_char pat[16384];
-	/* 0x4120(sp) */ u_int pal[256];
 	/* a3 7 */ int i;
 	/* sdata 3564cc */ static u_char oalp = 0;
 	/* sdata 3564cd */ static u_char ocol = 0;
@@ -3389,6 +3471,9 @@ void SubDither3(/* s0 16 */ int type, /* f27 65 */ float alp, /* f28 66 */ float
     {
         if (ocol == colmx && numf != 0)
         {
+            // The 16 x 32 GS upload includes a second, unused palette.
+            // Initialize it only when the grain texture is regenerated.
+            alignas(16) u_int pal[512] = {};
             numf = 0;
             
             for (i = 0; i < 16384; i++)

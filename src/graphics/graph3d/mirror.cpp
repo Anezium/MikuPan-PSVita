@@ -88,31 +88,6 @@ static inline void inline_asm__mirror_c_line_62(MNODE *nm, sceVu0FVECTOR vp)
     memcpy(nm->clip, clip, sizeof(sceVu0FVECTOR));
 }
 
-static int MirrorLineClip(float *v0, float *v1)
-{
-    int ret = 0;
-
-    if (v0[0] > +fabsf(v0[3])) ret |= VU0_CLIP_X_POS;
-    if (v0[0] < -fabsf(v0[3])) ret |= VU0_CLIP_X_NEG;
-    if (v0[1] > +fabsf(v0[3])) ret |= VU0_CLIP_Y_POS;
-    if (v0[1] < -fabsf(v0[3])) ret |= VU0_CLIP_Y_NEG;
-    if (v0[2] > +fabsf(v0[3])) ret |= VU0_CLIP_Z_POS;
-    if (v0[2] < -fabsf(v0[3])) ret |= VU0_CLIP_Z_NEG;
-
-    ret <<= 6;
-
-    if (v1[0] > +fabsf(v1[3])) ret |= VU0_CLIP_X_POS;
-    if (v1[0] < -fabsf(v1[3])) ret |= VU0_CLIP_X_NEG;
-    if (v1[1] > +fabsf(v1[3])) ret |= VU0_CLIP_Y_POS;
-    if (v1[1] < -fabsf(v1[3])) ret |= VU0_CLIP_Y_NEG;
-    if (v1[2] > +fabsf(v1[3])) ret |= VU0_CLIP_Z_POS;
-    if (v1[2] < -fabsf(v1[3])) ret |= VU0_CLIP_Z_NEG;
-
-    ret <<= 6;
-
-    return ret;
-}
-
 static int work_clip;
 
 // Man, why?, just keep them in a single function...
@@ -136,41 +111,32 @@ static int GetClipValue()
     return work_clip;
 }
 
-#define FLT_TO_FIX4(_val) ((int)((_val) * 16.0f))
-static inline void inline_asm__mirror_c_line_120(Q_WORDDATA *base, sceVu0FVECTOR vp)
+struct MirrorProjection
 {
-    sceVu0FVECTOR *wk0 = work_matrix_0; // in [vf4:vf7]
-    sceVu0FVECTOR *wk1 = work_matrix_1; // in [vf8:vf11]
-    sceVu0FVECTOR tmp0, tmp1;
-    float r;
+    int x;
+    int y;
+    float depth;
+};
 
-    tmp0[0] = (wk1[0][0] * vp[0]) + (wk1[1][0] * vp[1]) + (wk1[2][0] * vp[2]) + (wk1[3][0] *  1.0f);
-    tmp0[1] = (wk1[0][1] * vp[0]) + (wk1[1][1] * vp[1]) + (wk1[2][1] * vp[2]) + (wk1[3][1] *  1.0f);
-    tmp0[2] = (wk1[0][2] * vp[0]) + (wk1[1][2] * vp[1]) + (wk1[2][2] * vp[2]) + (wk1[3][2] *  1.0f);
-    tmp0[3] = (wk1[0][3] * vp[0]) + (wk1[1][3] * vp[1]) + (wk1[2][3] * vp[2]) + (wk1[3][3] *  1.0f);
-
-    r = 1.0f / tmp0[3];
-
-    tmp0[0] *= r;
-    tmp0[1] *= r;
-    tmp0[2] *= r;
-
-    base[0].ui32[0] = FLT_TO_FIX4(tmp0[0]);
-    base[0].ui32[1] = FLT_TO_FIX4(tmp0[1]);
-    base[0].ui32[2] = FLT_TO_FIX4(tmp0[2]);
-
-    // Gets skipped, actually so the value should be unused as it's undefined
-    // base.i[3] = FLT_TO_FIX4(tmp0[3] * r);
-
-    base[1].fl32[0] = (wk0[0][0] * vp[0]) + (wk0[1][0] * vp[1]) + (wk0[2][0] * vp[2]) + (wk0[3][0] * vp[3]);
-    base[1].fl32[1] = (wk0[0][1] * vp[0]) + (wk0[1][1] * vp[1]) + (wk0[2][1] * vp[2]) + (wk0[3][1] * vp[3]);
-    base[1].fl32[2] = (wk0[0][2] * vp[0]) + (wk0[1][2] * vp[1]) + (wk0[2][2] * vp[2]) + (wk0[3][2] * vp[3]);
-    base[1].fl32[3] = (wk0[0][3] * vp[0]) + (wk0[1][3] * vp[1]) + (wk0[2][3] * vp[2]) + (wk0[3][3] * vp[3]);
-
-    base[2].fl32[0] = tmp0[0];
-    base[2].fl32[1] = tmp0[1];
-    base[2].fl32[2] = tmp0[2];
-    base[2].fl32[3] = tmp0[3];
+static inline bool ProjectMirrorPoint(const sceVu0FVECTOR vp, MirrorProjection &out)
+{
+    const auto *screen = work_matrix_1;
+    const auto *view = work_matrix_0;
+    const float x = screen[0][0] * vp[0] + screen[1][0] * vp[1] + screen[2][0] * vp[2] + screen[3][0];
+    const float y = screen[0][1] * vp[0] + screen[1][1] * vp[1] + screen[2][1] * vp[2] + screen[3][1];
+    const float w = screen[0][3] * vp[0] + screen[1][3] * vp[1] + screen[2][3] * vp[2] + screen[3][3];
+    if (w == 0.0f) return false;
+    const float r = 1.0f / w;
+    const float sx = (x * r) * 16.0f;
+    const float sy = (y * r) * 16.0f;
+    // The projected GS coordinates are 16-bit. Leave ample room for
+    // clipping precision while rejecting non-finite projections before
+    // conversion and keeping the signed area sum in range.
+    if (!(fabsf(sx) < 16777216.0f && fabsf(sy) < 16777216.0f))
+        return false;
+    const float depth = view[0][2] * vp[0] + view[1][2] * vp[1] + view[2][2] * vp[2] + view[3][2] * vp[3];
+    out = {(int)sx, (int)sy, depth};
+    return true;
 }
 
 static float ClampMirrorNdc(float value)
@@ -333,19 +299,13 @@ void MirrorInterPNode(MNODE *dst, MNODE *inner, MNODE *outer, ClipData *cldata)
     float alpha;
     float ialpha;
 
-    float lower = ((outer->clip[cldata->xyz] - cldata->sgn * outer->clip[3])
-               - (inner->clip[cldata->xyz] - cldata->sgn * inner->clip[3]));
-
-    if (lower <= 0.0f)
-    {
-        lower = 1.0f;
-    }
-
-    alpha = (inner->clip[cldata->xyz] - cldata->sgn * inner->clip[3])
-            / lower;
-
-    alpha = __builtin_fabsf(alpha);
-
+    // On the negative X/Y/Z planes the signed distance decreases
+    // towards the exterior. Only a zero denominator is degenerate.
+    const float a = inner->clip[cldata->xyz] - cldata->sgn * inner->clip[3];
+    const float b = outer->clip[cldata->xyz] - cldata->sgn * outer->clip[3];
+    const float denom = b - a;
+    alpha = denom != 0.0f ? __builtin_fabsf(a / denom) : 0.0f;
+    if (alpha > 1.0f) alpha = 1.0f;
     ialpha = 1.0f - alpha;
 
     dst->vp[0] = inner->vp[0] * ialpha + outer->vp[0] * alpha;
@@ -358,78 +318,38 @@ void MirrorInterPNode(MNODE *dst, MNODE *inner, MNODE *outer, ClipData *cldata)
 
 void SliceMirrorPolygon(MFlipNode *fn, ClipData *cldata)
 {
-    int i;
-    int clip;
-    int newnodes;
-    int currmask;
-    int nextmask;
-    MNODE *currN;
-    MNODE *nextN;
-    MNODE *swap;
-    MNODE interN;
-
-    newnodes = 0;
-    nextmask = cldata->mask;
-    currmask = nextmask << 6;
-
-    for (i = 0; i < fn->nodes; i++)
+    // This pass clips a single plane. Test only its signed coordinate,
+    // with the same absolute W used by VCLIP. The tenth slot in each
+    // scratch array holds the closing copy of the first vertex.
+    int n = 0;
+    for (int i = 0; i < fn->nodes; ++i)
     {
-        currN = &fn->in[i];
-        nextN = &fn->in[i + 1];
+        MNODE *a = &fn->in[i];
+        MNODE *b = &fn->in[i + 1];
+        const bool a_out = cldata->sgn * a->clip[cldata->xyz] > fabsf(a->clip[3]);
+        const bool b_out = cldata->sgn * b->clip[cldata->xyz] > fabsf(b->clip[3]);
+        if (!a_out)
+        {
+            if (n >= 9) { fn->nodes = 0; return; }
+            inline_asm__mirror_c_line_207(&fn->out[n++], a);
+        }
+        if (a_out == b_out)
+            continue;
 
-        clip = MirrorLineClip(currN->clip, nextN->clip);
-
-        if ((clip & (nextmask | currmask)) == 0)
-        {
-            inline_asm__mirror_c_line_207(&fn->out[newnodes++], currN);
-        }
-        else if ((clip & currmask) == 0 && (clip & nextmask) != 0)
-        {
-            inline_asm__mirror_c_line_207(&fn->out[newnodes++], currN);
-            MirrorInterPNode(&fn->out[newnodes++], currN, nextN, cldata);
-        }
-        else if ((clip & currmask) != 0 && (clip & nextmask) == 0)
-        {
-            MirrorInterPNode(&fn->out[newnodes++], nextN, currN, cldata);
-        }
+        // A vertex exactly on this plane is already in the output.
+        MNODE *inside = a_out ? b : a;
+        if (inside->clip[cldata->xyz] == cldata->sgn * inside->clip[3])
+            continue;
+        if (n >= 9) { fn->nodes = 0; return; }
+        MirrorInterPNode(&fn->out[n++], inside, a_out ? a : b, cldata);
     }
 
-    inline_asm__mirror_c_line_207(&fn->out[newnodes], &fn->out[0]);
-
-    fn->nodes = newnodes;
-
-    swap = fn->in;
+    if (n > 0)
+        inline_asm__mirror_c_line_207(&fn->out[n], &fn->out[0]);
+    fn->nodes = n;
+    MNODE *swap = fn->in;
     fn->in = fn->out;
     fn->out = swap;
-}
-
-#define FIX4_TO_FLT(_val) ((_val) / 16.0f)
-static void CalcOuterProduct(float *out, int *p0)
-{
-    sceVu0FVECTOR tmp0, tmp1, tmp2 = {0};
-    float t;
-
-    // This can simplify further, actually, as
-    // [2] is 0 then the XY components of the product are 0
-    tmp0[0] = FIX4_TO_FLT(p0[0]) - FIX4_TO_FLT(p0[12]);
-    tmp0[1] = FIX4_TO_FLT(p0[1]) - FIX4_TO_FLT(p0[13]);
-    tmp0[2] = 0.0f;
-    tmp0[3] = 0.0f;
-
-    tmp1[0] = FIX4_TO_FLT(p0[12]) - FIX4_TO_FLT(p0[24]);
-    tmp1[1] = FIX4_TO_FLT(p0[13]) - FIX4_TO_FLT(p0[25]);
-    tmp1[2] = 0.0f;
-    tmp1[3] = 0.0f;
-
-    tmp2[0] = tmp0[1] * tmp1[2] - tmp1[1] * tmp0[2];
-    tmp2[1] = tmp0[2] * tmp1[0] - tmp1[2] * tmp0[0];
-    tmp2[2] = tmp0[0] * tmp1[1] - tmp1[0] * tmp0[1];
-
-    t = out[3];
-
-    out[0] = tmp2[0] * t;
-    out[1] = tmp2[1] * t;
-    out[2] = tmp2[2] * t;
 }
 
 void CalcScreenMirror(sceVu0FVECTOR vp0, sceVu0FVECTOR vp1, sceVu0FVECTOR vp2,
@@ -437,10 +357,7 @@ void CalcScreenMirror(sceVu0FVECTOR vp0, sceVu0FVECTOR vp1, sceVu0FVECTOR vp2,
 {
     int i;
     int allclip;
-    qword screen_xyz[20];
-    qword *pbase;
     MFlipNode *fn;
-    sceVu0FVECTOR out;
     sceVu0FVECTOR v0;
     sceVu0FVECTOR v1;
     sceVu0FVECTOR v2;
@@ -516,65 +433,42 @@ void CalcScreenMirror(sceVu0FVECTOR vp0, sceVu0FVECTOR vp1, sceVu0FVECTOR vp2,
         }
     }
 
-    if (fn->nodes > 2)
+    if (fn->nodes <= 2)
+        return;
+
+    // A convex triangle gains at most one vertex per clip plane. At a
+    // corner the first three projected points can coincide or be collinear.
+    // Sum the signed area of the whole fan in the original GS coordinates.
+    MirrorProjection p[9];
+    long long area = 0;
+    for (i = 0; i < fn->nodes; ++i)
     {
-        pbase = screen_xyz;
-
-        for (i = 0; i < 3; i++)
+        if (!ProjectMirrorPoint(fn->in[i].vp, p[i])) return;
+        if (i >= 2)
         {
-            inline_asm__mirror_c_line_120((Q_WORDDATA*)pbase, fn->in[i].vp);
-            pbase += 3;
+            area += ((long long)p[i - 1].x - p[0].x) * ((long long)p[i].y - p[0].y)
+                  - ((long long)p[i - 1].y - p[0].y) * ((long long)p[i].x - p[0].x);
         }
+    }
 
-        out[2] = sgn;
+    if (area == 0 && allclip) return;
+    if (sgn > 0.0f ? area >= 0 : area <= 0)
+    {
+        mzmax = 2000000.0f;
+        return;
+    }
 
-        CalcOuterProduct(out, screen_xyz[0]);
-
-        if (out[2] >= 0.0f)
+    for (i = 0; i < fn->nodes; ++i)
+    {
+        if (mxmax < p[i].x) mxmax = p[i].x;
+        if (p[i].x < mxmin) mxmin = p[i].x;
+        if (mymax < p[i].y) mymax = p[i].y;
+        if (p[i].y < mymin) mymin = p[i].y;
+        if (p[i].depth < mzmax) mzmax = p[i].depth;
+        if (mzmin < p[i].depth)
         {
-            mzmax = 2000000.0f;
-        }
-        else
-        {
-            pbase = screen_xyz;
-
-            for (i = 0; i < fn->nodes; i++)
-            {
-                inline_asm__mirror_c_line_120((Q_WORDDATA*)pbase, fn->in[i].vp);
-
-                if (mxmax < pbase[0][0])
-                {
-                    mxmax = pbase[0][0];
-                }
-
-                if (pbase[0][0] < mxmin)
-                {
-                    mxmin = pbase[0][0];
-                }
-
-                if (mymax < pbase[0][1])
-                {
-                    mymax = pbase[0][1];
-                }
-
-                if (pbase[0][1] < mymin)
-                {
-                    mymin = pbase[0][1];
-                }
-
-                if (*(float *) &pbase[1][2] < mzmax)
-                {
-                    mzmax = *(float *) &pbase[1][2];
-                }
-
-                if (mzmin < *(float *) &pbase[1][2])
-                {
-                    mzmin = *(float *) &pbase[1][2];
-                    Vu0CopyVector(mir_center, fn->in[i].vp);
-                }
-
-                pbase += 3;
-            }
+            mzmin = p[i].depth;
+            Vu0CopyVector(mir_center, fn->in[i].vp);
         }
     }
 }

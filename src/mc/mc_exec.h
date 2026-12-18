@@ -23,6 +23,7 @@ char mcCheckFileList();
 char mcCheckRootList();
 u_int mcGetFileSizeCeil(u_int file_id, u_int block);
 u_int mcGetFileSize(u_int file_id);
+int mcIsValidGameFileSize(u_int size);
 char mcCheckHeaderFile();
 int strindex(char *s, char *t);
 void mcMakeSaveFile(u_int *work_addr, u_char file_id);

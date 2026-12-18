@@ -16,12 +16,14 @@ extern int loadbw_flg;
 #define MIKUPAN_MAX_SOURCE_LIGHTS 16
 
 static MikuPan_LightData mikupan_light_data = {0};
+#ifndef MIKUPAN_USE_GXM_BACKEND
 static MikuPan_MaterialData mikupan_material_data = {
     {1.0f, 1.0f, 1.0f, 1.0f},
     {1.0f, 1.0f, 1.0f, 1.0f},
     {1.0f, 1.0f, 1.0f, 1.0f},
     {0.0f, 0.0f, 0.0f, 0.0f},
 };
+#endif
 
 static int   g_raw_point_count = 0;
 static int   g_raw_spot_count  = 0;
@@ -29,6 +31,35 @@ static float g_raw_point_pos[MIKUPAN_MAX_SOURCE_LIGHTS][4] = {0};
 static float g_raw_spot_pos[MIKUPAN_MAX_SOURCE_LIGHTS][4] = {0};
 static float g_raw_spot_dir[MIKUPAN_MAX_SOURCE_LIGHTS][4] = {0};
 static float g_current_material_alpha = 1.0f;
+
+// Positions and directions in mikupan_light_data depend on the draw-time
+// view and the selected light IDs. Material colour, power and intensity are
+// independent and still get refreshed on each upload.
+struct LightSelection
+{
+    int count = -1;
+    int ids[MIKUPAN_MAX_LIGHTS] = {};
+
+    bool changed(int slots, const int *lnum)
+    {
+        bool update = count != slots;
+        count = slots;
+        for (int i = 0; i < slots; ++i)
+        {
+            const int id = lnum ? lnum[i] : i;
+            update |= ids[i] != id;
+            ids[i] = id;
+        }
+        return update;
+    }
+};
+
+static LightSelection g_view_points, g_view_spots;
+
+void MikuPan_InvalidateLightView(void)
+{
+    g_view_points.count = g_view_spots.count = -1;
+}
 
 static int MikuPan_ClampLightCount(int count)
 {
@@ -57,6 +88,7 @@ static int MikuPan_SgLightIsEnabled(const SgLIGHT *light)
 
 void MikuPan_OnSgSetPointLights(SgLIGHT *lights, int num)
 {
+    g_view_points.count = -1;
     ++MikuPan_SgLightEpoch;
     memset(g_raw_point_pos, 0, sizeof(g_raw_point_pos));
     g_raw_point_count = MikuPan_ClampSourceLightCount(num);
@@ -86,6 +118,7 @@ void MikuPan_OnSgSetPointLights(SgLIGHT *lights, int num)
 
 void MikuPan_OnSgSetSpotLights(SgLIGHT *lights, int num)
 {
+    g_view_spots.count = -1;
     ++MikuPan_SgLightEpoch;
     memset(g_raw_spot_pos, 0, sizeof(g_raw_spot_pos));
     memset(g_raw_spot_dir, 0, sizeof(g_raw_spot_dir));
@@ -169,31 +202,44 @@ static void MikuPan_ApplyBlackWhiteColor(float color[4])
     color[2] = gray;
 }
 
-static void MikuPan_CopyBakedColorVec4(float dst[4], const float src[4])
+static void MikuPan_CopyBakedColorVec4(float dst[4], const float src[4], bool has_alpha = true)
 {
     dst[0] = MikuPan_Ps2ColorToUnit(src[0]);
-    dst[1] = MikuPan_Ps2ColorToUnit(src[1]);
-    dst[2] = MikuPan_Ps2ColorToUnit(src[2]);
-    dst[3] = MikuPan_Ps2ColorToUnit(src[3]);
+#ifdef __vita__
+    // Many materials have identical colour components. Divide once in
+    // that case, preserving the original division and greyscale rounding.
+    unsigned int rgb[3];
+    memcpy(rgb, src, sizeof(rgb));
+    if (rgb[0] == rgb[1] && rgb[0] == rgb[2])
+    {
+        dst[1] = dst[2] = dst[0];
+    }
+    else
+#endif
+    {
+        dst[1] = MikuPan_Ps2ColorToUnit(src[1]);
+        dst[2] = MikuPan_Ps2ColorToUnit(src[2]);
+    }
+    dst[3] = has_alpha ? MikuPan_Ps2ColorToUnit(src[3]) : 0.0f;
     MikuPan_ApplyBlackWhiteColor(dst);
 }
 
 static void MikuPan_CopyBakedColorMatrix(float dst[MIKUPAN_MAX_LIGHTS][4],
                                          const float (*src)[4],
-                                         int slot_count)
+                                         int slot_count, bool first_has_alpha = false)
 {
-    memset(dst, 0, sizeof(float[MIKUPAN_MAX_LIGHTS][4]));
-
-    if (src == NULL)
-    {
-        return;
-    }
-
-    slot_count = MikuPan_ClampLightCount(slot_count);
-    for (int i = 0; i < slot_count; i++)
-    {
+    const int count = src ? MikuPan_ClampLightCount(slot_count) : 0;
+    for (int i = 0; i < count; ++i)
+#ifdef __vita__
+        // SetMaterialData only writes RGB except for parallel slot zero.
+        // The unused W may still contain part of an older scratchpad packet.
+        MikuPan_CopyBakedColorVec4(dst[i], src[i], first_has_alpha && i == 0);
+#else
         MikuPan_CopyBakedColorVec4(dst[i], src[i]);
-    }
+    (void)first_has_alpha;
+#endif
+    if (count < MIKUPAN_MAX_LIGHTS)
+        memset(dst + count, 0, sizeof(dst[0]) * (MIKUPAN_MAX_LIGHTS - count));
 }
 
 static void MikuPan_CopySelectedPositionView(float dst[MIKUPAN_MAX_LIGHTS][4],
@@ -300,6 +346,7 @@ static void MikuPan_UploadLightData(void)
 
 void MikuPan_SetupAmbientLighting(const LIGHT_PACK *lp, float *eyevec)
 {
+    MikuPan_InvalidateLightView();
     memset(&mikupan_light_data, 0, sizeof(mikupan_light_data));
     memset(g_raw_point_pos, 0, sizeof(g_raw_point_pos));
     memset(g_raw_spot_pos, 0, sizeof(g_raw_spot_pos));
@@ -500,6 +547,16 @@ void MikuPan_SetBakedLighting(int parallel_count,
                               const sceVu0FVECTOR spot_intens,
                               const sceVu0FVECTOR spot_intens_b)
 {
+    g_current_material_alpha = parallel_dcolor != NULL
+        ? MikuPan_Ps2AlphaToUnit(parallel_dcolor[0][3])
+        : 1.0f;
+#ifdef __vita__
+    // The hidden mesh walk still rejects transparent materials and warms the
+    // same caches. No draw consumes the transformed lights. DiscardSkippedTick
+    // invalidates the upload shortcut before the first visible material.
+    if (mikupan_hidden_game_tick)
+        return;
+#endif
     int parCount = MikuPan_ClampLightCount(parallel_count);
     int pointSlots = point_group_count > 0 ? MIKUPAN_MAX_LIGHTS : 0;
     int spotSlots = spot_group_count > 0 ? MIKUPAN_MAX_LIGHTS : 0;
@@ -510,43 +567,59 @@ void MikuPan_SetBakedLighting(int parallel_count,
                                    parallel_ambient);
     }
 
+    // The setup pass clears the entire block. A group disabled on
+    // successive uploads already has zero colour, power and intensity.
+    const bool updateParallel = parCount || mikupan_light_data.uParCount[0];
+    const bool updatePoints = pointSlots || mikupan_light_data.uPointCount[0];
+    const bool updateSpots = spotSlots || mikupan_light_data.uSpotCount[0];
     mikupan_light_data.uParCount[0] = parCount;
-    MikuPan_CopyBakedColorMatrix(mikupan_light_data.uParDiffuse,
-                                 parallel_dcolor, parCount);
-    MikuPan_CopyBakedColorMatrix(mikupan_light_data.uParSpecular,
-                                 parallel_scolor, parCount);
-    mikupan_light_data.uMaterialAlpha[0] =
-        parallel_dcolor != NULL
-            ? MikuPan_Ps2AlphaToUnit(parallel_dcolor[0][3])
-            : 1.0f;
-    g_current_material_alpha = mikupan_light_data.uMaterialAlpha[0];
+    if (updateParallel)
+    {
+        MikuPan_CopyBakedColorMatrix(mikupan_light_data.uParDiffuse,
+                                     parallel_dcolor, parCount, true);
+        MikuPan_CopyBakedColorMatrix(mikupan_light_data.uParSpecular,
+                                     parallel_scolor, parCount, true);
+    }
+    mikupan_light_data.uMaterialAlpha[0] = g_current_material_alpha;
 
     mikupan_light_data.uPointCount[0] = pointSlots;
-    MikuPan_CopySelectedPositionView(mikupan_light_data.uPointPos,
-                                      g_raw_point_pos, g_raw_point_count,
-                                      point_lnum, pointSlots);
-    MikuPan_CopyBakedColorMatrix(mikupan_light_data.uPointDiffuse,
-                                 point_dcolor, pointSlots);
-    MikuPan_CopyBakedColorMatrix(mikupan_light_data.uPointSpecular,
-                                 point_scolor, pointSlots);
-    MikuPan_CopyBakedPower(mikupan_light_data.uPointPower,
-                           point_btimes, pointSlots);
+    if (g_view_points.changed(pointSlots, point_lnum))
+    {
+        MikuPan_CopySelectedPositionView(mikupan_light_data.uPointPos,
+                                         g_raw_point_pos, g_raw_point_count,
+                                         point_lnum, pointSlots);
+    }
+    if (updatePoints)
+    {
+        MikuPan_CopyBakedColorMatrix(mikupan_light_data.uPointDiffuse,
+                                     point_dcolor, pointSlots);
+        MikuPan_CopyBakedColorMatrix(mikupan_light_data.uPointSpecular,
+                                     point_scolor, pointSlots);
+        MikuPan_CopyBakedPower(mikupan_light_data.uPointPower,
+                               point_btimes, pointSlots);
+    }
 
     mikupan_light_data.uSpotCount[0] = spotSlots;
-    MikuPan_CopySelectedPositionView(mikupan_light_data.uSpotPos,
-                                      g_raw_spot_pos, g_raw_spot_count,
-                                      spot_lnum, spotSlots);
-    MikuPan_CopySelectedDirectionView(mikupan_light_data.uSpotDir,
-                                      g_raw_spot_dir, g_raw_spot_count,
-                                      spot_lnum, spotSlots);
-    MikuPan_CopyBakedColorMatrix(mikupan_light_data.uSpotDiffuse,
-                                 spot_dcolor, spotSlots);
-    MikuPan_CopyBakedColorMatrix(mikupan_light_data.uSpotSpecular,
-                                 spot_scolor, spotSlots);
-    MikuPan_CopyBakedPower(mikupan_light_data.uSpotPower,
-                           spot_btimes, spotSlots);
-    MikuPan_CopySpotIntens(mikupan_light_data.uSpotIntens,
-                           spot_intens, spot_intens_b, spotSlots);
+    if (g_view_spots.changed(spotSlots, spot_lnum))
+    {
+        MikuPan_CopySelectedPositionView(mikupan_light_data.uSpotPos,
+                                         g_raw_spot_pos, g_raw_spot_count,
+                                         spot_lnum, spotSlots);
+        MikuPan_CopySelectedDirectionView(mikupan_light_data.uSpotDir,
+                                          g_raw_spot_dir, g_raw_spot_count,
+                                          spot_lnum, spotSlots);
+    }
+    if (updateSpots)
+    {
+        MikuPan_CopyBakedColorMatrix(mikupan_light_data.uSpotDiffuse,
+                                     spot_dcolor, spotSlots);
+        MikuPan_CopyBakedColorMatrix(mikupan_light_data.uSpotSpecular,
+                                     spot_scolor, spotSlots);
+        MikuPan_CopyBakedPower(mikupan_light_data.uSpotPower,
+                               spot_btimes, spotSlots);
+        MikuPan_CopySpotIntens(mikupan_light_data.uSpotIntens,
+                               spot_intens, spot_intens_b, spotSlots);
+    }
 
     MikuPan_UploadLightData();
 }
@@ -557,14 +630,25 @@ void MikuPan_SetMaterial(const sceVu0FVECTOR *ambient,
                          const sceVu0FVECTOR *emission)
 {
     ++MikuPan_SgLightEpoch;
-    memcpy(mikupan_material_data.uMatAmbient,  *ambient,  sizeof(float[4]));
-    memcpy(mikupan_material_data.uMatDiffuse,  *diffuse,  sizeof(float[4]));
-    memcpy(mikupan_material_data.uMatSpecular, *specular, sizeof(float[4]));
-    memcpy(mikupan_material_data.uMatEmission, *emission, sizeof(float[4]));
+#ifdef __vita__
+    if (mikupan_hidden_game_tick)
+        return;
+#endif
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // The GXM CPU uniform buffer is the final destination. Avoid the
+    // staging copy through a pipeline that GXM never binds.
+    MikuPan_MaterialData &dst = *MikuPan_GPUMaterialData();
+#else
+    MikuPan_MaterialData &dst = mikupan_material_data;
+#endif
+    memcpy(dst.uMatAmbient,  *ambient,  sizeof(float[4]));
+    memcpy(dst.uMatDiffuse,  *diffuse,  sizeof(float[4]));
+    memcpy(dst.uMatSpecular, *specular, sizeof(float[4]));
+    memcpy(dst.uMatEmission, *emission, sizeof(float[4]));
+#ifndef MIKUPAN_USE_GXM_BACKEND
     MikuPan_PipelineInfo *p = MikuPan_GetPipelineInfo(MATERIAL_DATA);
-    MikuPan_GPUUpdateUniformCPUBuffer(
-        p->buffers[0].id, sizeof(MikuPan_MaterialData),
-        &mikupan_material_data);
+    MikuPan_GPUUpdateUniformCPUBuffer(p->buffers[0].id, sizeof(dst), &dst);
+#endif
 }
 
 MIKUPAN_NAMESPACE_END

@@ -7,6 +7,9 @@
 #include "cglm/call/mat4.h"
 #include "enums.h"
 
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+#include <arm_neon.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -55,6 +58,7 @@
 #include "mikupan/gameplay/mikupan_title_scene.h"
 #include "mikupan/ui/mikupan_ui.h"
 #include "mikupan/ui/mikupan_ui_cheats.h"
+#include "mikupan/ui/mikupan_ui_debug.h"
 #include "os/system.h"
 
 #define SCR_WIDTH 640
@@ -322,8 +326,7 @@ void ChoudoPreRender(FURN_WRK* furn) {
                 SgSetInfiniteLights(camera.zd, lights, lights[0].num);
                 SgSetPointLights(plights, plights[0].num);
                 SgSetSpotLights(slights, slights[0].num);
-                SgClearPreRender((void *)hs, -1);
-                SgPreRender((void *)hs, -1);
+                SgResetPreRender((void *)hs);
                 SgPreRenderDbgOff();
             }
         }
@@ -453,21 +456,19 @@ void ScenePrerender()
 
     disp_room = room_wrk.disp_no[0];
 
-    tmpModelp = room_addr_tbl[disp_room].near_sgd;
+    tmpModelp = disp_room < 64 ? room_addr_tbl[disp_room].near_sgd : NULL;
 
-    if (disp_room != 0xff && tmpModelp != NULL)
+    if (tmpModelp != NULL)
     {
 
-        SgClearPreRender(tmpModelp, -1);
-        SgPreRender(tmpModelp, -1);
+        SgResetPreRender(tmpModelp);
 
         tmpModelp = room_addr_tbl[disp_room].ss_sgd;
 
         if (tmpModelp != NULL)
         {
 
-            SgClearPreRender(tmpModelp, -1);
-            SgPreRender(tmpModelp, -1);
+            SgResetPreRender(tmpModelp);
         }
     }
 
@@ -492,8 +493,7 @@ void ScenePrerender()
         if (tmpModelp != NULL && furn_wrk[i].room_id == disp_room)
         {
 
-            SgClearPreRender(tmpModelp, -1);
-            SgPreRender(tmpModelp, -1);
+            SgResetPreRender(tmpModelp);
         }
     }
 
@@ -504,22 +504,20 @@ void ScenePrerender()
         return;
     }
 
-    if (disp_room != 0xff || room_addr_tbl[disp_room].near_sgd == NULL)
+    if (room_addr_tbl[disp_room].near_sgd != NULL || room_addr_tbl[disp_room].lit_data != NULL)
     {
         SgReadLights(room_addr_tbl[disp_room].near_sgd, room_addr_tbl[disp_room].lit_data, ambient, ilights, 3, plights, 16, slights, 16);
         SgSetAmbient(ambient);
         SgSetInfiniteLights(camera.zd, ilights, ilights[0].num);
         SgSetPointLights(plights, plights[0].num);
         SgSetSpotLights(slights, slights[0].num);
-        SgClearPreRender(room_addr_tbl[disp_room].near_sgd, -1);
-        SgPreRender(room_addr_tbl[disp_room].near_sgd, -1);
+        SgResetPreRender(room_addr_tbl[disp_room].near_sgd);
 
         tmpModelp = room_addr_tbl[disp_room].ss_sgd;
 
         if (tmpModelp != NULL)
         {
-            SgClearPreRender(tmpModelp, -1);
-            SgPreRender(tmpModelp, -1);
+            SgResetPreRender(tmpModelp);
         }
 
         for (i = 0; i < 60; i++)
@@ -537,8 +535,7 @@ void ScenePrerender()
 
                 if (tmpModelp != NULL && furn_wrk[i].room_id == disp_room)
                 {
-                    SgClearPreRender(tmpModelp, -1);
-                    SgPreRender(tmpModelp, -1);
+                    SgResetPreRender(tmpModelp);
                 }
             }
         }
@@ -757,22 +754,24 @@ void SetLWS(SgCOORDUNIT *cp, SgCAMERA *camera)
     if (cp->parent == 0)
     {
         sceVu0CopyMatrix(cp->lwmtx, cp->matrix);
-        sceVu0MulMatrix(cp->workm, camera->ws, cp->lwmtx);
-        //sceVu0CopyMatrix(cp->workm, cp->lwmtx);
-        cp->flg = 1;
     }
     else
     {
-        SetLWS(GetCoordPParent(cp), camera);
-        sceVu0MulMatrix(cp->lwmtx, GetCoordPParent(cp)->lwmtx, cp->matrix);
-        sceVu0MulMatrix(cp->workm, camera->ws, cp->lwmtx);
-        //sceVu0CopyMatrix(cp->workm, cp->lwmtx);
-
-        cp->flg = 1;
+        SgCOORDUNIT *parent = GetCoordPParent(cp);
+        SetLWS(parent, camera);
+        sceVu0MulMatrix(cp->lwmtx, parent->lwmtx, cp->matrix);
     }
+
+#ifndef __vita__
+    // Vita skinning and culling use lwmtx directly. Keep the workm field
+    // in the on-disc coordinate layout, but skip the legacy GS projection.
+    sceVu0MulMatrix(cp->workm, camera->ws, cp->lwmtx);
+#endif
+    cp->flg = 1;
 }
 
-void CalcCoordinate(SgCOORDUNIT *cp, int blocks)
+template<bool reuse_siblings>
+static void CalcCoordinateImpl(SgCOORDUNIT *cp, int blocks)
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_COORD_CALC);
     int i;
@@ -785,7 +784,36 @@ void CalcCoordinate(SgCOORDUNIT *cp, int blocks)
     for (i = 0; i < blocks; i++)
     {
         SetLWS(&cp[i], &camera);
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+        // The first sibling resolved its parent, even for forward links.
+        // Equal local matrices under that same parent give bit-identical
+        // world matrices. No data survives this sequence of siblings.
+        if (reuse_siblings && i + 1 < blocks && cp[i].parent == cp[i + 1].parent)
+        {
+            const int parent = cp[i].parent;
+            const auto local = vld1q_u8_x4((const uint8_t *)cp[i].matrix);
+            const auto world = vld1q_u8_x4((const uint8_t *)cp[i].lwmtx);
+            do
+            {
+                const auto next = vld1q_u8_x4((const uint8_t *)cp[i + 1].matrix);
+                uint8x16_t diff = veorq_u8(local.val[0], next.val[0]);
+                for (int j = 1; j < 4; ++j)
+                    diff = vorrq_u8(diff, veorq_u8(local.val[j], next.val[j]));
+                const auto bits = vreinterpret_u32_u8(vorr_u8(vget_low_u8(diff), vget_high_u8(diff)));
+                if (vget_lane_u32(vpmax_u32(bits, bits), 0))
+                    break;
+                ++i;
+                vst1q_u8_x4((uint8_t *)cp[i].lwmtx, world);
+                cp[i].flg = 1;
+            } while (i + 1 < blocks && cp[i + 1].parent == parent);
+        }
+#endif
     }
+}
+
+void CalcCoordinate(SgCOORDUNIT *cp, int blocks)
+{
+    CalcCoordinateImpl<false>(cp, blocks);
 }
 
 void CopyCoordinate(SgCOORDUNIT *dcp, SgCOORDUNIT *scp, int blocks)
@@ -851,7 +879,7 @@ void InitializeRoom(RMDL_ADDR *room_tbl)
         room_tbl->sh_sgd = NULL;
     }
 
-    SgMapUnit(room_tbl->near_sgd);
+    SgMapUnit(room_tbl->near_sgd, true);
     SgMapUnit(room_tbl->far_sgd);
     SgMapUnit(room_tbl->lit_data);
 
@@ -866,7 +894,7 @@ void InitializeRoom(RMDL_ADDR *room_tbl)
 
     if (room_tbl->ss_sgd != NULL)
     {
-        SgMapUnit(room_tbl->ss_sgd);
+        SgMapUnit(room_tbl->ss_sgd, true);
         SetPreRender(room_tbl->ss_sgd, room_tbl->lit_data);
     }
 
@@ -949,12 +977,13 @@ int64_t PlayerAccessoryInit(int64_t addr)
         {
             pgirlacs[i] = &tmpp[4];
 
-            SgMapUnit(&tmpp[4]);
+            SgMapUnit(&tmpp[4], true);
 
             tmpp += tmpp[0] / 4 + 4;
         }
         else
         {
+            ShadowForgetPlayerCaster();
             pgirlshadow = &tmpp[4];
 
             SgMapUnit(&tmpp[4]);
@@ -974,6 +1003,7 @@ int64_t PlayerAccessoryInit(int64_t addr)
 
 int64_t SGDLoadInit(u_int *addr, int size)
 {
+    ShadowForgetPlayerCaster();
     pgirlshadow = addr;
 
     SgMapUnit(addr);
@@ -1584,6 +1614,22 @@ void AppendSearchModel(void *sgd_top, int room_no)
     }
 }
 
+static inline void SortRoomModel(void *model)
+{
+#ifdef __vita__
+    // On a hidden gameplay tick no preset mesh or material consumes the
+    // intermediate transforms. The debug overlay still draws before culling.
+    const bool batch = !SgShouldPrepareMesh() && !MikuPan_IsBoundingBoxRendering();
+    if (batch)
+        MikuPan_SetRoomTransformBatch(true);
+#endif
+    SgSortUnitP(model, -1);
+#ifdef __vita__
+    if (batch)
+        MikuPan_SetRoomTransformBatch(false);
+#endif
+}
+
 void DrawOneRoom(int no)
 {
     int disp_room;
@@ -1593,13 +1639,12 @@ void DrawOneRoom(int no)
     int draw_source_token;
 
     disp_room = room_wrk.disp_no[no];
-    mdl_addr = room_addr_tbl[disp_room].near_sgd;
-
     if (disp_room == 0xff)
     {
         return;
     }
 
+    mdl_addr = room_addr_tbl[disp_room].near_sgd;
     hs = (HeaderSection *)mdl_addr;
 
     if (hs == NULL || hs->VersionID != 0x1050)
@@ -1618,7 +1663,7 @@ void DrawOneRoom(int no)
 
     SetMyLightRoom(&room_wrk.mylight[no], GetCurrentCameraZDir());
     draw_source_token = MikuPan_DrawSourcePush(MIKUPAN_DRAW_SOURCE_ROOM_NEAR, disp_room, no);
-    SgSortUnitP(mdl_addr, -1);
+    SortRoomModel(mdl_addr);
     AppendSearchModel(mdl_addr, disp_room);
     MikuPan_DrawSourcePop(draw_source_token);
 
@@ -1627,7 +1672,7 @@ void DrawOneRoom(int no)
     if (mdl_addr != NULL)
     {
         draw_source_token = MikuPan_DrawSourcePush(MIKUPAN_DRAW_SOURCE_ROOM_SS, disp_room, no);
-        SgSortUnitP(mdl_addr, -1);
+        SortRoomModel(mdl_addr);
         AppendSearchModel(mdl_addr, disp_room);
         MikuPan_DrawSourcePop(draw_source_token);
     }
@@ -1784,6 +1829,22 @@ void DrawRoomShadow()
     HeaderSection *hs;
     u_int **pprim;
 
+#ifdef __vita__
+    /*
+     * Opt-in Vita dynamic shadows. Every room caster below costs one mid-frame
+     * scene split (a full 960x544 colour+depth store and reload) plus a
+     * receiver re-draw of every room mesh the projector touches, and the walk
+     * itself is what burns ~0.4 ms of CPU here even with its draws gated off.
+     * With shadows off, or in a player-only mode, none of it is needed: the
+     * caller sets the environment on both sides of this call, so no global
+     * state is left behind by returning here.
+     */
+    if (!MikuPan_IsShadowEnabled() || !MikuPan_ShadowRoomCastersEnabled())
+    {
+        return;
+    }
+#endif
+
     if (disp3d_room_shadow == 0)
     {
         return;
@@ -1819,7 +1880,7 @@ void DrawRoomShadow()
     // *((HeaderSection *)room_addr_tbl[disp_room].near_sgd)->coordp;
     *cp = *GetCoordP(((HeaderSection *)room_addr_tbl[disp_room].near_sgd));
 
-    CalcCoordinate(cp, hs->blocks - 1);
+    CalcCoordinateImpl<true>(cp, hs->blocks - 1);
 
     shandle.search_model = (void **)ssearch_models;
     shandle.source_model = room_addr_tbl[disp_room].ss_sgd;
@@ -1855,6 +1916,46 @@ void DrawRoomShadow()
     MikuPan_DrawSourcePop(draw_source_token);
 }
 
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+struct FurnitureBasis
+{
+    float angles[3];
+    bool valid;
+    sceVu0FVECTOR vectors[3];
+};
+static FurnitureBasis furniture_basis[sizeof(furn_wrk) / sizeof(furn_wrk[0])];
+#endif
+
+static void SetFurnitureBasis(sceVu0FMATRIX matrix, int slot)
+{
+    const float *angles = furn_wrk[slot].rotate;
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+    // Slots only select a cache entry. The model may be shared or its
+    // storage recycled, so always write the basis and the current position.
+    FurnitureBasis &entry = furniture_basis[slot];
+    if (entry.valid && memcmp(entry.angles, angles, sizeof(entry.angles)) == 0)
+    {
+        vst1q_u8_x3((uint8_t *)matrix, vld1q_u8_x3((const uint8_t *)entry.vectors));
+        return;
+    }
+#endif
+    sceVu0RotMatrixX(matrix, runit_mtx, PI);
+    float grot = angles[1] + PI;
+    if (PI < grot)
+    {
+        grot = grot - PI2;
+    }
+
+    sceVu0RotMatrixZ(matrix, matrix, angles[2]);
+    sceVu0RotMatrixX(matrix, matrix, angles[0]);
+    sceVu0RotMatrixY(matrix, matrix, grot);
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+    memcpy(entry.angles, angles, sizeof(entry.angles));
+    vst1q_u8_x3((uint8_t *)entry.vectors, vld1q_u8_x3((const uint8_t *)matrix));
+    entry.valid = true;
+#endif
+}
+
 void DrawFurniture(int disp_room)
 {
     int i;
@@ -1863,7 +1964,6 @@ void DrawFurniture(int disp_room)
     int now_room;
     SgCOORDUNIT *cp;
     u_int *tmpModelp;
-    float grot;
     static int old_frame_counter;
     u_char acs_flg;
     int draw_source_token;
@@ -1872,6 +1972,16 @@ void DrawFurniture(int disp_room)
     {
         return;
     }
+
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+    // gra3dInitFirst sets the common matrix before any models are drawn.
+    static sceVu0FMATRIX unit;
+    if (memcmp(unit, runit_mtx, sizeof(unit)) != 0)
+    {
+        memcpy(unit, runit_mtx, sizeof(unit));
+        memset(furniture_basis, 0, sizeof(furniture_basis));
+    }
+#endif
 
     now_room = room_wrk.disp_no[0];
 
@@ -1911,22 +2021,14 @@ void DrawFurniture(int disp_room)
             hs = (HeaderSection *)tmpModelp;
             cp = GetCoordP(hs);
 
-            acs_flg = furn_dat[furn_wrk[j].id].acs_flg;
+            // Door work items share this list but have no furniture record.
+            acs_flg = disp_chodo >= 1000 ? 0 : furn_dat[furn_wrk[j].id].acs_flg;
 
             if (((int64_t)cp->matrix % 16) == 0) // pointer alignment check
             {
                 if (__builtin_abs((int64_t)cp - (int64_t)tmpModelp) <= 512)
                 {
-                    sceVu0RotMatrixX(cp->matrix, runit_mtx, PI);
-                    grot = furn_wrk[j].rotate[1] + PI;
-                    if (PI < grot)
-                    {
-                        grot = grot - PI2;
-                    }
-
-                    sceVu0RotMatrixZ(cp->matrix, cp->matrix, furn_wrk[j].rotate[2]);
-                    sceVu0RotMatrixX(cp->matrix, cp->matrix, furn_wrk[j].rotate[0]);
-                    sceVu0RotMatrixY(cp->matrix, cp->matrix, grot);
+                    SetFurnitureBasis(cp->matrix, j);
                     Vu0CopyVector(cp->matrix[3], furn_wrk[j].pos);
                     cp->matrix[3][3] = 1.0f;
 
@@ -1939,7 +2041,7 @@ void DrawFurniture(int disp_room)
                         SetMyLightRoom(&furn_wrk[j].mylight, GetCurrentCameraZDir());
                     }
 
-                    if (disp_chodo >= 1000 || (acs_flg & 0xf0) == 0)
+                    if ((acs_flg & 0xf0) == 0)
                     {
                         CalcCoordinate(cp, hs->blocks - 1);
                         SgSortUnitKind(tmpModelp, -1);
@@ -2547,14 +2649,25 @@ int CheckModelBoundingBox(sceVu0FMATRIX lwmtx, sceVu0FVECTOR *bbox)
     _SetMulMatrix(*(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), lwmtx);
     //_SetMulMatrix(SgCMVtx, lwmtx);
 
-    MikuPan_SetModelTransformMatrix(lwmtx);
-    DrawBoundingBox(bbox);
-
-    /// Enabling makes it so the model is always drawn
-    //return 1;
+#ifdef __vita__
+    // Keep culled bounds visible to the debugger. The game still computes
+    // the skeleton and the VU clip matrices regardless of visibility.
+    const bool draw_bounds = MikuPan_IsBoundingBoxRendering();
+    if (draw_bounds)
+#endif
+    {
+        MikuPan_SetModelTransformMatrix(lwmtx);
+        DrawBoundingBox(bbox);
+    }
 
     if (clip_value_check != 0)
     {
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+        if (ClipBoxValueNeon(ed, bbox, tmpvec))
+        {
+            return 0;
+        }
+#else
         clip1 = 0x3f;
 
         for (i = 0; i < 8; i++)
@@ -2566,6 +2679,7 @@ int CheckModelBoundingBox(sceVu0FMATRIX lwmtx, sceVu0FVECTOR *bbox)
         {
             return 0;
         }
+#endif
 
         ymax_flg = 1;
         ymin_flg = 1;
@@ -2632,6 +2746,10 @@ int CheckModelBoundingBox(sceVu0FMATRIX lwmtx, sceVu0FVECTOR *bbox)
     {
         if (fog_max - fog_value[2] < fog_value[3] / tmpvec[i][3])
         {
+#ifdef __vita__
+            if (!draw_bounds)
+                MikuPan_SetModelTransformMatrix(lwmtx);
+#endif
             return 1;
         }
     }
@@ -3092,7 +3210,9 @@ void DrawGirl(int in_mirror)
     shandle.camera = nowcamera;
 
     shadow_source_token = MikuPan_DrawSourcePush(MIKUPAN_DRAW_SOURCE_PLAYER_SHADOW, 0, 0);
-    DrawShadow(&shandle, SetEnvironment);
+    // Both ticks update the pose for the next visible tick's pre-pass.
+    ShadowRememberPlayerCaster(pgirlshadow, girlbox, shandle.direction, shandle.color);
+    DrawShadowPlayer(&shandle, SetEnvironment);
     MikuPan_DrawSourcePop(shadow_source_token);
 
     nowcamera = shandle.camera;

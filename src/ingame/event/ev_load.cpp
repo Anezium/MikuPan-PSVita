@@ -8,6 +8,10 @@
 #include "graphics/graph2d/effect_sub.h"
 #include "graphics/graph2d/tim2.h"
 #include "mikupan/rendering/mikupan_meshcache.h"
+#ifdef MIKUPAN_USE_GXM_BACKEND
+#include "mikupan/rendering/mikupan_baked_texture.h"
+#include "mikupan/rendering/mikupan_renderer.h"
+#endif
 #include "graphics/motion/mdlwork.h"
 #include "ingame/entry/ap_dgost.h"
 #include "ingame/entry/ap_fgost.h"
@@ -203,6 +207,11 @@ void LoadUncoverBegin(void)
     MikuPan_MeshCache_ResetInsertCounter();
 }
 
+int LoadUncoverPending(void)
+{
+    return load_uncover_pending;
+}
+
 void LoadUncoverCtrl(void)
 {
     if (load_uncover_pending == 0)
@@ -227,12 +236,18 @@ void LoadUncoverCtrl(void)
     {
         load_uncover_pending = 0;
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        MikuPan_BakedTexture_DiscardUnused();
+#endif
         SetBlackIn2(0x3c);
     }
 }
 
 void MissionTitleInit(int msn_no)
 {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    MikuPan_BakedTexture_BeginTitle();
+#endif
     DataLoadWrkInit();
     mttl_wrk = {};
     mttl_wrk.mode = 0;
@@ -265,6 +280,9 @@ void MissionTitleInit(int msn_no)
 
 int MissionTitleMain(int msn_no)
 {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    if (!mikupan_hidden_game_tick) MikuPan_BakedTexture_StepPreload();
+#endif
     switch(mttl_wrk.mode) 
     {
         case MSN_TITLE_MODE_READY:
@@ -328,6 +346,9 @@ int MissionTitleMain(int msn_no)
         break;
   
         case MSN_TITLE_MODE_END:
+#ifdef MIKUPAN_USE_GXM_BACKEND
+            MikuPan_BakedTexture_EndTitle();
+#endif
             SetParam(0x80, 1, 0, 0, 0, 0);
             LoadUncoverBegin();
 

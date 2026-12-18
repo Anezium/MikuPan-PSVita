@@ -11,6 +11,7 @@ MIKUPAN_NAMESPACE_END
 #include "graphics/graph3d/sglight.h"
 #include "graphics/graph3d/sgsu.h"
 #include "graphics/graph3d/sgsup.h"
+#include "graphics/graph3d/shadow.h"
 #include "graphics/motion/accessory.h"
 #include "graphics/motion/mdlact.h"
 #include "graphics/motion/motion.h"
@@ -725,6 +726,8 @@ char MsnInitPlyr()
 
         plyr_init_ctrl.step = 2;
     case 2:
+        // Costume loads reuse the same storage, even within a single room.
+        ShadowForgetPlayerCaster();
         init_load_id = LoadReq(plyr_file_id[pk2_id].pk2, PLYR_FILE_ADDRESS);
         plyr_init_ctrl.step = 3;
         break;
@@ -734,7 +737,13 @@ char MsnInitPlyr()
             break;
         }
 
-        SetManmdlTm2((u_int*)MikuPan_GetHostAddress(PLYR_FILE_ADDRESS), 0, 1);
+        {
+            u_int *pak = (u_int *)MikuPan_GetHostAddress(PLYR_FILE_ADDRESS);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+            if (pak[0] || !MikuPan_BakedTexture_QueuePlayer(pak + 4, plyr_file_id[pk2_id].pk2))
+#endif
+                SetManmdlTm2(pak, 0, 1);
+        }
         plyr_init_ctrl.step = 4;
         sync_flg = 2;
         break;

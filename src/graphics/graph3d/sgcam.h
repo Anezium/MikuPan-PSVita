@@ -20,6 +20,9 @@ void SetClipValue(float minx, float maxx, float miny, float maxy);
 void printClipValue();
 int BoundClip(sceVu0FVECTOR, sceVu0FVECTOR);
 int BoundClipQ(sceVu0FVECTOR, sceVu0FVECTOR, sceVu0FVECTOR);
+// Vita NEON path of the clip_value box test; see sgcam.cpp. Unused elsewhere.
+int ClipBoxValueNeon(sceVu0FVECTOR *ed, const sceVu0FVECTOR *corners,
+                     sceVu0FVECTOR *div);
 void printBoundingBox(u_int *prim);
 int ClipCheck(sceVu0FVECTOR *vec);
 int CheckBoundingBox(u_int *prim);

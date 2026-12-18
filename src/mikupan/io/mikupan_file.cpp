@@ -6,6 +6,8 @@
 #include "mikupan/io/mikupan_undub.h"
 #ifdef __vita__
 #include "mikupan/io/mikupan_vita_paths.h"
+#include "mikupan/save/mikupan_save_paths.h"
+#include "mc/mc_exec.h"
 #endif
 #include "mikupan/mikupan_config.h"
 #include "mikupan/debug/mikupan_logging.h"
@@ -1735,20 +1737,76 @@ void MikuPan_BufferFile(int sector, int size, int64_t address)
     infile.close();
 }
 
+#ifdef __vita__
+// Album N is the file named after its directory. The original memory card
+// code counts partial name matches, so never expose .tmp or .bak to it.
+static std::filesystem::path VitaAlbumSlot(std::filesystem::path dir)
+{
+    if (dir.filename().empty()) dir = dir.parent_path();
+    const std::string name = dir.filename().generic_string();
+#ifdef BUILD_EU_VERSION
+    constexpr char prefix[] = "BASLES-50821albm";
+#else
+    constexpr char prefix[] = "BASLUS-20388albm";
+#endif
+    if (name.size() != sizeof(prefix) || !name.starts_with(prefix) ||
+        name.back() < '0' || name.back() > '4')
+        return {};
+    return dir / name;
+}
+
+static bool VitaAlbumComplete(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    const auto size = mcGetFileSizeCeil(8, 4);
+    if (std::filesystem::file_size(path, ec) != size || ec) return false;
+    std::ifstream in(path, std::ios::binary);
+    // Same 16-byte prefix and additive checksum as mcMakeSaveFile.
+    uint32_t header[5]{};
+    if (!in.read(reinterpret_cast<char *>(header), sizeof(header)) || header[4] != 1)
+        return false;
+    uint32_t sum = 1;
+    unsigned char block[4096];
+    for (size_t left = size - sizeof(header); left; )
+    {
+        const auto count = std::min(left, sizeof(block));
+        if (!in.read(reinterpret_cast<char *>(block), count)) return false;
+        for (size_t i = 0; i < count; ++i) sum += block[i];
+        left -= count;
+    }
+    return sum == header[0];
+}
+
+static void VitaRecoverAlbum(const std::filesystem::path& slot)
+{
+    std::error_code ec;
+    if (std::filesystem::exists(slot, ec) || ec) return;
+    for (const auto& candidate : {MikuPanSave::SaveTemporaryPath(slot),
+                                  MikuPanSave::SaveBackupPath(slot)})
+    {
+        if (!VitaAlbumComplete(candidate)) continue;
+        std::filesystem::rename(candidate, slot, ec);
+        if (!ec) MikuPanSave::SyncSaveDirectory(slot.parent_path());
+        return;
+    }
+}
+#endif
+
 u_char MikuPan_ReadFile(const char *filename, void *buffer, int size)
 {
+    if (!filename || size < 0 || (size && !buffer)) return 0;
     auto relative_path = std::filesystem::path(MikuPan_GetRelativePath(filename));
+#ifdef __vita__
+    if (relative_path == VitaAlbumSlot(relative_path.parent_path()))
+        VitaRecoverAlbum(relative_path);
+#endif
 
-    if (!std::filesystem::exists(relative_path))
-    {
-        return 0;
-    }
-
-    std::ifstream inFile;
-    inFile.open(relative_path, std::ios::binary);
-    inFile.read(static_cast<char *>(buffer), size);
-    inFile.close();
-    return inFile.bad() == 0;
+    std::ifstream inFile(relative_path, std::ios::binary);
+    if (!inFile) return 0;
+    // A short read sets failbit and eofbit without setting badbit. Never
+    // validate the tail left in the work buffer by a previous album.
+    if (size) inFile.read(static_cast<char *>(buffer), size);
+    return !inFile.fail();
 }
 
 u_char MikuPan_WriteFile(const char *filename, const void *buffer, int size)
@@ -1766,6 +1824,15 @@ u_char MikuPan_WriteFile(const char *filename, const void *buffer, int size)
             return 0;
         }
     }
+#ifdef __vita__
+    if (path == VitaAlbumSlot(path.parent_path()))
+    {
+        if (static_cast<u_int>(size) != mcGetFileSizeCeil(8, 4)) return 0;
+        VitaRecoverAlbum(path);
+        std::string reason;
+        return MikuPanSave::WriteSaveFileAtomically(path, buffer, size, reason);
+    }
+#endif
     std::ofstream file(path, std::ios::binary);
     if (!file) return 0;
     if (size) file.write(static_cast<const char *>(buffer), size);
@@ -2057,6 +2124,10 @@ int MikuPan_GetListFiles(const char *folder, MikuPan_McTblGetDir *table, int max
         return 0;
     }
 
+#ifdef __vita__
+    auto album = VitaAlbumSlot(relative_path);
+    if (!album.empty()) VitaRecoverAlbum(album);
+#endif
     int i = 0;
     for (const auto& entry : std::filesystem::directory_iterator(relative_path, ec))
     {
@@ -2068,6 +2139,11 @@ int MikuPan_GetListFiles(const char *folder, MikuPan_McTblGetDir *table, int max
             continue;
         }
 
+#ifdef __vita__
+        if (!album.empty() && (entry.path() == MikuPanSave::SaveTemporaryPath(album) ||
+                              entry.path() == MikuPanSave::SaveBackupPath(album)))
+            continue;
+#endif
         if (i >= max_entries)
             break;
         table[i].FileSizeByte = static_cast<unsigned int>(entry.file_size(entry_ec));
@@ -2081,6 +2157,19 @@ int MikuPan_GetListFiles(const char *folder, MikuPan_McTblGetDir *table, int max
 
 std::string MikuPan_GetRelativePath(const char *path)
 {
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+    // Both the RmlUi slot browser and the original memory-card/album code
+    // come through here. Scope reads, recovery, enumeration and writes alike,
+    // including the fallback if the directory cannot be created.
+    std::filesystem::path card("qa");
+    for (const auto& part : std::filesystem::path(path ? path : "").relative_path())
+    {
+        if (!part.empty() && part != "." && part != "..")
+            card /= part;
+    }
+    const std::string test_path = card.generic_string();
+    path = test_path.c_str();
+#endif
     char resolved_path[1024];
     if (MikuPan_ResolveUserPath(path, resolved_path, sizeof(resolved_path)))
     {

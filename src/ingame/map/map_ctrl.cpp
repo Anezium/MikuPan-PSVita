@@ -218,6 +218,7 @@ void MapCtrlMain()
 
     DoorCtrlMain();
     FurnCtrlMain();
+    ItemDispCtrl();
     FActWrkMain();
     GetNowOpenEvent();
     GetNowOpenFindAct();
@@ -1199,7 +1200,7 @@ static void GetPlayerRoom(u_char room)
     addr = (int*)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
 
     plyr_wrk.pr_info.room_old = plyr_wrk.pr_info.room_no;
-    plyr_wrk.pr_info.room_no = *(int *)MikuPan_GetHostPointer(*addr + room + 1 + MAP_DATA_ADDRESS);
+    plyr_wrk.pr_info.room_no = *(const u_char *)MikuPan_GetHostPointer(*addr + room + 1 + MAP_DATA_ADDRESS);
 }
 
 static void GetRoomDispPos(u_char room)

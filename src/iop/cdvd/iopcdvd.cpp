@@ -869,6 +869,16 @@ static int ICdvdTryWholeFileLoad(CDVD_REQ_BUF* req_bufp)
         return 1;
     }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // ICdvdMain serializes these reads under cdvd_lock, including both
+    // the baked entry and archive fallback. Clear the hint on every exit.
+    struct ReadHint
+    {
+        explicit ReadHint(unsigned size) { MikuPan_BakedTexture_SetGameReadBytes(size); }
+        ~ReadHint() { MikuPan_BakedTexture_SetGameReadBytes(0); }
+    } read_hint((unsigned)req_bufp->size_sector);
+#endif
+
     const char* name = NULL;
     if (req_bufp->file_no >= 0)
     {

@@ -417,9 +417,13 @@ static void ISePos(IOP_COMMAND* icp)
         return;
     }
 
+#if defined(__vita__) || defined(MIKUPAN_VITA_AUDIO)
+    MikuPan_SdSetVoicePosition(candv, swsp->vol_l, swsp->vol_r, swsp->pitch);
+#else
     sceSdSetParam(candv | SD_VP_VOLL, swsp->vol_l);
     sceSdSetParam(candv | SD_VP_VOLR, swsp->vol_r);
     sceSdSetParam(candv | SD_VP_PITCH, swsp->pitch);
+#endif
 }
 
 static int SeChangeSetDataPlay(SE_WRK_SET* swsp, IOP_COMMAND* icp)

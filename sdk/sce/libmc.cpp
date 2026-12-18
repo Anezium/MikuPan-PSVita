@@ -81,7 +81,8 @@ int sceMcWrite(int fd, const void *buffer, int size)
 int sceMcRead(int fd, void *buffer, int size)
 {
     mcRunCmdNo = SCE_MC_FUNC_READ;
-    retval = MikuPan_ReadFile(sifParamPath, buffer, size);
+    // mcSync treats any nonnegative result as success, including zero.
+    retval = MikuPan_ReadFile(sifParamPath, buffer, size) ? size : sceMcResNoEntry;
     return sceMcExecRun;
 }
 

@@ -70,7 +70,7 @@ static u_int mcGetLegacyGameFileSize(void)
     return mc_game_size - ((u_int)sizeof(stage_wrk) - legacy_stage_size);
 }
 
-static int mcIsValidGameFileSize(u_int size)
+int mcIsValidGameFileSize(u_int size)
 {
     return size == mc_game_size || size == mcGetLegacyGameFileSize();
 }
@@ -102,14 +102,16 @@ static u_int mcFindListedFileSize(const char *name)
 
 static void mcLoadLegacyStageWrk(const u_char *src)
 {
-    const MC_LEGACY_STAGE_WRK *legacy = (const MC_LEGACY_STAGE_WRK *)src;
+    // Blocks are packed back-to-back. The stage table starts at +2 mod 4.
+    MC_LEGACY_STAGE_WRK legacy;
     u_int i;
 
     for (i = 0; i < sizeof(stage_wrk) / sizeof(stage_wrk[0]); i++)
     {
-        stage_wrk[i].rank = legacy[i].rank;
-        stage_wrk[i].best_time = legacy[i].best_time;
-        stage_wrk[i].best_shot = legacy[i].best_shot;
+        memcpy(&legacy, src + i * sizeof(legacy), sizeof(legacy));
+        stage_wrk[i].rank = legacy.rank;
+        stage_wrk[i].best_time = legacy.best_time;
+        stage_wrk[i].best_shot = legacy.best_shot;
     }
 }
 

@@ -128,6 +128,18 @@ void InformationDispInit()
     MikuPan_ResetItemIconHud();
 }
 
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+// Keep the full snapshot throughout finder transitions and photo cooldown.
+// With all of these zero, InformationDispModeCtrl/FndrFade cannot enable
+// the mask on this tick. IG31 and the minimap do not advance player state.
+bool InformationDispMayDrawFinder(void)
+{
+    return plyr_wrk.mode == PMODE_FINDER || plyr_wrk.ap_timer != 0 ||
+           inf_dsp.fndr_dsp_flg != 0 || inf_dsp.fndr_fade_tmr != 0 ||
+           inf_dsp.phot_shot != 0;
+}
+#endif
+
 void InformationDispMain()
 {
     short int fndr_mx;
@@ -366,8 +378,10 @@ void InformationDispWrkSet()
     info_wrk.plyr_hp = plyr_wrk.hp;
     info_wrk.film_num = poss_item[plyr_wrk.film_no];
     info_wrk.frot_x = plyr_wrk.frot_x;
-    info_wrk.plyr_pos_x = plyr_wrk.move_box.pos[0];
-    info_wrk.plyr_pos_z = plyr_wrk.move_box.pos[2];
+    // Map coordinates can exceed 32767. Truncate to a word before
+    // retaining the low half, as on the original integer store.
+    info_wrk.plyr_pos_x = (short)(int)plyr_wrk.move_box.pos[0];
+    info_wrk.plyr_pos_z = (short)(int)plyr_wrk.move_box.pos[2];
 
     if (inf_dsp.stts_fade_tmr != 0)
     {
@@ -709,7 +723,7 @@ static void MikuPan_DrawFinderViewportMask(u_char alpha, float padding_pixels, i
 #ifdef __vita__
         // Same pixels as source-alpha blending at alpha 1, without reading
         // the destination or touching the scene depth. Fades keep blending.
-        if (mask_alpha == 1.0f && mikupan_configuration.renderer.frame_rate_mode == 1)
+        if (mask_alpha == 1.0f)
         {
             MikuPan_RenderOpaqueFinderMaskTriangles(vertices, vertex);
             return;
@@ -2694,7 +2708,9 @@ static void TameKin2(short int pos_x, short int pos_y)
 
             chrg_rot = 180.0f - 180.0f * per * per;
             chrg_alp = 64.0f * per * per;
-            chrg_siz = 375.0f - 275.0f * per * per;
+            // The first charge frames exceed 255. Vita truncates to an
+            // integer and uses the low byte for the afterimage size.
+            chrg_siz = (u_char)(unsigned int)(375.0f - 275.0f * per * per);
             chrg_rgb = 128.0f * per * per;
             chrg_flr = 0;
         break;

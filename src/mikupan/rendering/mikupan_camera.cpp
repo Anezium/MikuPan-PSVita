@@ -49,6 +49,18 @@ void MikuPan_SetWorldClipView()
     MikuPan_SetModelTransformMatrix(WorldClipView);
 }
 
+static void MikuPan_UpdateWorldClipView(void)
+{
+    MikuPan_InvalidateLightView();
+    glm_mat4_mul(projection, WorldView, WorldClipView);
+#ifdef __vita__
+    // GXM reads viewProj for world-space vertices and uView for their normals.
+    // All camera paths, including mirrors, already build this for culling.
+    MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_VIEW_PROJ, "viewProj", WorldClipView);
+#endif
+}
+
+#ifndef __vita__
 /// viewProj and viewNormalMatrix depend only on WorldView and projection, but
 /// every model change used to recompute them (a mat4 multiply plus a 3x3
 /// inverse per mesh group). They are cached against the exact view and
@@ -83,6 +95,7 @@ static void MikuPan_UpdateViewDerived(void)
     memcpy(g_derived_key_projection, projection, sizeof(g_derived_key_projection));
     g_derived_valid = 1;
 }
+#endif
 
 static void MikuPan_RecomputeAndUploadDerived(void)
 {
@@ -107,16 +120,31 @@ static void MikuPan_RecomputeAndUploadDerived(void)
     glm_mat3_inv(mv3, normalMatrix3);
     glm_mat3_transpose(normalMatrix3);
 
-    MikuPan_UpdateViewDerived();
-    float *vp = (float *)g_derived_vp;
-    float *viewNormalMatrix3 = (float *)g_derived_view_normal;
-
     MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_MVP,          "mvp",              mvp);
     MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_MODEL_VIEW,   "modelView",        mv);
-    MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_VIEW_PROJ,    "viewProj",         vp);
     MIKUPAN_SET_MAT3(MIKUPAN_GPU_MATRIX_NORMAL3,      "normalMatrix",     normalMatrix3);
-    MIKUPAN_SET_MAT3(MIKUPAN_GPU_MATRIX_VIEW_NORMAL3, "viewNormalMatrix", viewNormalMatrix3);
+#ifndef __vita__
+    MikuPan_UpdateViewDerived();
+    MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_VIEW_PROJ,    "viewProj",         g_derived_vp);
+    MIKUPAN_SET_MAT3(MIKUPAN_GPU_MATRIX_VIEW_NORMAL3, "viewNormalMatrix", g_derived_view_normal);
+#endif
 }
+
+#ifdef __vita__
+static bool g_batch_room_models = false;
+static bool g_room_model_dirty = false;
+
+void MikuPan_SetRoomTransformBatch(bool active)
+{
+    g_batch_room_models = active && !MikuPan_IsMirrorReflectionPass();
+    if (!g_batch_room_models && g_room_model_dirty)
+    {
+        g_room_model_dirty = false;
+        MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_MODEL, "model", g_cached_model_matrix);
+        MikuPan_RecomputeAndUploadDerived();
+    }
+}
+#endif
 
 void MikuPan_SetModelTransformMatrix(sceVu0FVECTOR *m)
 {
@@ -130,6 +158,15 @@ void MikuPan_SetModelTransformMatrix(sceVu0FVECTOR *m)
 
     MikuPan_PerfStateChange();
 
+#ifdef __vita__
+    // Keep every cache transition, including A -> B -> A. Only the derived
+    // matrices and uniform writes can wait until the end of this room model.
+    if (g_batch_room_models)
+    {
+        g_room_model_dirty = true;
+        return;
+    }
+#endif
     MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_MODEL, "model", m);
     MikuPan_RecomputeAndUploadDerived();
 }
@@ -140,7 +177,7 @@ void MikuPan_SetViewProjectionMatrices(float *view_matrix,
     memcpy(WorldView, view_matrix, sizeof(WorldView));
     ++MikuPan_SgLightEpoch;
     memcpy(projection, projection_matrix, sizeof(projection));
-    glm_mat4_mul(projection, WorldView, WorldClipView);
+    MikuPan_UpdateWorldClipView();
 
     MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_VIEW, "view", WorldView);
     MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_PROJECTION, "projection", projection);
@@ -203,7 +240,7 @@ void MikuPan_SetupCamera(MikuPan_Camera *mikupan_camera)
     projection[0][0] *= mikupan_camera->ax;
     projection[1][1] *= mikupan_camera->ay;
 
-    glm_mat4_mul(projection, WorldView, WorldClipView);
+    MikuPan_UpdateWorldClipView();
     MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_VIEW, "view", WorldView);
     MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_PROJECTION, "projection", projection);
 
@@ -285,7 +322,7 @@ void MikuPan_SetupMirrorMtx(float* mtx)
             projection[i][2] = eye_plane[i] * (2.0f / dot) - projection[i][3];
         MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_PROJECTION, "projection", projection);
     }
-    glm_mat4_mul(projection, WorldView, WorldClipView);
+    MikuPan_UpdateWorldClipView();
 
     MIKUPAN_SET_MAT4(MIKUPAN_GPU_MATRIX_VIEW, "view", WorldView);
     MikuPan_RecomputeAndUploadDerived();

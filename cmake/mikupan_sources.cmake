@@ -55,6 +55,7 @@ set(MIKUPAN_SOURCES
         "src/graphics/graph3d/sgcam.cpp"
         "src/graphics/graph3d/sgdma.cpp"
         "src/graphics/graph3d/sglib.cpp"
+        "src/graphics/graph3d/sg_lightpool.cpp"
         "src/graphics/graph3d/sglight.cpp"
         "src/graphics/graph3d/sgsgd.cpp"
         "src/graphics/graph3d/sgsu.cpp"

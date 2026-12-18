@@ -27,6 +27,14 @@
 #include "mikupan/ui/mikupan_ui_debug.h"
 
 #include <math.h>
+#include <string.h>
+#ifdef __vita__
+#include "cglm/call/mat4.h"
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#define PARTS_GRID_NEON 1
+#endif
+#endif
 
 /*
  * VU0 register emulation for SubPartsDeform1 / MakePartsDeformPacket.
@@ -162,21 +170,51 @@ static inline int PartsDeformIsFinite(float value)
     return isfinite(value);
 }
 
+#if PARTS_GRID_NEON
+// Positive binary32 values are ordered by their unsigned bits.
+// A finite maximum below infinity rejects NaN in any component too.
+static inline uint32_t PartsBits(float f)
+{
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof(bits));
+    return bits;
+}
+
+static inline uint32_t PartsMaxAbs(const sceVu0FVECTOR clip)
+{
+    const uint32x4_t abs_bits = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(clip)),
+                                         vdupq_n_u32(0x7fffffffu));
+    const uint32x2_t pairs = vmax_u32(vget_low_u32(abs_bits), vget_high_u32(abs_bits));
+    return vget_lane_u32(vpmax_u32(pairs, pairs), 0);
+}
+#endif
+
 static int PartsDeformClipHasUsableW(const sceVu0FVECTOR clip)
 {
     const float min_w = 0.00001f;
 
+#if PARTS_GRID_NEON
+    return PartsMaxAbs(clip) < 0x7f800000u && clip[3] > min_w;
+#else
     return PartsDeformIsFinite(clip[0]) &&
            PartsDeformIsFinite(clip[1]) &&
            PartsDeformIsFinite(clip[2]) &&
            PartsDeformIsFinite(clip[3]) &&
            clip[3] > min_w;
+#endif
 }
 
 static int PartsDeformClipToNDC(float *ndc, const sceVu0FVECTOR clip)
 {
     float inv_w;
 
+#if PARTS_GRID_NEON
+    // Include w in the maximum. All coordinates must be finite and
+    // abs(x/y/z) <= w, so a valid positive w attains it exactly.
+    const uint32_t w = PartsBits(clip[3]);
+    if (w <= PartsBits(0.00001f) || w >= 0x7f800000u || PartsMaxAbs(clip) != w)
+        return 0;
+#else
     if (!PartsDeformClipHasUsableW(clip))
     {
         return 0;
@@ -189,33 +227,81 @@ static int PartsDeformClipToNDC(float *ndc, const sceVu0FVECTOR clip)
         return 0;
     }
 
+#endif
     inv_w = 1.0f / clip[3];
     ndc[0] = clip[0] * inv_w;
     ndc[1] = clip[1] * inv_w;
     ndc[2] = clip[2] * inv_w;
 
+#if PARTS_GRID_NEON
+    // With w > 1e-5 and abs(x/y/z) <= w, no component can overflow.
+    return 1;
+#else
     return PartsDeformIsFinite(ndc[0]) &&
            PartsDeformIsFinite(ndc[1]) &&
            PartsDeformIsFinite(ndc[2]);
+#endif
 }
 
-static void CalcPartsDeformSourceUV(float (*src_uv)[2], int total, sceVu0FVECTOR *vt, sceVu0FMATRIX wlm, float trate)
+#ifdef __vita__
+// Consecutive ghost effects often sample the same undeformed grid.
+// Match all projection inputs byte-for-byte, including the GS Q row.
+// Only vertex data is shared. Each layer still copies the current scene.
+struct PartsGridSource
+{
+    sceVu0FMATRIX fslm;
+    sceVu0FMATRIX gs;
+    float scale[4];
+    sceVu0FVECTOR vt[289];
+    sceVu0FVECTOR stq[289];
+    float uv[289][2];
+    sceVu0FVECTOR clip[289];
+    bool valid;
+};
+static PartsGridSource s_parts_source;
+#endif
+
+static void CalcPartsDeformSourceUV(float (*src_uv)[2], sceVu0FVECTOR *stq, int total,
+                                    sceVu0FVECTOR *vt, sceVu0FMATRIX wlm, float trate)
 {
     int i;
     sceVu0FMATRIX fslm;
 
     sceVu0MulMatrix(fslm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
 
+#ifdef __vita__
+    PartsGridSource &cache = s_parts_source;
+    const float scale[] = {trate, g_vu0_stq_params[0][2], g_vu0_stq_params[2][2],
+                           g_vu0_stq_params[2][3]};
+    const bool reusable = total == 289 && stq == cache.stq && src_uv == cache.uv;
+    if (reusable && cache.valid &&
+        memcmp(cache.fslm, fslm, sizeof(fslm)) == 0 &&
+        memcmp(cache.gs, g_vu0_stq_matrix, sizeof(cache.gs)) == 0 &&
+        memcmp(cache.scale, scale, sizeof(scale)) == 0 &&
+        memcmp(cache.vt, vt, sizeof(cache.vt)) == 0)
+    {
+        return;
+    }
+    cache.valid = false;
+#endif
+
     for (i = 0; i < total; i++)
     {
         sceVu0FVECTOR src;
         sceVu0FVECTOR clip;
 
+        PartsDeformGridSTQ(stq[i], vt[i]);
         Vu0CopyVector(src, vt[i]);
         src[0] *= trate;
         src[1] *= trate;
 
+#ifdef __vita__
+        glm_mat4_mulv(fslm, src, clip);
+        if (reusable)
+            memcpy(cache.clip[i], clip, sizeof(clip));
+#else
         sceVu0ApplyMatrix(clip, fslm, src);
+#endif
 
         if (PartsDeformClipHasUsableW(clip))
         {
@@ -236,6 +322,16 @@ static void CalcPartsDeformSourceUV(float (*src_uv)[2], int total, sceVu0FVECTOR
             src_uv[i][1] = 0.0f;
         }
     }
+#ifdef __vita__
+    if (reusable)
+    {
+        memcpy(cache.fslm, fslm, sizeof(fslm));
+        memcpy(cache.gs, g_vu0_stq_matrix, sizeof(cache.gs));
+        memcpy(cache.scale, scale, sizeof(scale));
+        memcpy(cache.vt, vt, sizeof(cache.vt));
+        cache.valid = true;
+    }
+#endif
 }
 
 typedef struct {
@@ -587,6 +683,61 @@ int CalcPartsDeformXYZ(sceVu0IVECTOR vi, sceVu0FVECTOR vf)
     return ret;
 }
 
+#ifdef __vita__
+// First-use numbering of the uncut 17x17 grid. The first strip alternates
+// the first two rows, then each new strip only introduces its bottom row.
+struct PartsGridIndices
+{
+    uint16_t indices[16 * 16 * 6];
+
+    static constexpr int slot(int i)
+    {
+        return i < 17 ? i * 2 : i < 34 ? (i - 17) * 2 + 1 : i;
+    }
+
+    constexpr PartsGridIndices() : indices{}
+    {
+        int n = 0;
+        for (int y = 0; y < 16; ++y)
+            for (int x = 0; x < 16; ++x)
+            {
+                const int i = y * 17 + x;
+                indices[n++] = slot(i);
+                indices[n++] = slot(i + 17);
+                indices[n++] = slot(i + 1);
+                indices[n++] = slot(i + 17);
+                indices[n++] = slot(i + 1);
+                indices[n++] = slot(i + 18);
+            }
+    }
+};
+#endif
+
+static inline void WritePartsVertex(float *v, const float *uv, const float *ndc, float alpha)
+{
+    v[0] = uv[0];
+    v[1] = uv[1];
+    v[2] = v[3] = 0.0f;
+    v[4] = v[5] = v[6] = 1.0f;
+    v[7] = alpha;
+    v[8] = ndc[0];
+    v[9] = ndc[1];
+    v[10] = ndc[2];
+    v[11] = 1.0f;
+}
+
+static inline bool PartsDeformNeedsProjection(float aprate)
+{
+#ifdef __vita__
+    // A hidden draw has no consumer. A fully transparent grid blends
+    // normally without writing depth, so it leaves the target unchanged.
+    return !mikupan_hidden_game_tick && aprate != 0.0f;
+#else
+    (void)aprate;
+    return true;
+#endif
+}
+
 void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRIX wlm, sceVu0FVECTOR *stq, float (*src_uv)[2], u_char *use_alpha, float aprate, u_long tex0)
 {
     int i;
@@ -605,6 +756,11 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
 
     /* Also fills the shared work_matrix_0/1, so it stays on every target. */
     _SetMulMatrixBB(SgWSMtx, SgCMtx, wlm);
+
+    if (!PartsDeformNeedsProjection(aprate))
+    {
+        return;
+    }
 
     m = pnumh * (pnumw + 1);
 
@@ -803,11 +959,27 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
         int total = (pnumw + 1) * (pnumh + 1);
         static float gl_ndc[289][3];   /* NDC (x,y,z) after perspective div */
         static int gl_clip[289];
+#ifdef __vita__
+        // When the second layer has no displacement, its destination
+        // projection is the same as the unit-scaled source projection.
+        const PartsGridSource &cache = s_parts_source;
+        const bool same_grid = total == 289 && cache.valid && cache.scale[0] == 1.0f &&
+            memcmp(cache.fslm, fslm, sizeof(fslm)) == 0 &&
+            memcmp(cache.vt, vt, sizeof(cache.vt)) == 0;
+        bool full = pnumw == 16 && pnumh == 16;
+#endif
 
         for (i = 0; i < total; i++)
         {
             sceVu0FVECTOR clip;
+#ifdef __vita__
+            if (same_grid)
+                memcpy(clip, cache.clip[i], sizeof(clip));
+            else
+                glm_mat4_mulv(fslm, vt[i], clip);
+#else
             sceVu0ApplyMatrix(clip, fslm, vt[i]);
+#endif
 
             gl_clip[i] = 0;
 
@@ -819,8 +991,26 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
             }
 
             gl_clip[i] = 1;
+#ifdef __vita__
+            full = false;
+#endif
             gl_ndc[i][0] = gl_ndc[i][1] = gl_ndc[i][2] = 0.0f;
         }
+
+#ifdef __vita__
+        if (full)
+        {
+            static constexpr PartsGridIndices grid;
+            for (i = 0; i < 289; ++i)
+                WritePartsVertex(render_buffer[PartsGridIndices::slot(i)], src_uv[i],
+                                 gl_ndc[i], ((float)use_alpha[i] * aprate) / 128.0f);
+            MikuPan_RenderScreenCopyTriangles3DSTQIndexed(
+                (sceGsTex0 *)&tex0, &render_buffer[0][0], 289, grid.indices,
+                16 * 16 * 6, MIKUPAN_DEPTH_LEQUAL,
+                MIKUPAN_SCREEN_COPY_REASON_PARTS_DEFORM);
+            return;
+        }
+#endif
 
         for (i = 0; i < total; i++)
         {
@@ -841,50 +1031,35 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
         _s = out_verts++;                                                 \
         vert_slot[(idx)] = _s;                                            \
         render_indices[out++] = (uint16_t)_s;                             \
-        float *_v = render_buffer[_s];                                    \
-        float _a  = vert_alpha[(idx)];                                    \
-        _v[0]  = src_uv[(idx)][0];      /* source screen U */             \
-        _v[1]  = src_uv[(idx)][1];      /* source screen V */             \
-        _v[2]  = 0.0f;                                                       \
-        _v[3]  = 0.0f;                                                       \
-        _v[4]  = 1.0f;                  /* 0x80 RGB -> full source copy */ \
-        _v[5]  = 1.0f;                                                       \
-        _v[6]  = 1.0f;                                                       \
-        _v[7]  = _a;                    /* alpha mask */                  \
-        _v[8]  = gl_ndc[(idx)][0];      /* x */                           \
-        _v[9]  = gl_ndc[(idx)][1];      /* y */                           \
-        _v[10] = gl_ndc[(idx)][2];      /* z */                           \
-        _v[11] = 1.0f;                  /* w */                           \
+        WritePartsVertex(render_buffer[_s], src_uv[(idx)], gl_ndc[(idx)],  \
+                         vert_alpha[(idx)]);                               \
     } while(0)
 
-        for (i = 0; i < m; i++)
+        // Start at column one of each strip. Width is a runtime parameter
+        // here, so testing i % (pnumw + 1) used a division helper per pair.
+        for (int row = 0; row < m && out + 6 <= PARTS_DEFORM_MAX_TRI_VERTS; row += pnumw + 1)
         {
-            j = i + pnumw + 1;
-
-            /* Strip restart column — no triangle on the first vertex of each column */
-            if (i % (pnumw + 1) == 0)
-                continue;
-
-            k = gl_clip[i - 1] + gl_clip[i + pnumw] + gl_clip[i]; /* TL + BL + TR */
-            l = gl_clip[i + pnumw] + gl_clip[i] + gl_clip[j];     /* BL + TR + BR */
-
-            if (out + 6 > PARTS_DEFORM_MAX_TRI_VERTS)
-                break;
-
-            /* Triangle k: TL (i-1), BL (i+pnumw), TR (i) */
-            if (k == 0)
+            for (i = row + 1; i <= row + pnumw && out + 6 <= PARTS_DEFORM_MAX_TRI_VERTS; ++i)
             {
-                WRITE_VERT(i - 1);
-                WRITE_VERT(i + pnumw);
-                WRITE_VERT(i);
-            }
+                j = i + pnumw + 1;
+                k = gl_clip[i - 1] + gl_clip[i + pnumw] + gl_clip[i]; /* TL + BL + TR */
+                l = gl_clip[i + pnumw] + gl_clip[i] + gl_clip[j];     /* BL + TR + BR */
 
-            /* Triangle l: BL (i+pnumw), TR (i), BR (j) */
-            if (l == 0)
-            {
-                WRITE_VERT(i + pnumw);
-                WRITE_VERT(i);
-                WRITE_VERT(j);
+                /* Triangle k: TL (i-1), BL (i+pnumw), TR (i) */
+                if (k == 0)
+                {
+                    WRITE_VERT(i - 1);
+                    WRITE_VERT(i + pnumw);
+                    WRITE_VERT(i);
+                }
+
+                /* Triangle l: BL (i+pnumw), TR (i), BR (j) */
+                if (l == 0)
+                {
+                    WRITE_VERT(i + pnumw);
+                    WRITE_VERT(i);
+                    WRITE_VERT(j);
+                }
             }
         }
 
@@ -945,9 +1120,16 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     u_int clpz2;
     sceVu0FVECTOR stqparam[3];
     u_long tex0;
-    sceVu0FVECTOR stq[289];
     sceVu0FVECTOR vt[289];
+#ifdef __vita__
+    // Used synchronously up to MakePartsDeformPacket. Keep projection
+    // output in the cache rather than copying 6,936 bytes on each draw.
+    auto &stq = s_parts_source.stq;
+    auto &src_uv = s_parts_source.uv;
+#else
+    sceVu0FVECTOR stq[289];
     float src_uv[289][2];
+#endif
     sceVu0IVECTOR ivec;
     sceVu0FVECTOR vpos;
     sceVu0FVECTOR pos = { 25000.0f, -800.0f, 6500.0f, 1.0f };
@@ -1139,11 +1321,15 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     dummy1(slm);
     dummy2(stqparam);
 
+    // Type 1 only uses the grid for drawing. Keep the one-time setup
+    // above, phase/renz updates below and the shared VU matrices on both ticks.
+    const int grid_rows = PartsDeformNeedsProjection(aprate) ? vnumh : 0;
+    const int grid_vertices = vnumw * grid_rows;
     k = 0;
 
     yy = -f4;
 
-    for (j = 0; j < vnumh; j++)
+    for (j = 0; j < grid_rows; j++)
     {
         xx = -f3;
 
@@ -1160,12 +1346,10 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         yy += scly2;
     }
 
-    for (i = 0; i < vnumh*vnumw; i++)
+    if (grid_vertices > 0)
     {
-        PartsDeformGridSTQ(stq[i], vt[i]);
+        CalcPartsDeformSourceUV(src_uv, stq, grid_vertices, vt, wlm, trate);
     }
-
-    CalcPartsDeformSourceUV(src_uv, vnumh * vnumw, vt, wlm, trate);
 
     if (ec->dat.uc8[1] & 1)
     {
@@ -1187,9 +1371,11 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
         add = spd * 2;
 
-        for (i = 0; i < vnumw*vnumh; i++)
+        for (j = 0; j < grid_rows; ++j)
         {
-            vt[i][1] += SgSinfd(r + (float)((int)(i / vnumw) * 30)) * vtrate;
+            const float dy = SgSinfd(r + (float)(j * 30)) * vtrate;
+            for (i = 0; i < vnumw; ++i)
+                vt[j * vnumw + i][1] += dy;
         }
 
         if (stop_effects == 0 && n != 0)
@@ -1204,7 +1390,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         add = spd * 4.0f;
         vtrate = rate * 3.0f;
 
-        for (i = 0; i < vnumw*vnumh; i++)
+        for (i = 0; i < grid_vertices; i++)
         {
             wix = i % vnumw;
             wiy = i / vnumw;
@@ -1235,7 +1421,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
         add = spd * 0.2f;
 
-        for (i = 0; i < vnumw*vnumh; i++)
+        for (i = 0; i < grid_vertices; i++)
         {
             wix = i % vnumw;
             wiy = i / vnumw;
@@ -1263,50 +1449,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
             r = 360.0f < r ? r - 360.0f : r;
         }
     } break;
-    case 4: {
-        float rr = SgSinfd(r) * 60.0f;
-
-        add = spd * 2.0f;
-
-        f1 = sclx2 * 8.0f;
-        f2 = scly2 * 8.0f;
-
-        for (i = 0; i < vnumw*vnumh; i++)
-        {
-            wix = i % vnumw;
-            wiy = i / vnumw;
-
-            f3 = (float)wix * sclx2;
-            f4 = (float)wiy * scly2;
-
-            wfw = f3 - cntw;
-            wfh = f4 - cnth;
-
-            l = pefi->ep[i].lng;
-
-            if (wix != 0 && wix != pnumw && wiy != 0 && wiy != pnumh)
-            {
-                rad = ((rr * l) * PI) / 180.0f;
-
-                ss = SgSinf(rad);
-                cc = SgCosf(rad);
-
-                vt[i][0] = (wfw * cc - wfh * ss + cntw) - f1;
-                vt[i][1] = (wfw * ss + wfh * cc + cnth) - f2;
-            }
-            else
-            {
-                vt[i][0] = f3 - f1;
-                vt[i][1] = f4 - f2;
-            }
-        }
-
-        if (stop_effects == 0 && n != 0)
-        {
-            r += add;
-            r = 180.0f < r ? r - 360.0f: r;
-        }
-    } break;
+    case 4:
     case 5: {
         float rr = SgSinfd(r) * 60.0f;
 
@@ -1315,7 +1458,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         f1 = sclx2 * 8.0f;
         f2 = scly2 * 8.0f;
 
-        for (i = 0; i < vnumw*vnumh; i++)
+        for (i = 0; i < grid_vertices; i++)
         {
             wix = i % vnumw;
             wiy = i / vnumw;
@@ -1352,7 +1495,8 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         }
     } break;
     case 6:
-        for (i = 0; i < vnumw*vnumh; i++)
+        fw = SgCosfd(r) * renz;
+        for (i = 0; i < grid_vertices; i++)
         {
             wix = i % vnumw;
             wiy = i / vnumw;
@@ -1369,8 +1513,6 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
             {
                 ml = lw;
             }
-
-            fw = SgCosfd(r) * renz;
 
             vt[i][0] = ((((1.0f - (lw / ml)) * fw) * wfw) + f1) - (sclx2 * 8.0f);
             vt[i][1] = ((((1.0f - (lw / ml)) * fw) * wfh) + f4) - (scly2 * 8.0f);
@@ -1399,7 +1541,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         }
     break;
     case 7:
-        for (i = 0; i < vnumw*vnumh; i++)
+        for (i = 0; i < grid_vertices; i++)
         {
             wix = i % vnumw;
             wiy = i / vnumw;
@@ -1419,7 +1561,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         }
     break;
     case 8:
-        for (i = 0; i < vnumw*vnumh; i++)
+        for (i = 0; i < grid_vertices; i++)
         {
             wix = i % vnumw;
             wiy = i / vnumw;
@@ -1507,9 +1649,16 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     u_int clpy2;
     u_int clpz2;
     sceVu0FVECTOR stqparam[3];
-    sceVu0FVECTOR stq[289];
     sceVu0FVECTOR vt[289];
+#ifdef __vita__
+    // Used synchronously up to MakePartsDeformPacket. Keep projection
+    // output in the cache rather than copying 6,936 bytes on each draw.
+    auto &stq = s_parts_source.stq;
+    auto &src_uv = s_parts_source.uv;
+#else
+    sceVu0FVECTOR stq[289];
     float src_uv[289][2];
+#endif
     sceVu0IVECTOR ivec;
     sceVu0FVECTOR vpos;
     sceVu0FVECTOR pos = { 25000.0f, -800.0f, 6500.0f, 1.0f };
@@ -1790,6 +1939,9 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
     k = 0;
 
+    // Type 2 uses vertex crossings to advance particles and consume RNG.
+    // Always simulate them, even when neither Q nor source UVs will be read.
+    const bool project = PartsDeformNeedsProjection(aprate);
     yy = scly2 * -8.0f;
     for (j = 0; j < vnumh; j++)
     {
@@ -1801,15 +1953,14 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
             vt[k][2] = 0.0f;
             vt[k][3] = 1.0f;
 
-            PartsDeformGridSTQ(stq[k], vt[k]);
-
             xx += sclx2;
             k++;
         }
         yy += scly2;
     }
 
-    CalcPartsDeformSourceUV(src_uv, vnumh * vnumw, vt, wlm, stqparam[0][2]);
+    if (project)
+        CalcPartsDeformSourceUV(src_uv, stq, vnumh * vnumw, vt, wlm, stqparam[0][2]);
 
     switch (sbj)
     {
@@ -1897,6 +2048,12 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         {
             float vtrate = comp * rate;
 
+            // Both axes use the same phase. Evaluate each row/column angle
+            // once, keeping the original per-particle multiplies and RNG order.
+            float wave[17];
+            for (i = 0; i < vnumw; ++i)
+                wave[i] = SgSinfd(pefi->r + i * 32.0f);
+
             for (i = 0; i < vnumw*vnumh; i++)
             {
                 wix = i % vnumw;
@@ -1904,8 +2061,8 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
                 pefp = &pefi->ep[i];
 
-                pefp->x = SgSinfd(pefi->r + wiy * 32.0f) * pefp->r * vtrate;
-                pefp->y = SgSinfd(pefi->r + wix * 32.0f) * pefp->h * vtrate;
+                pefp->x = wave[wiy] * pefp->r * vtrate;
+                pefp->y = wave[wix] * pefp->h * vtrate;
 
                 if (pefp->y >= 0 && pefp->oy < 0.0f)
                 {

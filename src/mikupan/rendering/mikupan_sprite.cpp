@@ -17,6 +17,10 @@
 #endif
 #include <math.h>
 #include <string.h>
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+#include <arm_neon.h>
+#define MIKUPAN_COPY_BOUNDS_NEON 1
+#endif
 
 #define TEXTURED_SPRITE_BATCH_MAX 4096
 #define MESSAGE_SPRITE_QUEUE_MAX 32768
@@ -80,6 +84,11 @@ static int g_late_2d_overlay_queue_count = 0;
 static int g_late_2d_overlay_queue_depth = 0;
 static int g_late_2d_overlay_queue_flushing = 0;
 static GLuint g_screen_copy_texture = 0;
+#ifdef __vita__
+static bool g_review_rectangle_pending;
+static unsigned int g_black_copy_serial;
+static void CheckPhotoReviewRectangle(const float *buffer);
+#endif
 /* Logical size the effect UV math and uRenderSize are written against. */
 static int g_screen_copy_w = 0;
 static int g_screen_copy_h = 0;
@@ -589,6 +598,100 @@ void MikuPan_RenderSprite(MikuPan_Rect src, MikuPan_Rect dst, u_char r,
     MikuPan_RenderSpriteInternal(src, dst, r, g, b, a, texture_info, 0.0f, 0);
 }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+/*
+ * YUV420p movie quad. The sprite batch keys its state on one texture id, so a
+ * three-plane draw goes straight through the pipeline instead: same geometry,
+ * half-texel inset, fade colour and 2D render state as the batched RGBA path,
+ * which keeps the letterbox, the fade-in ramp and the subtitles drawn after it
+ * byte-identical to the sws_scale path.
+ */
+void MikuPan_RenderMovieSprite(MikuPan_Rect src, MikuPan_Rect dst, u_char r,
+                               u_char g, u_char b, u_char a,
+                               MikuPan_TextureInfo *y_info,
+                               unsigned int u_texture, unsigned int v_texture)
+{
+    MIKUPAN_PERF_SCOPE(PERF_SECT_SPRITE_RENDER);
+
+    if (y_info == NULL || y_info->id == 0 || u_texture == 0 || v_texture == 0 ||
+        y_info->width <= 0 || y_info->height <= 0)
+    {
+        info_log("Cannot render YUV movie frame");
+        return;
+    }
+
+    float ndc[4] = {0};
+    float render_w;
+    float render_h;
+    MikuPan_GetFrameRenderResolution(&render_w, &render_h);
+    MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(ndc, render_w, render_h, dst.x, dst.y);
+    MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(&ndc[2], render_w, render_h, dst.x + dst.w, dst.y + dst.h);
+
+    /* The inset is half a luma texel, exactly as the RGBA path computes it.
+     * On the half-size chroma planes the same normalised offset is one chroma
+     * texel, which only trims the outermost half pixel. */
+    const float texW = (float) (y_info->width);
+    const float texH = (float) (y_info->height);
+    const float halfU = 0.5f / texW;
+    const float halfV = 0.5f / texH;
+
+    const float u0 = (src.x / texW) + halfU;
+    const float v0 = (src.y / texH) + halfV;
+    const float u1 = ((src.x + src.w) / texW) - halfU;
+    const float v1 = ((src.y + src.h) / texH) - halfV;
+
+    const float c0 = MikuPan_ConvertScaleColor(r);
+    const float c1 = MikuPan_ConvertScaleColor(g);
+    const float c2 = MikuPan_ConvertScaleColor(b);
+    const float c3 = MikuPan_ConvertScaleColor(a);
+
+    float verts[6][12];
+
+    #define WRITE_MOVIE_VERT(idx, vu, vv, vx, vy) do { \
+        float *p = verts[(idx)]; \
+        p[0] = (vu); p[1] = (vv); p[2] = 0.0f; p[3] = 0.0f; \
+        p[4] = c0;   p[5] = c1;   p[6] = c2;   p[7] = c3;   \
+        p[8] = (vx); p[9] = (vy); p[10] = 0.0f; p[11] = 1.0f; \
+    } while (0)
+
+    WRITE_MOVIE_VERT(0, u0, v0, ndc[0], ndc[1]);  // TL
+    WRITE_MOVIE_VERT(1, u0, v1, ndc[0], ndc[3]);  // BL
+    WRITE_MOVIE_VERT(2, u1, v0, ndc[2], ndc[1]);  // TR
+    WRITE_MOVIE_VERT(3, u1, v0, ndc[2], ndc[1]);  // TR
+    WRITE_MOVIE_VERT(4, u0, v1, ndc[0], ndc[3]);  // BL
+    WRITE_MOVIE_VERT(5, u1, v1, ndc[2], ndc[3]);  // BR
+
+    #undef WRITE_MOVIE_VERT
+
+    MikuPan_FlushTexturedSpriteBatch();
+
+    MikuPan_SetCurrentShaderProgram(MOVIE_YUV_SHADER);
+    MikuPan_PipelineInfo *pipeline = MikuPan_GetPipelineInfo(UV4_COLOUR4_POSITION4);
+    MikuPan_BindVAO(pipeline->vao);
+    MikuPan_SetRenderState2D();
+
+    MikuPan_BindTextureSlotCached(0, y_info->id);
+    MikuPan_BindTextureSlotCached(1, u_texture);
+    MikuPan_BindTextureSlotCached(2, v_texture);
+
+    MikuPan_StreamUploadFull(GL_ARRAY_BUFFER, pipeline->buffers[0].id,
+                             (GLsizeiptr)sizeof(verts), &verts[0][0]);
+
+    MikuPan_GPUSetBlendMode(1, MIKUPAN_GPU_BLEND_NORMAL);
+
+    const int mode = MikuPan_IsWireframeRendering() ? GL_LINES : GL_TRIANGLES;
+    MikuPan_TimedDrawArrays(mode, 0, 6);
+
+    /* Unbind auxiliary chroma slots so freed movie ring IDs are never retained
+     * in the engine bind cache after teardown. */
+    MikuPan_BindTextureSlotCached(1, 0);
+    MikuPan_BindTextureSlotCached(2, 0);
+
+    /* Subtitles and the HUD that follow expect the sprite program. */
+    MikuPan_SetCurrentShaderProgram(SPRITE_SHADER);
+}
+#endif
+
 static void MikuPan_RenderSprite2DInternal(sceGsTex0 *tex, float *buffer,
                                            int depth_enabled,
                                            int depth_write,
@@ -602,8 +705,7 @@ static void MikuPan_RenderSprite2DInternal(sceGsTex0 *tex, float *buffer,
 #ifdef __vita__
     // Both the fast blended and the discard sprite shaders leave color and
     // depth unchanged for these fully faded finder HUD quads.
-    if (mikupan_configuration.renderer.frame_rate_mode == 1 &&
-        plyr_wrk.mode == PMODE_FINDER && shader == SPRITE_SHADER &&
+    if (plyr_wrk.mode == PMODE_FINDER && shader == SPRITE_SHADER &&
         MikuPan_GetShaderOverride() < 0 && (!depth_enabled || !depth_write) &&
         (blend_mode == MIKUPAN_GPU_BLEND_NORMAL || blend_mode == MIKUPAN_GPU_BLEND_ADDITIVE) &&
         buffer[7] == 0.0f && buffer[19] == 0.0f &&
@@ -627,7 +729,7 @@ static void MikuPan_RenderSprite2DInternal(sceGsTex0 *tex, float *buffer,
         return;
     }
 
-    MikuPan_VitaSectionScope vita_sect_spr2d(MIKUPAN_VITA_SECT_SPR2D);
+    MikuPan_VitaSectionTimer vita_sect_spr2d(MIKUPAN_VITA_SECT_SPR2D);
 
     MikuPan_FlushTexturedSpriteBatch();
     MikuPan_SetCurrentShaderProgram(shader);
@@ -731,6 +833,16 @@ void MikuPan_RenderSpriteTextureId2DDepthStateFiltered(
         return;
     }
 
+#ifdef __vita__
+    // Match the fully transparent finder sprites on the TEX0 path, while
+    // retaining the game's packet and all fade counter updates.
+    if (plyr_wrk.mode == PMODE_FINDER && MikuPan_GetShaderOverride() < 0 &&
+        (!depth_test || !depth_write) &&
+        buffer[7] == 0.0f && buffer[19] == 0.0f &&
+        buffer[31] == 0.0f && buffer[43] == 0.0f)
+        return;
+#endif
+
     MikuPan_FlushTexturedSpriteBatch();
     MikuPan_SetCurrentShaderProgram(SPRITE_SHADER);
     MikuPan_PipelineInfo* pipeline = MikuPan_GetPipelineInfo(UV4_COLOUR4_POSITION4);
@@ -792,8 +904,8 @@ static void MikuPan_RenderSprite2DGSAlphaInternal(
             {
                 int boost_shader = SPRITE_ALPHA_AS_RGB_SHADER;
 #ifdef __vita__
-                if (mikupan_configuration.renderer.frame_rate_mode == 1 &&
-                    plyr_wrk.mode == PMODE_FINDER && (!depth_test || !depth_write) &&
+                if (plyr_wrk.mode == PMODE_FINDER && (!depth_test || !depth_write) &&
+                    MikuPan_GetShaderOverride() < 0 &&
                     MikuPan_IsScreenDitherTexture(tex))
                 {
                     boost_shader = FINDER_DITHER_BOOST_SHADER;
@@ -957,6 +1069,10 @@ static void MikuPan_RenderUntexturedSpriteInternal(float *buffer,
         depth_enabled ? &upload_buffer[0][0] : buffer);
 
     const int sc_tracked = MikuPan_ScreenCopyTrackBegin();
+#ifdef __vita__
+    if (g_review_rectangle_pending)
+        CheckPhotoReviewRectangle(depth_enabled ? &upload_buffer[0][0] : buffer);
+#endif
     MikuPan_TimedDrawArrays(MikuPan_GetRenderMode(), 0, 4);
     MikuPan_ScreenCopyTrackEnd(sc_tracked, buffer, 4, 8, 4);
 }
@@ -1030,7 +1146,10 @@ void MikuPan_RenderSprite3DWithStateGSAlpha(sceGsTex0* tex, float* buffer,
 }
 
 
-void MikuPan_RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex_count)
+static float *ExpandScreenCopy(const float *buffer, const uint16_t *indices, int count);
+
+static void RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex_count,
+                                      const uint16_t *indices, int index_count)
 {
     if (vertex_count <= 0)
     {
@@ -1044,6 +1163,19 @@ void MikuPan_RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex
 
     MikuPan_BindVAO(pipeline->vao);
     MikuPan_SetTexture(tex);
+#ifdef __vita__
+    if (indices && (!pipeline->ibo ||
+        !MikuPan_GPUPrepareIndexedStream(vertex_count * sizeof(float[12]), index_count * sizeof(uint16_t))))
+    {
+        buffer = ExpandScreenCopy(buffer, indices, index_count);
+        if (!buffer) return;
+        vertex_count = index_count;
+        indices = NULL;
+    }
+#else
+    (void)indices;
+    (void)index_count;
+#endif
     MikuPan_SetRenderStateSprite3D();
     MikuPan_GPUSetDepthWrite(0);
     MikuPan_GPUSetDepthFunc(GL_LEQUAL);
@@ -1055,13 +1187,38 @@ void MikuPan_RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex
         (GLsizeiptr)(vertex_count * 12 * (int)sizeof(float)),
         buffer);
 
+#ifdef __vita__
+    if (indices)
+        MikuPan_StreamUploadFull(GL_ELEMENT_ARRAY_BUFFER, pipeline->ibo,
+                                 (GLsizeiptr)(index_count * sizeof(uint16_t)), indices);
+#endif
     const int sc_tracked = MikuPan_ScreenCopyTrackBegin();
-    MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, vertex_count);
+#ifdef __vita__
+    if (indices)
+        MikuPan_TimedDrawElements(GL_TRIANGLES, index_count, GL_UNSIGNED_SHORT, (void *)0);
+    else
+#endif
+        MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, vertex_count);
     MikuPan_ScreenCopyTrackEnd(sc_tracked, buffer, vertex_count, 12, 8);
     MikuPan_PerfDrawCall();
     MikuPan_GPUSetDepthWrite(1);
     MikuPan_ResetRenderStateCache();
 }
+
+void MikuPan_RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex_count)
+{
+    RenderTexturedTriangles3D(tex, buffer, vertex_count, NULL, 0);
+}
+
+#ifdef __vita__
+void MikuPan_RenderWaterGrid(sceGsTex0 *tex, float *buffer, int vertex_count,
+                             const uint16_t *indices, int index_count)
+{
+    if (!indices || index_count <= 0 || index_count > MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES)
+        return;
+    RenderTexturedTriangles3D(tex, buffer, vertex_count, indices, index_count);
+}
+#endif
 
 static GLenum MikuPan_GetDepthFuncForMode(int depth_mode)
 {
@@ -1087,6 +1244,7 @@ static void MikuPan_ApplyParticleTriangleState(int depth_mode, MikuPan_GPUBlendM
 
 #ifdef __vita__
 extern "C" int MikuPan_VitaGpuIsSceneTargetActive(void);
+extern "C" void MikuPan_VitaGpuDrawSolidTriangles(const float *rgba, int count);
 #endif
 
 /*
@@ -1165,6 +1323,9 @@ static int MikuPan_EnsureScreenCopyTexture(int width, int height)
     {
         MikuPan_GPUReleaseTexture(g_screen_copy_texture);
         g_screen_copy_texture = 0;
+#ifdef __vita__
+        g_black_copy_serial = 0;
+#endif
         MikuPan_ResetGLBindCache();
     }
 
@@ -1182,6 +1343,14 @@ static int MikuPan_EnsureScreenCopyTexture(int width, int height)
     g_screen_copy_alloc_h = height;
     return 1;
 }
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+void MikuPan_VitaPrepareScreenCopyTarget(int width, int height)
+{
+    if (MikuPan_EnsureScreenCopyTexture(width, height))
+        MikuPan_VitaGpuPrepareRenderTarget(g_screen_copy_texture);
+}
+#endif
 
 static int MikuPan_IsPs2MainFramebufferAddress(int addr)
 {
@@ -1228,6 +1397,11 @@ extern "C" int MikuPan_VitaGpuCopyIsCurrent(unsigned int src, unsigned int dst);
 extern "C" void MikuPan_VitaGpuNoteScreenCopyReused(void);
 extern "C" void MikuPan_VitaGpuNoteScreenCopyPhaseReused(void);
 extern "C" void MikuPan_VitaGpuSetCopyReason(int reason);
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst, int width, int height,
+                                          const float box[4]);
+extern "C" void MikuPan_VitaGpuNoteGridWrite(unsigned int vao, int vertices, int indices, const float box[4]);
+#endif
 extern "C" void MikuPan_VitaGpuSceneNdcBoxToUv(const float ndc[4], float out[4]);
 extern "C" unsigned int MikuPan_VitaGpuPrefilterFinderBlur(unsigned int src_id);
 
@@ -1265,6 +1439,9 @@ typedef struct MikuPan_ScreenCopyReuse
     int h;
     unsigned int src_serial;    /* scene serial after the copy or the last tracked draw */
     unsigned int dst_serial;
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+    bool partial;               /* logical copy only, complete before any reuse */
+#endif
     int dirty_count;            /* tracked draws since the copy */
     float dirty_box[MIKUPAN_SCREEN_COPY_DIRTY_BOXES][4];
 } MikuPan_ScreenCopyReuse;
@@ -1278,6 +1455,9 @@ typedef struct MikuPan_ScreenCopyPhase
 {
     int active;
     int valid;
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+    bool final_aura;
+#endif
     unsigned int src;
     unsigned int dst;
     int w;
@@ -1286,6 +1466,139 @@ typedef struct MikuPan_ScreenCopyPhase
 } MikuPan_ScreenCopyPhase;
 
 static MikuPan_ScreenCopyPhase g_screen_copy_phase;
+
+extern "C" unsigned int MikuPan_VitaGpuFreshBlackSceneSerial(void);
+extern "C" int MikuPan_VitaGpuBlackReviewDraw(unsigned int serial, int blend, int mode);
+
+/* DispPhotoFrame1 starts with an opaque black depth-writing rectangle.
+ * Its only immediate draw advances the scene serial once. The live 0x2d00
+ * quad that follows maps black to black (heat_haze mode 0, NORMAL, no depth
+ * writes). Keep the rectangle and reuse only a successful full-size blit. */
+enum PhotoReviewStep { PHOTO_OFF, PHOTO_BASE, PHOTO_DRAW_BASE, PHOTO_BLUR,
+                       PHOTO_DRAW_BLUR, PHOTO_CONTRAST, PHOTO_DRAW_CONTRAST };
+static PhotoReviewStep g_review_step;
+static unsigned int g_review_scene_serial;
+static unsigned int g_review_black_serial;
+static unsigned int g_black_copy_texture;
+
+static bool PhotoReviewCanSampleScene()
+{
+    return !mikupan_hidden_game_tick && !MikuPan_IsLate2DOverlayQueueActive() &&
+        !g_textured_sprite_batch.active && !g_screen_copy_phase.active &&
+        !g_force_feedback_screen_copy_source && render_back_msaa.texture.id &&
+        render_back_msaa.texture.id == MikuPan_GPUGetSceneTextureId();
+}
+
+int MikuPan_CanReuseBlackPhotoBackground(void)
+{
+    return PhotoReviewCanSampleScene() && !MikuPan_IsSceneFeedbackTextureValid(0) &&
+        MikuPan_GetShaderOverride() < 0 && MikuPan_VitaGpuFreshBlackSceneSerial() &&
+        MikuPan_GPUUniforms()->uParams1[1] == 0.0f;
+}
+
+void MikuPan_BeginPhotoReviewBackground(void)
+{
+    g_review_step = PHOTO_OFF;
+#ifndef MIKUPAN_VITA_PHOTO_COPY_REFERENCE
+    g_review_rectangle_pending = PhotoReviewCanSampleScene();
+#endif
+}
+
+static void CheckPhotoReviewRectangle(const float *buffer)
+{
+    g_review_rectangle_pending = false;
+    if (!MikuPan_VitaGpuMatchesSpriteUpload(COLOUR4_POSITION4, buffer, sizeof(float[4][8])))
+        return;
+    for (int i = 0; i < 4; ++i, buffer += 8)
+        if (buffer[0] != 0.0f || buffer[1] != 0.0f || buffer[2] != 0.0f || buffer[3] != 1.0f)
+            return;
+
+    const unsigned int clear = MikuPan_VitaGpuFreshBlackSceneSerial();
+    if (clear != 0 && clear + 1u != 0)
+    {
+        g_review_scene_serial = clear + 1u;
+        g_review_step = PHOTO_BASE;
+    }
+}
+
+static bool PhotoReviewDrawMatches(const float *vertices, int count)
+{
+    return count == 6 && MikuPan_GetShaderOverride() < 0 &&
+           MikuPan_GPUGetCurrentShader() == HEAT_HAZE_SHADER &&
+           g_black_copy_texture && g_black_copy_serial &&
+           MikuPan_GPUGetBoundTexture0() == g_black_copy_texture &&
+           MikuPan_VitaGpuTextureWriteSerial(g_black_copy_texture) == g_black_copy_serial &&
+           MikuPan_VitaGpuMatchesSpriteUpload(UV4_COLOUR4_POSITION4, vertices, sizeof(float[6][12]));
+}
+
+// The validated live page is opaque black. Sampling it, optionally
+// multiplying by a finite colour, still produces RGB zero. On this scene
+// the blend alpha is a + 1 * (1 - a) and the depth write is disabled.
+// Keep all sprite setup, packet side effects, and the original depth mask.
+static bool SkipBlackReviewDraw(const float *buffer, int count,
+                                MikuPan_GPUBlendMode blend, int mode)
+{
+    const bool base = g_review_step == PHOTO_DRAW_BASE;
+    const bool blur = g_review_step == PHOTO_DRAW_BLUR;
+    const bool contrast = g_review_step == PHOTO_DRAW_CONTRAST;
+    if (!base && !blur && !contrast)
+        return false;
+    const unsigned int low = (unsigned int)blend & 255u;
+    if ((base && (mode != 0 || low != MIKUPAN_GPU_BLEND_NORMAL)) ||
+        (blur && (mode != 4 || low != MIKUPAN_GPU_BLEND_FIXED_ALPHA)) ||
+        (contrast && (mode != 4 || low != MIKUPAN_GPU_BLEND_ADDITIVE)) ||
+        !PhotoReviewDrawMatches(buffer, count) ||
+        !MikuPan_VitaGpuBlackReviewDraw(g_review_scene_serial,
+            contrast ? MIKUPAN_GPU_BLEND_ADDITIVE : MIKUPAN_GPU_BLEND_NORMAL, mode))
+        return false;
+
+    const float alpha = (float)(((unsigned int)blend >> 8) & 255u) / 128.0f;
+    for (int i = 0; i < count; ++i)
+    {
+        const float *rgba = buffer + 12 * i + 4;
+        if (!(rgba[3] >= 0.0f && rgba[3] <= 1.0f) ||
+            (base && rgba[3] != 1.0f) || (blur && rgba[3] != alpha))
+            return false;
+        for (int c = 0; c < 3; ++c)
+            if (contrast ? !(rgba[c] >= 0.0f && rgba[c] <= 2.0f)
+                         : rgba[c] != (base ? 1.0f : 0.9375f))
+                return false;
+    }
+    g_review_step = base ? PHOTO_BLUR : blur ? PHOTO_CONTRAST : PHOTO_OFF;
+    g_screen_copy_reuse.valid = 0;
+    MikuPan_RestoreParticleTriangleState();
+    return true;
+}
+
+void MikuPan_EndPhotoReviewBackground(void)
+{
+    // At PHOTO_BLUR the only operations have been the black rectangle
+    // and its live copy. The first blur ends this reuse window.
+    g_review_black_serial = g_review_step == PHOTO_BLUR ? g_review_scene_serial : 0;
+    g_review_rectangle_pending = false;
+    g_review_step = PHOTO_OFF;
+}
+
+unsigned int MikuPan_PhotoReviewBlackSerial()
+{
+    return g_review_black_serial;
+}
+
+static bool PhotoReviewBlackSource(const sceGsTex0 *tex, int vertex_count,
+                                   const uint16_t *indices, MikuPan_ScreenCopySample sample,
+                                   MikuPan_ScreenCopyReason reason, unsigned int source)
+{
+    if (reason != MIKUPAN_SCREEN_COPY_REASON_OTHER ||
+        indices || vertex_count != 6 || g_screen_copy_phase.active ||
+        g_force_feedback_screen_copy_source || MikuPan_GetShaderOverride() >= 0 ||
+        !g_review_scene_serial || MikuPan_VitaGpuTextureWriteSerial(source) != g_review_scene_serial)
+        return false;
+    if (g_review_step == PHOTO_BASE)
+        return sample == MIKUPAN_SCREEN_COPY_SAMPLE_MAPPED_UV && tex->TBP0 == 0x2d00;
+    return (g_review_step == PHOTO_BLUR || g_review_step == PHOTO_CONTRAST) &&
+           sample == MIKUPAN_SCREEN_COPY_SAMPLE_DST &&
+           MikuPan_IsPs2MainFramebufferAddress(tex->TBP0);
+}
 
 /* fminf/fmaxf are libm calls on ARMv7 VFP without -ffast-math; these
  * compile to a compare and a conditional move. They match fminf/fmaxf
@@ -1323,15 +1636,63 @@ static int MikuPan_ScreenCopyBoxesOverlap(const float a[4], const float b[4])
     return a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 }
 
+#if defined(MIKUPAN_COPY_BOUNDS_NEON)
+// Reversible signed order key for binary32. Leave positive bits alone and
+// reverse the magnitudes of negative values. Integer min/max retains NaNs
+// at either extreme, where we can decline the fast path.
+static inline int32x4_t MikuPan_CopyBoxOrder(int32x4_t bits)
+{
+    const int32x4_t negative = vshrq_n_s32(bits, 31);
+    return veorq_s32(bits, vandq_s32(negative, vdupq_n_s32(INT32_MAX)));
+}
+
+// Parts grids and auras have hundreds of screen-space vertices with w=1.
+// Get x/y (or raw u/v) extrema without scalar compare/flag transfers.
+// Keep the original bounds if projection, NaN handling or zero ties matter.
+static bool MikuPan_CopyBoxExtrema(const float *buffer, int count, int stride,
+                                    int pos, bool require_unit_w, float out[4])
+{
+    if (count < 16)
+        return false;
+
+    int32x4_t lo = vdupq_n_s32(INT32_MAX);
+    int32x4_t hi = vdupq_n_s32(INT32_MIN);
+    for (int i = 0; i < count; ++i)
+    {
+        const float32x4_t v = vld1q_f32(buffer + i * stride + pos);
+        const int32x4_t key = MikuPan_CopyBoxOrder(vreinterpretq_s32_f32(v));
+        lo = vminq_s32(lo, key);
+        hi = vmaxq_s32(hi, key);
+    }
+
+    if (require_unit_w &&
+        (vgetq_lane_s32(lo, 3) != 0x3f800000 || vgetq_lane_s32(hi, 3) != 0x3f800000))
+        return false;
+
+    const int32x4_t xy = vcombine_s32(vget_low_s32(lo), vget_low_s32(hi));
+    const float32x4_t bounds = vreinterpretq_f32_s32(MikuPan_CopyBoxOrder(xy));
+    float tmp[4];
+    vst1q_f32(tmp, bounds);
+    for (int i = 0; i < 4; ++i)
+        if (!(fabsf(tmp[i]) >= 1e-30f && fabsf(tmp[i]) < 1e6f))
+            return false;
+    vst1q_f32(out, bounds);
+    return true;
+}
+#endif
+
 /* Screen box of a draw from the clip positions at float offset pos of each
  * stride-float vertex. The whole target when a vertex has w <= 0. */
 static void MikuPan_ScreenCopyDrawBox(const float *buffer, int vertex_count,
                                       int stride, int pos, float out[4])
 {
     float ndc[4] = {1e30f, 1e30f, -1e30f, -1e30f};
-    int i;
-
-    for (i = 0; i < vertex_count; i++)
+    int i = 0;
+#if defined(MIKUPAN_COPY_BOUNDS_NEON)
+    if (MikuPan_CopyBoxExtrema(buffer, vertex_count, stride, pos, true, ndc))
+        i = vertex_count;
+#endif
+    for (; i < vertex_count; i++)
     {
         const float *v = buffer + i * stride + pos;
         float x;
@@ -1404,6 +1765,40 @@ static void MikuPan_ScreenCopyFootprint(const float *buffer, int vertex_count,
         for (pair = 0; pair < (mapped ? 2 : 1); pair++)
         {
             float uv_box[4] = {1e30f, 1e30f, -1e30f, -1e30f};
+
+#if defined(MIKUPAN_COPY_BOUNDS_NEON)
+            // The viewport scales are nonnegative, so both sample
+            // mappings are monotone. Map and clamp just the extrema.
+            if (vertex_count >= 16 &&
+                (!mapped || (g_screen_copy_uv_scale[0] >= 0.0f &&
+                             g_screen_copy_uv_scale[1] >= 0.0f &&
+                             g_screen_copy_uv_offset[0] >= 0.0f &&
+                             g_screen_copy_uv_offset[1] >= 0.0f)) &&
+                MikuPan_CopyBoxExtrema(buffer, vertex_count, 12, pair * 2, false, uv_box))
+            {
+                for (i = 0; i < 4; ++i)
+                {
+                    const int axis = i & 1;
+                    if (mapped)
+                    {
+                        const float bias = g_screen_copy_uv_offset[axis];
+                        uv_box[i] = MikuPan_FastMinF(
+                            MikuPan_FastMaxF(bias + uv_box[i] * g_screen_copy_uv_scale[axis], bias),
+                            g_screen_copy_content_uv_max[axis]);
+                    }
+                    else
+                        uv_box[i] = MikuPan_FastMinF(MikuPan_FastMaxF(uv_box[i], 0.0f), 1.0f);
+
+                    if (!(fabsf(uv_box[i]) < 1e6f))
+                    {
+                        MikuPan_ScreenCopyBoxSetAll(out);
+                        return;
+                    }
+                }
+                MikuPan_ScreenCopyBoxUnion(out, uv_box);
+                continue;
+            }
+#endif
 
             for (i = 0; i < vertex_count; i++)
             {
@@ -1571,10 +1966,20 @@ static void MikuPan_ScreenCopyAddDirtyBox(MikuPan_ScreenCopyReuse *reuse, const 
 }
 #endif
 
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+void MikuPan_SetFinalAuraDraw(bool enabled)
+{
+    g_screen_copy_phase.final_aura = enabled;
+}
+#endif
+
 void MikuPan_ScreenCopyPhaseBegin(void)
 {
 #ifdef __vita__
     g_screen_copy_phase.active = 1;
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+    g_screen_copy_phase.final_aura = false;
+#endif
     g_screen_copy_phase.valid = 0;
 #endif
 }
@@ -1751,14 +2156,8 @@ static int MikuPan_UpdateScreenCopyTextureIndexed(sceGsTex0 *tex,
 
 #ifdef __vita__
     /*
-     * The Vita scene target is smaller than the logical render size
-     * (672x384 for a 791x448 logical frame). A logical-size copy meant a
-     * bilinear 672->791 upscale on the copy and a second bilinear resample
-     * when the effect sampled it back onto the 672x384 target, so every
-     * screen-copy effect blurred the frame it was meant to reproduce. It
-     * also made the copy a 791x448 linear surface instead of a tiled one.
-     *
-     * Copy at the physical scene size instead: a 1:1 copy of the scene.
+     * Copy at the physical scene size. A logical-size copy would resample
+     * twice and lose detail even when the scene matches the Vita display.
      * Every UV the effects use is normalized (offset/scale/content max or
      * gl_FragCoord / uRenderSize, and the GXM backend feeds uRenderSize the
      * physical target size), so the mapping is unchanged.
@@ -1820,7 +2219,26 @@ static int MikuPan_UpdateScreenCopyTextureIndexed(sceGsTex0 *tex,
         MikuPan_ScreenCopyFootprintIsClean(reuse, buffer, vertex_count,
                                            indices, index_count, sample))
     {
-        MikuPan_VitaGpuNoteScreenCopyReused();
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+        if (reuse->partial)
+        {
+            // The new draw only samples unchanged pixels. Complete its
+            // source now, retaining the dirty boxes and phase decisions
+            // of the original full copy. Never publish this as a phase.
+            MikuPan_VitaGpuSetCopyReason((int)reason);
+            MikuPan_GPUCopyTexture(source_texture, g_screen_copy_texture, copy_w, copy_h);
+            reuse->dst_serial = MikuPan_VitaGpuTextureWriteSerial(g_screen_copy_texture);
+            if (!MikuPan_VitaGpuCopyIsCurrent(source_texture, g_screen_copy_texture))
+            {
+                reuse->valid = 0;
+                phase->valid = 0;
+                return 0;
+            }
+            reuse->partial = false;
+        }
+        else
+#endif
+            MikuPan_VitaGpuNoteScreenCopyReused();
         have_copy = 1;
     }
 
@@ -1838,14 +2256,72 @@ static int MikuPan_UpdateScreenCopyTextureIndexed(sceGsTex0 *tex,
 
     if (!have_copy)
     {
-        MikuPan_VitaGpuSetCopyReason((int)reason);
-        MikuPan_GPUCopyTexture(source_texture,
-                               g_screen_copy_texture,
-                               copy_w,
-                               copy_h);
+        const bool black = g_review_step != PHOTO_OFF && live_scene && PhotoReviewBlackSource(
+            tex, vertex_count, indices, sample, reason, source_texture);
+        const bool use_black = black && g_black_copy_serial &&
+            g_black_copy_texture == g_screen_copy_texture &&
+            MikuPan_VitaGpuTextureWriteSerial(g_screen_copy_texture) == g_black_copy_serial;
+        if (black && g_review_step == PHOTO_CONTRAST)
+        {
+            // The final screen-space heat-haze shader reads only RGB.
+            // Never publish a post-blur alpha assumption to another effect.
+            g_review_step = PHOTO_OFF;
+            if (use_black)
+            {
+                g_review_step = PHOTO_DRAW_CONTRAST;
+                reuse->valid = 0;
+                MikuPan_VitaGpuNoteScreenCopyReused();
+                return 1;
+            }
+        }
+        bool partial = false;
+        if (use_black)
+        {
+            MikuPan_VitaGpuNoteScreenCopyReused();
+        }
+        else
+        {
+            g_black_copy_serial = 0;
+            MikuPan_VitaGpuSetCopyReason((int)reason);
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+            const bool grid = !phase->active &&
+                reason == MIKUPAN_SCREEN_COPY_REASON_PARTS_DEFORM &&
+                sample == MIKUPAN_SCREEN_COPY_SAMPLE_UV_AND_DST &&
+                vertex_count <= 289 && index_count <= 1536;
+            // Keep every shared snapshot complete. The last indexed aura
+            // has two mapped UV pairs per vertex, both included below.
+            const bool aura = phase->active && !phase->valid && phase->final_aura &&
+                reason == MIKUPAN_SCREEN_COPY_REASON_AURA &&
+                sample == MIKUPAN_SCREEN_COPY_SAMPLE_MAPPED_UV &&
+                vertex_count <= 1000 && vertex_count % 5 == 0 &&
+                index_count == vertex_count / 5 * 12;
+            if (live_scene && (grid || aura) && g_review_step == PHOTO_OFF &&
+                buffer && indices && vertex_count > 0 && index_count > 0)
+            {
+                float samples[4];
+                MikuPan_ScreenCopyFootprint(buffer, vertex_count, sample, copy_w, copy_h, samples);
+                partial = MikuPan_VitaGpuTryGridCopy(source_texture, g_screen_copy_texture,
+                                                   copy_w, copy_h, samples) != 0;
+            }
+#endif
+            if (!partial)
+                MikuPan_GPUCopyTexture(source_texture, g_screen_copy_texture, copy_w, copy_h);
+        }
 
-        reuse->valid = live_scene &&
-                       MikuPan_VitaGpuCopyIsCurrent(source_texture, g_screen_copy_texture);
+        const bool copied = use_black || partial ||
+                            MikuPan_VitaGpuCopyIsCurrent(source_texture, g_screen_copy_texture);
+        reuse->valid = live_scene && copied;
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+        reuse->partial = partial || !copied;
+        if (!copied)
+        {
+            // A failed full retry can leave the scratch texture partially
+            // populated. No draw or phase may sample that old rectangle.
+            phase->valid = 0;
+            g_review_step = PHOTO_OFF;
+            return 0;
+        }
+#endif
         reuse->src = source_texture;
         reuse->dst = g_screen_copy_texture;
         reuse->w = copy_w;
@@ -1854,7 +2330,19 @@ static int MikuPan_UpdateScreenCopyTextureIndexed(sceGsTex0 *tex,
         reuse->dst_serial = MikuPan_VitaGpuTextureWriteSerial(g_screen_copy_texture);
         reuse->dirty_count = 0;
 
-        if (phase_opt_in && live_scene && reuse->valid)
+        if (black && g_review_step != PHOTO_OFF)
+        {
+            g_black_copy_texture = g_screen_copy_texture;
+            g_black_copy_serial = reuse->valid ? reuse->dst_serial : 0;
+            if (g_black_copy_serial && g_review_step == PHOTO_BASE)
+                g_review_step = PHOTO_DRAW_BASE;
+            else if (g_black_copy_serial && g_review_step == PHOTO_BLUR)
+                g_review_step = PHOTO_DRAW_BLUR;
+            else
+                g_review_step = PHOTO_OFF;
+        }
+
+        if (phase_opt_in && live_scene && reuse->valid && !partial)
         {
             phase->valid = 1;
             phase->src = source_texture;
@@ -1916,7 +2404,12 @@ static void MikuPan_RenderUntexturedTriangles3DInternal(float *buffer, int verte
         buffer);
 
     const int sc_tracked = MikuPan_ScreenCopyTrackBegin();
-    MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, vertex_count);
+#ifdef __vita__
+    if (opaque)
+        MikuPan_VitaGpuDrawSolidTriangles(buffer, vertex_count);
+    else
+#endif
+        MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, vertex_count);
     MikuPan_ScreenCopyTrackEnd(sc_tracked, buffer, vertex_count, 8, 4);
     MikuPan_PerfDrawCall();
     MikuPan_RestoreParticleTriangleState();
@@ -1976,7 +2469,9 @@ void MikuPan_RenderSolidUntexturedTriangles3D(float *buffer, int vertex_count, i
 static void MikuPan_RenderScreenCopyTriangles3DInternal(sceGsTex0 *tex, float *buffer,
                                                         int vertex_count, int depth_mode,
                                                         MikuPan_GPUBlendMode blend_mode,
-                                                        MikuPan_ScreenCopyReason reason)
+                                                        MikuPan_ScreenCopyReason reason,
+                                                        const uint16_t *indices = nullptr,
+                                                        int index_count = 0)
 {
 #ifndef __vita__
     int i;
@@ -1994,8 +2489,8 @@ static void MikuPan_RenderScreenCopyTriangles3DInternal(sceGsTex0 *tex, float *b
 
     MikuPan_FlushTexturedSpriteBatch();
 
-    if (!MikuPan_UpdateScreenCopyTexture(tex, buffer, vertex_count,
-                                         MIKUPAN_SCREEN_COPY_SAMPLE_MAPPED_UV, reason))
+    if (!MikuPan_UpdateScreenCopyTextureIndexed(tex, buffer, vertex_count, indices, index_count,
+                                                MIKUPAN_SCREEN_COPY_SAMPLE_MAPPED_UV, reason))
     {
         return;
     }
@@ -2059,15 +2554,51 @@ static void MikuPan_RenderScreenCopyTriangles3DInternal(sceGsTex0 *tex, float *b
     }
 #endif
 
+#ifdef __vita__
+    if (indices && !MikuPan_GPUPrepareIndexedStream(vertex_count * sizeof(float[12]),
+                                                     index_count * sizeof(uint16_t)))
+    {
+        MikuPan_RestoreParticleTriangleState();
+        return;
+    }
+#endif
     MikuPan_StreamUploadFull(
         GL_ARRAY_BUFFER,
         pipeline->buffers[0].id,
         (GLsizeiptr)(vertex_count * 12 * (int)sizeof(float)),
         buffer);
 
+#ifdef __vita__
+    if (indices)
+        MikuPan_StreamUploadFull(GL_ELEMENT_ARRAY_BUFFER, pipeline->ibo,
+                                 (GLsizeiptr)(index_count * sizeof(uint16_t)), indices);
+    if (g_review_step == PHOTO_DRAW_BASE && !indices &&
+        SkipBlackReviewDraw(buffer, vertex_count, blend_mode, 0))
+        return;
+#endif
     const int sc_tracked = MikuPan_ScreenCopyTrackBegin();
-    MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, vertex_count);
+#ifdef __vita__
+    if (indices)
+        MikuPan_TimedDrawElements(GL_TRIANGLES, index_count, GL_UNSIGNED_SHORT, (void *)0);
+    else
+#endif
+        MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, vertex_count);
     MikuPan_ScreenCopyTrackEnd(sc_tracked, buffer, vertex_count, 12, 8);
+#ifdef __vita__
+    if (g_review_step == PHOTO_DRAW_BASE)
+    {
+        // Mode 0 maps opaque black to opaque black (output mask = 1).
+        bool exact = blend_mode == MIKUPAN_GPU_BLEND_NORMAL &&
+                     PhotoReviewDrawMatches(buffer, vertex_count);
+        for (int i = 0; exact && i < vertex_count; ++i)
+        {
+            const float *rgba = buffer + 12 * i + 4;
+            exact = rgba[0] == 1.0f && rgba[1] == 1.0f && rgba[2] == 1.0f && rgba[3] == 1.0f;
+        }
+        g_review_scene_serial = MikuPan_VitaGpuTextureWriteSerial(render_back_msaa.texture.id);
+        g_review_step = exact ? PHOTO_BLUR : PHOTO_OFF;
+    }
+#endif
     MikuPan_PerfDrawCall();
     MikuPan_RestoreParticleTriangleState();
 }
@@ -2086,6 +2617,52 @@ void MikuPan_RenderGhostAuraScreenCopyTriangles3D(sceGsTex0 *tex, float *buffer,
     MikuPan_RenderScreenCopyTriangles3DInternal(tex, buffer, vertex_count, depth_mode,
                                                 blend_mode, MIKUPAN_SCREEN_COPY_REASON_AURA);
 }
+
+// Backends without an index buffer share a lazily allocated expansion buffer.
+static float *ExpandScreenCopy(const float *buffer, const uint16_t *indices, int count)
+{
+    static float (*expanded)[12] = NULL;
+    if (!expanded)
+    {
+        expanded = (float (*)[12])malloc(sizeof(float[12]) *
+                                         MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES);
+        if (!expanded) return NULL;
+    }
+    for (int i = 0; i < count; ++i)
+        memcpy(expanded[i], buffer + indices[i] * 12, sizeof(float[12]));
+    return &expanded[0][0];
+}
+
+#ifdef __vita__
+void MikuPan_RenderGhostAuraFans(sceGsTex0 *tex, float *buffer, int vertex_count,
+                                 int depth_mode, MikuPan_GPUBlendMode blend_mode)
+{
+    constexpr int max_particles = 200;
+    static_assert(max_particles * 12 <= MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES);
+    if (vertex_count <= 0 || vertex_count > max_particles * 5 || vertex_count % 5)
+        return;
+
+    static uint16_t indices[max_particles * 12];
+    static int built = 0;
+    const int count = vertex_count / 5 * 12;
+    while (built < count)
+    {
+        const int base = built / 12 * 5;
+        static constexpr int fan[] = {0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1};
+        for (int offset : fan)
+            indices[built++] = (uint16_t)(base + offset);
+    }
+    if (!MikuPan_GetPipelineInfo(UV4_COLOUR4_POSITION4)->ibo)
+    {
+        float *expanded = ExpandScreenCopy(buffer, indices, count);
+        if (expanded)
+            MikuPan_RenderGhostAuraScreenCopyTriangles3D(tex, expanded, count, depth_mode, blend_mode);
+        return;
+    }
+    MikuPan_RenderScreenCopyTriangles3DInternal(tex, buffer, vertex_count, depth_mode,
+        blend_mode, MIKUPAN_SCREEN_COPY_REASON_AURA, indices, count);
+}
+#endif
 
 void MikuPan_RenderScreenCopyTriangles3DGSAlpha(sceGsTex0 *tex,
                                                 float *buffer,
@@ -2162,7 +2739,9 @@ static int MikuPan_RenderTextureIdTriangles3DWithState(unsigned int texture_id,
                                                        int vertex_count,
                                                        int depth_mode,
                                                        MikuPan_GPUBlendMode blend_mode,
-                                                       int normalize_depth)
+                                                       int normalize_depth,
+                                                       const uint16_t *indices = NULL,
+                                                       int index_count = 0)
 {
     if (texture_id == 0 || texture_w <= 0 || texture_h <= 0 ||
         buffer == NULL || vertex_count <= 0)
@@ -2172,6 +2751,21 @@ static int MikuPan_RenderTextureIdTriangles3DWithState(unsigned int texture_id,
 
     MIKUPAN_PERF_SCOPE(PERF_SECT_SPRITE_RENDER);
     MikuPan_FlushTexturedSpriteBatch();
+#ifdef __vita__
+    if (indices)
+    {
+        // Reserve both streams after the batch flush. A refused indexed
+        // draw must leave the vertices and draw state untouched for retry.
+        const auto *pipeline = MikuPan_GetPipelineInfo(UV4_COLOUR4_POSITION4);
+        if (!pipeline || !pipeline->ibo ||
+            !MikuPan_GPUPrepareIndexedStream(vertex_count * sizeof(float[12]),
+                                             index_count * sizeof(uint16_t)))
+            return 0;
+    }
+#else
+    (void)indices;
+    (void)index_count;
+#endif
     MikuPan_SetCurrentShaderProgram(SPRITE_SHADER);
     MikuPan_SetUniform1iToCurrentShader(0, "uTexture");
     MikuPan_SetUniform1fToCurrentShader(0.0f, "uPhotoNegativeStrength");
@@ -2201,8 +2795,18 @@ static int MikuPan_RenderTextureIdTriangles3DWithState(unsigned int texture_id,
         (GLsizeiptr)(vertex_count * 12 * (int)sizeof(float)),
         buffer);
 
+#ifdef __vita__
+    if (indices)
+        MikuPan_StreamUploadFull(GL_ELEMENT_ARRAY_BUFFER, pipeline->ibo,
+                                 (GLsizeiptr)(index_count * sizeof(uint16_t)), indices);
+#endif
     const int sc_tracked = MikuPan_ScreenCopyTrackBegin();
-    MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, vertex_count);
+#ifdef __vita__
+    if (indices)
+        MikuPan_TimedDrawElements(GL_TRIANGLES, index_count, GL_UNSIGNED_SHORT, (void *)0);
+    else
+#endif
+        MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, vertex_count);
     MikuPan_ScreenCopyTrackEnd(sc_tracked, buffer, vertex_count, 12, 8);
     MikuPan_PerfDrawCall();
     MikuPan_RestoreParticleTriangleState();
@@ -2257,6 +2861,48 @@ int MikuPan_RenderEnemyOutScreenCaptureTriangles(int slot,
                                                        1);
 }
 
+
+void MikuPan_RenderEnemyOutGrid(int slot, sceGsTex0 *fallback, float vertices[17 * 17][12])
+{
+    // One UV, colour and position per grid point in each pass. Keep the
+    // diagonal, winding and draw order of both original triangle lists.
+    constexpr int side = 17;
+    constexpr int count = (side - 1) * (side - 1) * 6;
+    struct Grid { uint16_t index[count]; };
+    static constexpr Grid grid = [] {
+        Grid g = {};
+        int i = 0;
+        for (int y = 0; y < side - 1; ++y)
+            for (int x = 0; x < side - 1; ++x)
+            {
+                const int tl = y * side + x;
+                g.index[i++] = tl;
+                g.index[i++] = tl + 1;
+                g.index[i++] = tl + side;
+                g.index[i++] = tl + 1;
+                g.index[i++] = tl + side + 1;
+                g.index[i++] = tl + side;
+            }
+        return g;
+    }();
+
+#ifdef __vita__
+    unsigned int id;
+    int width, height;
+    if (MikuPan_GetEnemyOutScreenCaptureTexture(slot, &id, &width, &height) &&
+        MikuPan_RenderTextureIdTriangles3DWithState(id, width, height, vertices[0], side * side,
+            MIKUPAN_DEPTH_ALWAYS, MIKUPAN_GPU_BLEND_NORMAL, 1, grid.index, count))
+        return;
+#endif
+    // No extra allocation when the private capture, IBO or stream is unavailable.
+    static float expanded[count][12];
+    for (int i = 0; i < count; ++i)
+        memcpy(expanded[i], vertices[grid.index[i]], sizeof(expanded[i]));
+    if (!MikuPan_RenderEnemyOutScreenCaptureTriangles(slot, expanded[0], count,
+            MIKUPAN_DEPTH_ALWAYS, MIKUPAN_GPU_BLEND_NORMAL))
+        MikuPan_RenderTexturedTriangles3DWithState(fallback, expanded[0], count,
+            MIKUPAN_DEPTH_ALWAYS, MIKUPAN_GPU_BLEND_NORMAL);
+}
 
 void MikuPan_RenderScreenCopyTriangles3DDirectUvGSAlpha(sceGsTex0 *tex,
                                                         float *buffer,
@@ -2491,8 +3137,21 @@ static int MikuPan_TryCopyFreeScreenPosDraw(sceGsTex0 *tex,
         (GLsizeiptr)(vertex_count * 8 * (int)sizeof(float)),
         &untextured[0][0]);
 
+    // The alternate contrast pass computes src * dst + dst, retaining
+    // destination alpha. It too is an identity only over certified black.
+    if (g_review_step == PHOTO_CONTRAST && modulate && vertex_count == 6 &&
+        k[0] >= 0.0f && k[1] >= 0.0f && k[2] >= 0.0f &&
+        MikuPan_VitaGpuBlackReviewDraw(g_review_scene_serial,
+                                      MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD, -1) &&
+        MikuPan_VitaGpuMatchesSpriteUpload(COLOUR4_POSITION4, &untextured[0][0], sizeof(float[6][8])))
+    {
+        g_review_step = PHOTO_OFF;
+        g_screen_copy_reuse.valid = 0;
+        MikuPan_RestoreParticleTriangleState();
+        return 1;
+    }
     const int sc_tracked = MikuPan_ScreenCopyTrackBegin();
-    MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, vertex_count);
+    MikuPan_VitaGpuDrawSolidTriangles(&untextured[0][0], vertex_count);
     MikuPan_ScreenCopyTrackEnd(sc_tracked, &untextured[0][0], vertex_count, 8, 4);
     MikuPan_PerfDrawCall();
     MikuPan_RestoreParticleTriangleState();
@@ -2577,9 +3236,38 @@ static void MikuPan_RenderScreenCopyTriangles3DScreenPosMode(sceGsTex0 *tex,
         (GLsizeiptr)(vertex_count * 12 * (int)sizeof(float)),
         buffer);
 
+#ifdef __vita__
+    if (g_review_step != PHOTO_OFF &&
+        screen_pos_mode == MIKUPAN_SCREEN_COPY_SCREEN_POS_MODULATE &&
+        SkipBlackReviewDraw(buffer, vertex_count, blend_mode, 4))
+        return;
+    if (g_review_step == PHOTO_DRAW_CONTRAST)
+        g_review_step = PHOTO_OFF;
+#endif
     const int sc_tracked = MikuPan_ScreenCopyTrackBegin();
     MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, vertex_count);
     MikuPan_ScreenCopyTrackEnd(sc_tracked, buffer, vertex_count, 12, 8);
+#ifdef __vita__
+    if (g_review_step == PHOTO_DRAW_BLUR)
+    {
+        // SubBlur multiplies black by 120/128 before NORMAL blending.
+        // RGB stays black (or the fragment is discarded for alpha=0).
+        // Bright SubContrast2 may still request a third copy.
+        const unsigned int mode = (unsigned int)blend_mode;
+        const float alpha = (float)((mode >> 8) & 255u) / 128.0f;
+        bool exact = screen_pos_mode == MIKUPAN_SCREEN_COPY_SCREEN_POS_MODULATE &&
+                     (mode & 255u) == MIKUPAN_GPU_BLEND_FIXED_ALPHA && alpha <= 1.0f &&
+                     PhotoReviewDrawMatches(buffer, vertex_count);
+        for (int i = 0; exact && i < vertex_count; ++i)
+        {
+            const float *rgba = buffer + 12 * i + 4;
+            exact = rgba[0] == 0.9375f && rgba[1] == 0.9375f && rgba[2] == 0.9375f &&
+                    rgba[3] == alpha;
+        }
+        g_review_scene_serial = MikuPan_VitaGpuTextureWriteSerial(render_back_msaa.texture.id);
+        g_review_step = exact ? PHOTO_CONTRAST : PHOTO_OFF;
+    }
+#endif
     MikuPan_PerfDrawCall();
     MikuPan_RestoreParticleTriangleState();
 }
@@ -2608,11 +3296,7 @@ void MikuPan_RenderScreenCopyTriangles3DResolve(sceGsTex0 *tex,
         MIKUPAN_SCREEN_COPY_REASON_OTHER);
 }
 
-void MikuPan_RenderScreenCopyTriangles3DFullDeform(sceGsTex0 *tex,
-                                                   float *buffer,
-                                                   int vertex_count,
-                                                   int depth_mode,
-                                                   MikuPan_GPUBlendMode blend_mode)
+static bool MikuPan_MapFullDeformUV(float *buffer, int vertex_count)
 {
     float half_w;
     float half_h;
@@ -2622,13 +3306,13 @@ void MikuPan_RenderScreenCopyTriangles3DFullDeform(sceGsTex0 *tex,
 
     if (buffer == NULL || vertex_count <= 0)
     {
-        return;
+        return false;
     }
 
     MikuPan_GetFullScreenHalfExtent(&half_w, &half_h);
     if (half_w <= 0.0f || half_h <= 0.0f)
     {
-        return;
+        return false;
     }
 
     source_x0 = PS2_CENTER_X - half_w;
@@ -2643,6 +3327,57 @@ void MikuPan_RenderScreenCopyTriangles3DFullDeform(sceGsTex0 *tex,
         vertex[0] = (source_x - source_x0) / (half_w * 2.0f);
         vertex[1] = (source_y - source_y0) / half_h;
     }
+
+    return true;
+}
+
+#ifdef __vita__
+void MikuPan_RenderScreenCopyDeformGrid(sceGsTex0 *tex, float *buffer, int cols, int rows)
+{
+    if (cols <= 0 || cols > 32 || rows <= 0 || rows > 24)
+        return;
+
+    const int stride = cols + 1;
+    const int points = stride * (rows + 1);
+    if (!MikuPan_MapFullDeformUV(buffer, points))
+        return;
+
+    // The topology depends only on the grid dimensions. The upload copies
+    // these indices, so the next draw can safely use another grid size.
+    static uint16_t indices[MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES];
+    static int last_cols, last_rows;
+    if (last_cols != cols || last_rows != rows)
+    {
+        int n = 0;
+        for (int y = 0; y < rows; ++y)
+        {
+            for (int x = 0; x < cols; ++x)
+            {
+                const int tl = y * stride + x;
+                indices[n++] = tl;
+                indices[n++] = tl + stride;
+                indices[n++] = tl + 1;
+                indices[n++] = tl + 1;
+                indices[n++] = tl + stride;
+                indices[n++] = tl + stride + 1;
+            }
+        }
+        last_cols = cols;
+        last_rows = rows;
+    }
+    MikuPan_RenderScreenCopyTriangles3DSTQIndexed(
+        tex, buffer, points, indices, cols * rows * 6, 1, MIKUPAN_SCREEN_COPY_REASON_DEFORM);
+}
+#endif
+
+void MikuPan_RenderScreenCopyTriangles3DFullDeform(sceGsTex0 *tex,
+                                                   float *buffer,
+                                                   int vertex_count,
+                                                   int depth_mode,
+                                                   MikuPan_GPUBlendMode blend_mode)
+{
+    if (!MikuPan_MapFullDeformUV(buffer, vertex_count))
+        return;
 
     MikuPan_RenderScreenCopyTriangles3DScreenPosMode(
         tex, buffer, vertex_count, depth_mode, blend_mode,
@@ -2751,7 +3486,7 @@ void MikuPan_RenderFinderViewportBlurTriangles3D(sceGsTex0 *tex,
     GLuint source_texture = 0;
     int shader = FINDER_VIEWPORT_BLUR_SHADER;
 #ifdef __vita__
-    if (mikupan_configuration.renderer.frame_rate_mode == 1 &&
+    if (mikupan_configuration.renderer.frame_rate_mode != MIKUPAN_FRAME_VARIABLE &&
         !mikupan_hidden_game_tick && !MikuPan_IsWireframeRendering() &&
         blend_mode == MIKUPAN_GPU_BLEND_NORMAL &&
         g_screen_copy_phase.active && !g_screen_copy_phase.valid)
@@ -2932,6 +3667,12 @@ void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(sceGsTex0 *tex, float *buffer
          * normalizing every copy in the expanded list. */
         MikuPan_NormalizeTexturedTriangleDepths(buffer, vertex_count);
 
+        if (!MikuPan_GPUPrepareIndexedStream(vertex_count * sizeof(float[12]),
+                                              index_count * sizeof(uint16_t)))
+        {
+            MikuPan_RestoreParticleTriangleState();
+            return;
+        }
         MikuPan_StreamUploadFull(
             GL_ARRAY_BUFFER,
             pipeline->buffers[0].id,
@@ -2946,48 +3687,33 @@ void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(sceGsTex0 *tex, float *buffer
         const int sc_tracked = MikuPan_ScreenCopyTrackBegin();
         MikuPan_TimedDrawElements(GL_TRIANGLES, index_count, GL_UNSIGNED_SHORT, (void *)0);
         MikuPan_ScreenCopyTrackEnd(sc_tracked, buffer, vertex_count, 12, 8);
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+        if (sc_tracked && reason == MIKUPAN_SCREEN_COPY_REASON_PARTS_DEFORM &&
+            g_screen_copy_reuse.valid && g_screen_copy_reuse.dirty_count == 1)
+            MikuPan_VitaGpuNoteGridWrite(pipeline->vao, vertex_count, index_count,
+                                        g_screen_copy_reuse.dirty_box[0]);
+#endif
         MikuPan_PerfDrawCall();
         MikuPan_RestoreParticleTriangleState();
         return;
     }
 #endif
 
-    /* No index buffer on this backend: expand to the plain triangle list.
-     * The buffer comes from the heap on first use so the Vita image, which
-     * normally never takes this path, carries no static copy of it. */
-    {
-        static float (*expanded)[12] = NULL;
-        int i;
-
-        if (expanded == NULL)
-        {
-            expanded = (float (*)[12])malloc(sizeof(float[12]) *
-                                             MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES);
-            if (expanded == NULL)
-            {
-                return;
-            }
-        }
-
-        if (index_count > MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES)
-        {
-            index_count = MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES - (MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES % 3);
-        }
-
-        for (i = 0; i < index_count; i++)
-        {
-            memcpy(expanded[i], buffer + indices[i] * 12, sizeof(float[12]));
-        }
-
-        MikuPan_RenderScreenCopyTriangles3DSTQ(tex, &expanded[0][0], index_count,
-                                               depth_mode, reason);
-    }
+    if (index_count > MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES)
+        index_count = MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES - (MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES % 3);
+    float *expanded = ExpandScreenCopy(buffer, indices, index_count);
+    if (expanded)
+        MikuPan_RenderScreenCopyTriangles3DSTQ(tex, expanded, index_count, depth_mode, reason);
 }
 
 const MikuPan_TextureInfo *MikuPan_GetScreenCopyTextureInfo(void)
 {
     static MikuPan_TextureInfo info = {0};
 
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+    if (g_screen_copy_reuse.partial)
+        return NULL;
+#endif
     if (g_screen_copy_texture == 0)
     {
         return NULL;

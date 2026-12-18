@@ -1641,20 +1641,41 @@ msgstr "Rétablir la visée gyroscopique par défaut."
 msgid "Frame Rate"
 msgstr "Images/s"
 
-msgid "Uncapped (Variable Speed)"
-msgstr "Sans limite (vitesse var.)"
+msgid "Uncapped"
+msgstr "Sans limite"
 
-msgid "30 FPS (Full Speed)"
-msgstr "30 FPS (vitesse 1×)"
+msgid "30 FPS"
+msgstr "30 FPS"
 
-msgid "30 FPS runs the game at its original speed. Uncapped draws more frames but slows down in heavy scenes. Heavy fights may fall back to variable speed."
-msgstr "À 30 FPS, le jeu tourne à sa vitesse d’origine. Sans limite, il affiche plus d’images, mais ralentit dans les scènes chargées. Les combats intenses peuvent repasser en vitesse variable."
+msgid "60 FPS (Experimental)"
+msgstr "60 FPS (expérimental)"
+
+msgid "30 FPS is recommended. Experimental 60 FPS tries to catch up after missed frames. Uncapped slows the game in heavy scenes."
+msgstr "30 FPS recommandé. Le mode 60 FPS expérimental tente de rattraper les retards. Sans limite, le jeu ralentit dans les scènes chargées."
 
 msgid "Show FPS"
 msgstr "Afficher les FPS"
 
 msgid "Show the frame rate in the top-left corner."
 msgstr "Affiche le nombre d’images par seconde en haut à gauche."
+
+msgid "3D Resolution"
+msgstr "Résolution 3D"
+
+msgid "Render the 3D scene at this size. The HUD and menus stay at the screen's own resolution."
+msgstr "Dessine la scène 3D à cette taille. L’affichage tête haute et les menus restent à la résolution de l’écran."
+
+msgid "Native (960 x 544)"
+msgstr "Native (960 x 544)"
+
+msgid "Balanced (768 x 448)"
+msgstr "Équilibrée (768 x 448)"
+
+msgid "Performance (672 x 384)"
+msgstr "Performance (672 x 384)"
+
+msgid "Compact (576 x 320)"
+msgstr "Compacte (576 x 320)"
 
 msgid "D-Pad"
 msgstr "Croix dir."
@@ -1775,3 +1796,50 @@ msgstr "Impossible de lire ce fichier."
 
 msgid "That file is not IMG_BD.BIN."
 msgstr "Ce fichier n’est pas IMG_BD.BIN."
+
+# --- Vita updates ---
+msgid "Updates"
+msgstr "Mises à jour"
+
+msgid "Check for Updates"
+msgstr "Rechercher les mises à jour"
+
+msgid "Check GitHub at startup. You choose whether to download and install a new version."
+msgstr "Vérifie sur GitHub au démarrage. Tu choisis si tu veux télécharger et installer une nouvelle version."
+
+msgid "Download this update from GitHub and restart the game?"
+msgstr "Télécharger cette mise à jour depuis GitHub et redémarrer le jeu ?"
+
+msgid "Downloading and verifying the update…"
+msgstr "Téléchargement et vérification de la mise à jour…"
+
+msgid "Installing the update. Keep the game open."
+msgstr "Installation en cours. Ne fermez pas le jeu."
+
+msgid "Update failed. The previous version was kept."
+msgstr "Échec de la mise à jour. La version précédente a été conservée."
+
+msgid "Check free space and the update folder on ux0:."
+msgstr "Vérifiez l’espace libre et le dossier de mise à jour sur ux0:."
+
+msgid "Update interrupted. Reinstall the VPK with VitaShell."
+msgstr "Mise à jour interrompue. Réinstallez le VPK avec VitaShell."
+
+msgid "Update installed. Open Project Zero again."
+msgstr "Mise à jour installée. Relancez Project Zero."
+
+# --- Dynamic Shadows (mikupan_rml_options.cpp) ---
+msgid "Shadows"
+msgstr "Ombres"
+
+msgid "Dynamic Shadows"
+msgstr "Ombres dynamiques"
+
+msgid "Gives Miku a cast shadow. Room objects stay unshadowed: each of their shadow passes reloads the whole 3D frame."
+msgstr "Donne une ombre portée à Miku. Les objets du décor restent sans ombre : chaque passe d'ombre recharge toute l'image 3D."
+
+msgid "Player (Fast)"
+msgstr "Miku (rapide)"
+
+msgid "Player (Sharp)"
+msgstr "Miku (nette)"

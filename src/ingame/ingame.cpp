@@ -439,9 +439,11 @@ void InGameMain()
         
         tmp_room_no = room_wrk.disp_no[1];
         
-        if (ChkNextRoomIsInsite() == 0xff)
+        const bool hide_next_room = ChkNextRoomIsInsite() == 0xff && tmp_room_no != 0xff;
+        if (hide_next_room)
         {
             room_wrk.disp_no[1] = 0xff;
+            SetItemDispData(1);
         }
         
         NakasuHazeSet();
@@ -452,6 +454,10 @@ void InGameMain()
         MikuPan_VitaSectionEndExclusive(MIKUPAN_VITA_SECT_FX_IG2);
         
         room_wrk.disp_no[1] = tmp_room_no;
+        if (hide_next_room)
+        {
+            SetItemDispData(1);
+        }
     }
     
     /* vita_sections "logic": everything between the IG2 and IG3 effect passes. */

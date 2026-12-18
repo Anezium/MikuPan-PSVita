@@ -8,6 +8,9 @@ enum {
     MIKUPAN_FINDER_SKIP_SURROUND = 1u << 3,
     MIKUPAN_FINDER_SKIP_DQ       = 1u << 4,
     MIKUPAN_FINDER_SKIP_GHOST    = 1u << 5,
+    /* A/B the optimized programs against their full shader equivalents. */
+    MIKUPAN_FINDER_SKIP_SPOT2    = 1u << 6,
+    MIKUPAN_FINDER_SKIP_SPRITE_CUTOUT = 1u << 7,
 };
 
 #ifdef __cplusplus

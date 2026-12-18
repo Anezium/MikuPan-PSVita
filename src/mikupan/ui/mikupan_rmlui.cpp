@@ -1398,12 +1398,12 @@ void UpdateContextDimensions(void)
 
     int width = 1;
     int height = 1;
-    SDL_GetWindowSizeInPixels(g_rml.window, &width, &height);
+    MikuPan_GetFrameWindowSizeInPixels(g_rml.window, &width, &height);
     width = std::max(width, 1);
     height = std::max(height, 1);
 
-    int render_width = MikuPan_GetRenderResolutionWidth();
-    int render_height = MikuPan_GetRenderResolutionHeight();
+    int render_width, render_height;
+    MikuPan_GetRenderResolutionSize(&render_width, &render_height);
     render_width = std::max(render_width, 1);
     render_height = std::max(render_height, 1);
 
@@ -1530,8 +1530,8 @@ Rml::Vector2i ConvertMousePosition(float x, float y)
     int window_h = 1;
     int pixel_w = 1;
     int pixel_h = 1;
-    SDL_GetWindowSize(g_rml.window, &window_w, &window_h);
-    SDL_GetWindowSizeInPixels(g_rml.window, &pixel_w, &pixel_h);
+    MikuPan_GetFrameWindowSize(g_rml.window, &window_w, &window_h);
+    MikuPan_GetFrameWindowSizeInPixels(g_rml.window, &pixel_w, &pixel_h);
 
     const float scale_x =
         window_w > 0 ? static_cast<float>(pixel_w) / window_w : 1.0f;
@@ -2060,10 +2060,19 @@ void UpdateGamepadNavigation(void)
     const bool cancel = SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST)
                         || SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_NORTH)
                         || SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_BACK);
-    const bool prev_section =
+    bool prev_section =
         SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
-    const bool next_section =
+    bool next_section =
         SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+#ifdef __vita__
+    // Some Vita input mappings expose L/R as triggers. Merge the two
+    // reports before edge detection so a press can advance only one tab.
+    if (MikuPan_RmlOptionsIsOpen())
+    {
+        prev_section |= AxisPositive(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+        next_section |= AxisPositive(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+    }
+#endif
 
     const uint64_t now = SDL_GetTicks();
     UpdatePadAction(MIKUPAN_RML_PAD_UP, up, true, now);

@@ -75,22 +75,22 @@ int main(int argc, char **argv)
         pos += length;
     }
     assert(records == 8);
-    assert(!candidate.Caption(-1) && !candidate.Caption(8));
-    const int widths[] = {91, 48, 48, 48, 48, 48, 48, 67};
-    for (int i = 0; i < 8; ++i)
+    assert(!candidate.Caption(-1) && !candidate.Caption(12));
+    const int widths[] = {91, 48, 48, 48, 48, 48, 48, 67, 48, 48, 48, 72};
+    for (int i = 0; i < 12; ++i)
     {
         auto *text = candidate.Caption(i);
         assert(text && candidate.Owns(text));
         int width = 0;
         int offset = 0;
-        while (offset < 6 && text[offset] != 0xff)
+        while (offset < 7 && text[offset] != 0xff)
         {
             int bank = 1;
             if (text[offset] >= 0xf0) bank = text[offset++] - 0xf0 + 2;
-            assert(offset < 6 && bank <= 5 && text[offset] < Glyphs);
+            assert(offset < 7 && bank <= 5 && text[offset] < Glyphs);
             width += candidate.Width(bank, text[offset++]);
         }
-        assert(offset < 6 && width == widths[i]);
+        assert(offset < 7 && width == widths[i]);
     }
     assert(candidate.Width(1, 0) == 24 && candidate.Width(1, 63) == 12);
     assert(candidate.Width(2, 39) == 8 && candidate.Width(5, 209) == 24);

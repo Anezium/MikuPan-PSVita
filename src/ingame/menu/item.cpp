@@ -1826,13 +1826,17 @@ void RGBtoCLR(int rgb, u_char *r, u_char *g, u_char *b)
 int PutJapaneseCaptionYW(int sprite, int x, int y, int alpha, int pri)
 {
 #ifdef BUILD_EU_VERSION
-    auto *text = JapaneseText::pack.Caption(sprite - MNU_GRB_CAP_MENU);
+    const bool mapLabel = sprite >= MAP_FNT_ZOOM && sprite <= MAP_FNT_PRESENT;
+    if (!mapLabel && (sprite < MNU_GRB_CAP_MENU || sprite > MNU_GRB_CAP_PROTECT)) return 0;
+    const int index = mapLabel ? 8 + sprite - MAP_FNT_ZOOM : sprite - MNU_GRB_CAP_MENU;
+    auto *text = JapaneseText::pack.Caption(index);
     if (text)
     {
         DISP_STR label{};
         label.str = text;
         label.pos_x = x;
-        label.pos_y = y + 3; // Center a 24 px glyph in the 30 px caption.
+        label.pos_y = y + (mapLabel ? 0 : 3); // Button captions are 30 px tall.
+        if (sprite == MAP_FNT_PRESENT) label.x_wide = -2;
         label.r = label.g = label.b = 0x80;
         label.alpha = alpha;
         label.pri = pri;

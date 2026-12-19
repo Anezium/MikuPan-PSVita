@@ -21,7 +21,7 @@ constexpr size_t Directory = FontOffset + FontSize;
 
 // The EU control strip has no equivalent texture on the Japanese disc.
 // Short translations in the disc font's glyph order, starting at MNU_GRB_CAP_MENU.
-uint8_t captions[][6] = {
+uint8_t captions[][7] = {
     {152, 140, 180, 0xf0, 26, 0xff}, // メニュー
     {0xf2, 98, 0xf0, 80, 0xff},      // 移動
     {0xf1, 166, 113, 0xff},          // 戻る
@@ -30,6 +30,12 @@ uint8_t captions[][6] = {
     {0xf1, 149, 105, 0xff},          // 進む
     {0xf1, 73, 0xf1, 3, 0xff},       // 拡大
     {161, 182, 126, 0xff},           // ロック
+    // PL_SMAP uses a different texture layout in Japan. The four labels
+    // below follow the Japanese map, in the order of the EU MAP_FNT sprites.
+    {0xf1, 73, 0xf2, 147, 0xff},            // 拡縮
+    {0xf2, 98, 0xf0, 80, 0xff},             // 移動
+    {0xf1, 111, 0xf1, 112, 0xff},           // 切替
+    {0xf1, 57, 0xf1, 115, 0xf0, 183, 0xff}, // 現在地
 };
 
 uint32_t Word(const uint8_t *p)

@@ -1137,7 +1137,7 @@ void MikuPan_VitaSectionEndExclusive(int section)
 }
 #endif /* __vita__ */
 
-#ifdef __cplusplus
+#if defined(__cplusplus) && defined(__vita__)
 extern "C"
 #endif
 void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames)

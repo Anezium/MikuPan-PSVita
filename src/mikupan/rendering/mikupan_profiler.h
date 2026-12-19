@@ -267,7 +267,9 @@ void MikuPan_VitaSectionEndExclusive(int section);
 /// CalcVertexBuffer, SetVUVNDataPost and MikuPan_MeshCache_StreamVbo over
 /// every mesh, and ef_zs is EffectZSort inside fx_ig2. New fields are
 /// appended so older parsers keep theirs.
-#ifdef __cplusplus
+// The Vita entry point uses a C symbol. Desktop links both regional
+// engines, so keep each implementation in its C++ namespace there.
+#if defined(__cplusplus) && defined(__vita__)
 extern "C"
 #endif
 void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames);

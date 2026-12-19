@@ -1508,7 +1508,8 @@ static void DspLayOut(short int pos_x, short int pos_y, u_char alpha)
 
     ds.alpha = alpha;
 
-    DispSprD(&ds);
+    if (!PutJapaneseCaptionYW(MNU_GRB_CAP_EXIT, ds.x, ds.y, ds.alpha, ds.pri))
+        DispSprD(&ds);
 
     if (map.visit_flr > 1)
     {

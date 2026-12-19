@@ -19,6 +19,19 @@ constexpr size_t Widths = 8;
 constexpr size_t FontOffset = Widths + 5 * Glyphs;
 constexpr size_t Directory = FontOffset + FontSize;
 
+// The EU control strip has no equivalent texture on the Japanese disc.
+// Short translations in the disc font's glyph order, starting at MNU_GRB_CAP_MENU.
+uint8_t captions[][6] = {
+    {152, 140, 180, 0xf0, 26, 0xff}, // メニュー
+    {0xf2, 98, 0xf0, 80, 0xff},      // 移動
+    {0xf1, 166, 113, 0xff},          // 戻る
+    {0xf1, 48, 0xf0, 125, 0xff},     // 使用
+    {0xf1, 168, 200, 0xff},          // 選ぶ
+    {0xf1, 149, 105, 0xff},          // 進む
+    {0xf1, 73, 0xf1, 3, 0xff},       // 拡大
+    {161, 182, 126, 0xff},           // ロック
+};
+
 uint32_t Word(const uint8_t *p)
 {
     return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
@@ -42,9 +55,17 @@ const uint8_t *Pack::Font() const
 bool Pack::Owns(const uint8_t *p) const
 {
     if (!active) return false;
+    if (reinterpret_cast<uintptr_t>(p) - reinterpret_cast<uintptr_t>(captions) < sizeof(captions))
+        return true;
     const auto offset = reinterpret_cast<uintptr_t>(p) - reinterpret_cast<uintptr_t>(storage.data());
     return offset >= Word(storage.data() + Directory + 4 * (IngameBanks + MapCount)) &&
            offset < TextEnd;
+}
+
+uint8_t *Pack::Caption(int index) const
+{
+    if (!active || index < 0 || size_t(index) >= sizeof(captions) / sizeof(captions[0])) return nullptr;
+    return captions[index];
 }
 
 void Pack::ApplyMenuLabels(int file, uint8_t *bytes, size_t size) const

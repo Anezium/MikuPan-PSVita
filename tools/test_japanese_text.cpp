@@ -33,6 +33,7 @@ int main(int argc, char **argv)
     assert(candidate.Load(bytes) && candidate.Installed());
     assert(!candidate.Load(bytes)); // Never invalidate a pointer held by a dialogue.
     assert(!candidate.Active() && !candidate.Ingame(0, 0).data);
+    assert(!candidate.Caption(0));
     MikuPanFonts::Atlases atlases;
     std::string error;
     assert(MikuPanFonts::Decode(candidate.Font(), FontSize, MikuPanFonts::BankTex0, atlases, error));
@@ -74,6 +75,23 @@ int main(int argc, char **argv)
         pos += length;
     }
     assert(records == 8);
+    assert(!candidate.Caption(-1) && !candidate.Caption(8));
+    const int widths[] = {91, 48, 48, 48, 48, 48, 48, 67};
+    for (int i = 0; i < 8; ++i)
+    {
+        auto *text = candidate.Caption(i);
+        assert(text && candidate.Owns(text));
+        int width = 0;
+        int offset = 0;
+        while (offset < 6 && text[offset] != 0xff)
+        {
+            int bank = 1;
+            if (text[offset] >= 0xf0) bank = text[offset++] - 0xf0 + 2;
+            assert(offset < 6 && bank <= 5 && text[offset] < Glyphs);
+            width += candidate.Width(bank, text[offset++]);
+        }
+        assert(offset < 6 && width == widths[i]);
+    }
     assert(candidate.Width(1, 0) == 24 && candidate.Width(1, 63) == 12);
     assert(candidate.Width(2, 39) == 8 && candidate.Width(5, 209) == 24);
     assert(!candidate.Width(0, 0) && !candidate.Width(6, 0) && !candidate.Width(2, 210));
@@ -120,6 +138,7 @@ int main(int argc, char **argv)
     std::cout << ingame << " in-game entries, " << events << " event entries, "
               << documentPages << " file pages\n";
     candidate.FontFailure();
+    assert(!candidate.Caption(0));
     assert(!candidate.Owns(diary.data) && !candidate.Ingame(18, 0).data);
     assert(candidate.FontFailed() && !candidate.Event(0, 0).data);
     candidate.SetFontsReady(true);

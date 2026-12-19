@@ -43,6 +43,7 @@ public:
     int Width(int bank, int glyph) const;
     Message Ingame(int category, int number);
     Message Event(int map, int number);
+    uint8_t *Caption(int index) const;
     void ApplyMenuLabels(int file, uint8_t *bytes, size_t size) const;
 
 private:

@@ -1822,6 +1822,27 @@ void RGBtoCLR(int rgb, u_char *r, u_char *g, u_char *b)
     *b = rgb >> 0;
 }
 
+// Return the space occupied by the caption, or zero to draw the usual sprite.
+int PutJapaneseCaptionYW(int sprite, int x, int y, int alpha, int pri)
+{
+#ifdef BUILD_EU_VERSION
+    auto *text = JapaneseText::pack.Caption(sprite - MNU_GRB_CAP_MENU);
+    if (text)
+    {
+        DISP_STR label{};
+        label.str = text;
+        label.pos_x = x;
+        label.pos_y = y + 3; // Center a 24 px glyph in the 30 px caption.
+        label.r = label.g = label.b = 0x80;
+        label.alpha = alpha;
+        label.pri = pri;
+        SetMessageV2(&label);
+        return GetStrWidth(text);
+    }
+#endif
+    return 0;
+}
+
 void PutStringYW(u_char msg_knd, u_char msg_no, short int pos_x, short int pos_y, int rgb, u_char alpha, int pri, u_char type)
 {
     DISP_STR ds;

@@ -2854,7 +2854,8 @@ void RelDspBackGrd()
     ds.x = 474.0f;
     ds.y = rel_csr.offy + 96;
 
-    DispSprD(&ds);
+    if (!PutJapaneseCaptionYW(MNU_GRB_CAP_EXIT, ds.x, ds.y, ds.alpha, ds.pri))
+        DispSprD(&ds);
 
     DspMenuTitle(yw2d.io_x[1], yw2d.io_y[1] + rel_csr.offy - 22.0f, 128.0f, 30, 4);
 
@@ -3078,11 +3079,22 @@ void DispCaption(int no, u_char alp)
         DispSqrD(&dq);
     }
 
-    for (i = 0; cdp->cds[i].str != 0 && i < 4; i++)
+    int nextX = 0;
+    for (i = 0; i < 4 && cdp->cds[i].str != 0; i++)
     {
         cdsp = &cdp->cds[i];
 
-        DrawButtonTexNZ(0xa000, cdsp->mark, clp->x + cdsp->x, clp->y + cdsp->y + 1, alp);
+        // The Japanese word for Menu is wider than its EU sprite. Keep
+        // the following button clear of the last glyph on four-button rows.
+        const int x = clp->x + (cdsp->x < nextX ? nextX : cdsp->x);
+        const int y = clp->y + cdsp->y;
+        DrawButtonTexNZ(pri, cdsp->mark, x, y + 1, alp);
+        const int width = PutJapaneseCaptionYW(cdsp->str, x + 24, y, alp, pri);
+        if (width)
+        {
+            nextX = x - clp->x + 24 + width + 6;
+            continue;
+        }
 
         ssd = spr_dat[cdsp->str];
 
@@ -3095,8 +3107,8 @@ void DispCaption(int no, u_char alp)
 
         ds.alpha = alp;
 
-        ds.x = clp->x + cdsp->x + 24;
-        ds.y = clp->y + cdsp->y;
+        ds.x = x + 24;
+        ds.y = y;
 
         DispSprD(&ds);
 

@@ -161,6 +161,40 @@ static inline int PartsDeformIsFinite(float value)
     return isfinite(value);
 }
 
+static inline bool PartsDeformValidQ(float q)
+{
+    return PartsDeformIsFinite(q) && q > 0.00000001f;
+}
+
+// Called only on the rectangular lattice before either effect displaces it.
+// On Vita the packet needs only the Q validity test. W is monotone in each
+// coordinate separately, even with rounded adds. A finite positive Q at all
+// four corners rules out a W sign change, with the smallest Q at a corner.
+// A null result tells the Vita packet that every vertex passed.
+static sceVu0FVECTOR *PreparePartsGridSTQ(sceVu0FVECTOR *stq, sceVu0FVECTOR *vt,
+                                          int width, int height)
+{
+#ifdef __vita__
+    const int count = width * height;
+    const int corners[] = {0, width - 1, count - width, count - 1};
+    bool valid = true;
+    for (int i : corners)
+    {
+        sceVu0FVECTOR sample;
+        PartsDeformGridSTQ(sample, vt[i]);
+        if (!PartsDeformValidQ(sample[2]))
+        {
+            valid = false;
+            break;
+        }
+    }
+    if (valid) return nullptr;
+#endif
+    for (int i = 0; i < width * height; ++i)
+        PartsDeformGridSTQ(stq[i], vt[i]);
+    return stq;
+}
+
 static int PartsDeformClipHasUsableW(const sceVu0FVECTOR clip)
 {
     const float min_w = 0.00001f;
@@ -806,8 +840,7 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
             gl_clip[i] = 0;
 
             if (PartsDeformClipToNDC(gl_ndc[i], clip) &&
-                PartsDeformIsFinite(stq[i][2]) &&
-                stq[i][2] > 0.00000001f)
+                (!stq || PartsDeformValidQ(stq[i][2])))
             {
                 continue;
             }
@@ -1154,11 +1187,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         yy += scly2;
     }
 
-    for (i = 0; i < vnumh*vnumw; i++)
-    {
-        PartsDeformGridSTQ(stq[i], vt[i]);
-    }
-
+    auto *grid_stq = PreparePartsGridSTQ(stq, vt, vnumw, vnumh);
     CalcPartsDeformSourceUV(src_uv, vnumh * vnumw, vt, wlm, trate);
 
     if (ec->dat.uc8[1] & 1)
@@ -1449,11 +1478,11 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
     if (page != 0)
     {
-        MakePartsDeformPacket(pnumw, pnumh, vt, wlm, stq, src_uv, alpha2, aprate, tex0);
+        MakePartsDeformPacket(pnumw, pnumh, vt, wlm, grid_stq, src_uv, alpha2, aprate, tex0);
     }
     else
     {
-        MakePartsDeformPacket(pnumw, pnumh, vt, wlm, stq, src_uv, alpha1, aprate, tex0);
+        MakePartsDeformPacket(pnumw, pnumh, vt, wlm, grid_stq, src_uv, alpha1, aprate, tex0);
     }
 
     return ret_num;
@@ -1795,14 +1824,13 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
             vt[k][2] = 0.0f;
             vt[k][3] = 1.0f;
 
-            PartsDeformGridSTQ(stq[k], vt[k]);
-
             xx += sclx2;
             k++;
         }
         yy += scly2;
     }
 
+    auto *grid_stq = PreparePartsGridSTQ(stq, vt, vnumw, vnumh);
     CalcPartsDeformSourceUV(src_uv, vnumh * vnumw, vt, wlm, stqparam[0][2]);
 
     switch (sbj)
@@ -1951,7 +1979,7 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     }
 
     Reserve2DPacket(0x1000);
-    MakePartsDeformPacket(pnumw, pnumh, vt, wlm, stq, src_uv, alpha, aprate, tex0);
+    MakePartsDeformPacket(pnumw, pnumh, vt, wlm, grid_stq, src_uv, alpha, aprate, tex0);
 
     return retnum;
 }

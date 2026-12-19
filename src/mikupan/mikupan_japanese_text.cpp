@@ -13,7 +13,8 @@ namespace
 {
 // tools/make_japanese_text.py emits a deterministic pack for SLPS-25074.
 // Only that exact pack has been verified against the EU bytecode interpreter.
-constexpr char Digest[] = "c0332fc5080ebfcf9a8e94e955b69a89debc13e25b2a2a5c293ce28298d582a1";
+constexpr char Digest[] = "7a1b5019506622da4406a068dc920dc69a9e304d3b843d490149dd5921fa10ad";
+constexpr size_t TextEnd = 442310; // The remaining records are menu pictures.
 constexpr size_t Widths = 8;
 constexpr size_t FontOffset = Widths + 5 * Glyphs;
 constexpr size_t Directory = FontOffset + FontSize;
@@ -26,7 +27,7 @@ uint32_t Word(const uint8_t *p)
 
 bool Pack::Load(std::vector<uint8_t> bytes)
 {
-    if (Installed() || bytes.size() != PackSize || std::memcmp(bytes.data(), "PZJPTX01", 8) ||
+    if (Installed() || bytes.size() != PackSize || std::memcmp(bytes.data(), "PZJPTX02", 8) ||
         MikuPanFonts::HashBytes(bytes.data(), bytes.size()) != Digest)
         return false;
     storage = std::move(bytes);
@@ -43,7 +44,32 @@ bool Pack::Owns(const uint8_t *p) const
     if (!active) return false;
     const auto offset = reinterpret_cast<uintptr_t>(p) - reinterpret_cast<uintptr_t>(storage.data());
     return offset >= Word(storage.data() + Directory + 4 * (IngameBanks + MapCount)) &&
-           offset < storage.size();
+           offset < TextEnd;
+}
+
+void Pack::ApplyMenuLabels(int file, uint8_t *bytes, size_t size) const
+{
+    if (!active || !bytes || file < 178 || file > 234) return;
+    // Work on the in-memory file before the texture baker's stamps are
+    // applied. Only copy texels and palette. EU offsets, header, texture ID
+    // and the caption sheet that only exists in Europe all stay intact.
+    constexpr size_t HeaderSize = 48;
+    size_t pos = TextEnd;
+    while (storage.size() - pos >= 12)
+    {
+        const auto *record = storage.data() + pos;
+        const uint32_t first = Word(record);
+        const size_t offset = Word(record + 4), length = Word(record + 8);
+        pos += 12;
+        if (length <= HeaderSize || length > storage.size() - pos) return;
+        const auto *picture = storage.data() + pos;
+        if (uint32_t(file) - first < 5 && offset <= size && length <= size - offset &&
+            std::memcmp(bytes + offset, picture, 32) == 0)
+        {
+            std::memcpy(bytes + offset + HeaderSize, picture + HeaderSize, length - HeaderSize);
+        }
+        pos += length;
+    }
 }
 
 int Pack::Width(int bank, int glyph) const
@@ -61,7 +87,7 @@ Message Pack::Lookup(int bank, int number)
         return {};
     const auto *index = storage.data() + begin + number * 4;
     const uint32_t start = Word(index), stop = Word(index + 4);
-    if (start >= stop || stop > storage.size() || storage[stop - 1] != 0xff) return {};
+    if (start >= stop || stop > TextEnd || storage[stop - 1] != 0xff) return {};
     return {storage.data() + start, stop - start};
 }
 

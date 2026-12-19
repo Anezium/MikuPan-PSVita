@@ -123,9 +123,10 @@ archives works too. The smaller voice pack lacks the font and messages.
 3. To switch back, disable the toggle and restart. You can use either
    voice track independently.
 
-The option replaces supported in-game text with the original Japanese
-messages and glyphs. Timed subtitles, the port interface, lettering in
-images and entries without a verified match keep their usual language.
+The option loads the original Japanese messages, glyphs and compatible
+menu labels. It keeps the EU layout. Button prompts without a matching
+Japanese image, timed subtitles, the port interface and entries without
+a verified match keep their usual language.
 If the file is absent or invalid, the game keeps the EU text. For an
 invalid file, move it aside and generate a new one. The extractor never
 overwrites a different file.

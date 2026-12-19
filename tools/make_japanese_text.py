@@ -16,7 +16,7 @@ from pathlib import Path
 from make_undub_pack import SECTOR, Source, inside_git_checkout
 
 NAME = "JapaneseText.bin"
-MAGIC = b"PZJPTX01"
+MAGIC = b"PZJPTX02"
 WIDTH_OFFSET = 0x1AA618  # SLPS_250.74, five consecutive arrays of 210 LE ints
 WIDTH_COUNT = 5 * 210
 FONT_SIZE = 346432
@@ -34,8 +34,21 @@ ENTRY_HASHES = {
     19: "bd620e793a0b63af720331d83c9280b50c8ecfcc5ba0d5c3a3c336a8f0cf9119",
     20: "b96e36b386d16a7c6705097eb00432e53a3d28563af305a8397a1b6bd9079af0",
     68: "de34a88616a6b705731157ff1d237a1f5d23927236e0ec6f01138313dc5d2658",
+    70: "28f495b3e87069ed47a34be1f8ae291baf0805d8e9f356706bd59a350beae562",
+    77: "7e418298ab444eed7169fafb6338ea071969dcfd76a4c34ac93054906a5933b9",
+    78: "322324c8005461fb2d0f5cfc60e0b8aa3ffcc12c6c89243bba10562c7ad48b59",
+    82: "8fec49c891bc509e7980cd106a6a7a9bc3108bb54cff0311dfddfac408d7a440",
 }
 WIDTH_HASH = "a624675c272c0b802e1ac1cf6c6df1f77937164bafecba1d747de48dbcf24739"
+
+# JP archive entry, first entry in its five-language EU group, TIM2 indices.
+# These sheets have matching sprite positions and identical picture layouts.
+# In particular, the extra European button captions following pl_stts[10]
+# have no Japanese counterpart, and the photo labels use a different order.
+LABELS = ((70, 178, (6, 8, 9, 10)),  # pl_stts: menu, save and camera labels
+          (77, 209, (1,)),          # pl_pldt: play data
+          (78, 214, (1,)),          # pl_mtop: status bar
+          (82, 230, (0, 2)))        # pl_file: document categories
 
 
 def require(condition, reason):
@@ -152,6 +165,21 @@ def validate_message(data, dialogue):
     require(pos == len(data) and data[-1] == 0xFF, "Unterminated Japanese message.")
 
 
+def menu_labels(entries):
+    for source, target, indices in LABELS:
+        blob = entries[source]
+        for i in indices:
+            require(i < WORD.unpack_from(blob)[0], "Missing menu sheet.")
+            start = WORD.unpack_from(blob, 16 + i * 4)[0]
+            require(blob[start:start + 4] == b"TIM2", "Invalid menu sheet.")
+            header = start + 16
+            _, palette, pixels, header_size = struct.unpack_from("<IIIH", blob, header)
+            size = header_size + pixels + palette
+            require(header_size == 48 and pixels > 0 and palette > 0 and header + size <= len(blob),
+                    "Invalid menu sheet size.")
+            yield struct.pack("<III", target, header, size) + blob[header:header + size]
+
+
 def build_pack(widths, entries):
     require(len(widths) == WIDTH_COUNT and len(entries[68]) == FONT_SIZE, "Invalid font.")
     banks = [map_ingame(i, messages(entries[20], i)) for i in range(IG_COUNT)]
@@ -174,6 +202,8 @@ def build_pack(widths, entries):
         pack.extend(WORD.pack(start + len(payload)))
     WORD.pack_into(pack, directory + len(banks) * 4, len(pack))
     pack.extend(payload)
+    for label in menu_labels(entries):
+        pack.extend(label)
     return pack
 
 

@@ -5,6 +5,7 @@
 #include "mikupan/bake/mikupan_bake_format.h"
 #include "mikupan/io/mikupan_file.h"
 #include "mikupan/io/mikupan_undub.h"
+#include "mikupan/mikupan_japanese_text.h"
 #include "mikupan/mikupan_config.h"
 #include "mikupan_gl_compat.h"
 #include "mikupan_gpu.h"
@@ -675,6 +676,11 @@ void MikuPan_BakedTexture_StampEntry(int file_no, unsigned int start_sector,
     const int64_t delta =
         ((int64_t)start_sector - pack->entry_sectors[file_no]) * kSectorSize;
     uint8_t* bytes = (uint8_t*)dst;
+
+#ifdef BUILD_EU_VERSION
+    if (delta == 0)
+        JapaneseText::pack.ApplyMenuLabels(file_no, bytes, size);
+#endif
 
     for (uint32_t k = 0; k < r.count; k++)
     {

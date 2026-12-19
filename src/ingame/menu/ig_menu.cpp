@@ -1024,38 +1024,23 @@ static void ClockHari(u_short char_lbl, short int pos_x, short int pos_y, float 
     DispSprD(&ds);
 }
 
-static void ComingOut(short int pos_x, short int pos_y, float alp, u_char shadow)
+static void DrawPlayDate(short pos_x, short pos_y, int rgb, float alp, int pri,
+                         u_char y, u_char m, u_char dy)
 {
-    int rgb;
-    int pri;
-    sceCdCLOCK tmp;
-    u_char y;
-    u_char m;
-    u_char h;
-    u_char dy;
-    u_char hr2;
-    u_char mn;
-    u_char sc;
-
-    if (shadow == 0)
-    {
-        pri = 0x1000;
-        rgb = 0x808080;
-    }
-    else
-    {
-        rgb = 0;
-        pri = 0x2000;
-    }
-
-    MenuAdjClock(&tmp);
-
-    y = TimeIsMoney(tmp.year);
-    m = TimeIsMoney(tmp.month);
-    dy = TimeIsMoney(tmp.day);
-    h = TimeIsMoney(tmp.hour);
-
 #ifdef BUILD_EU_VERSION
+    if (JapaneseText::pack.Active())
+    {
+        // The Japanese date uses three unit suffixes. The EU month names
+        // live beyond the end of the Japanese table.
+        const u_char values[] = {y, m, dy};
+        for (u_char i = 0; i < 3; ++i)
+        {
+            const int x = pos_x + 218 + i * 55;
+            PutNumberYW(3, values[i], x, pos_y + 130, 1.0f, 1.0f, rgb, alp, pri, 2, i == 0);
+            PutStringYW(40, i, x + 31, pos_y + 130, rgb, alp, pri, 0);
+        }
+        return;
+    }
 
     PutNumberYW(3, dy, pos_x + 222, pos_y + 130, 1.0f, 1.0f, rgb, alp, pri, 2, 0);
 
@@ -1099,6 +1084,40 @@ static void ComingOut(short int pos_x, short int pos_y, float alp, u_char shadow
 
     PutStringYW(40, 23, pos_x + 324, pos_y + 130, rgb, alp, pri, 0);
     PutNumberYW(3, y, pos_x + 343, pos_y + 130, 1.0f, 1.0f, rgb, alp, pri, 2, 1);
+}
+
+static void ComingOut(short int pos_x, short int pos_y, float alp, u_char shadow)
+{
+    int rgb;
+    int pri;
+    sceCdCLOCK tmp;
+    u_char y;
+    u_char m;
+    u_char h;
+    u_char dy;
+    u_char hr2;
+    u_char mn;
+    u_char sc;
+
+    if (shadow == 0)
+    {
+        pri = 0x1000;
+        rgb = 0x808080;
+    }
+    else
+    {
+        rgb = 0;
+        pri = 0x2000;
+    }
+
+    MenuAdjClock(&tmp);
+
+    y = TimeIsMoney(tmp.year);
+    m = TimeIsMoney(tmp.month);
+    dy = TimeIsMoney(tmp.day);
+    h = TimeIsMoney(tmp.hour);
+
+    DrawPlayDate(pos_x, pos_y, rgb, alp, pri, y, m, dy);
 
     if (h < 12)
     {

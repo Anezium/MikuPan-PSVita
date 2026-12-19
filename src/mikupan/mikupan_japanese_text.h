@@ -9,7 +9,7 @@ MIKUPAN_NAMESPACE_BEGIN
 namespace JapaneseText
 {
 constexpr char Filename[] = "JapaneseText.bin";
-constexpr size_t PackSize = 442310;
+constexpr size_t PackSize = 662118;
 constexpr size_t FontSize = 346432;
 constexpr int Glyphs = 210;
 constexpr int IngameBanks = 53; // EU 53 is the timed subtitle track and has no JP counterpart.
@@ -43,6 +43,7 @@ public:
     int Width(int bank, int glyph) const;
     Message Ingame(int category, int number);
     Message Event(int map, int number);
+    void ApplyMenuLabels(int file, uint8_t *bytes, size_t size) const;
 
 private:
     Message Lookup(int bank, int number);

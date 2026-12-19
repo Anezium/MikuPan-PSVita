@@ -40,6 +40,40 @@ int main(int argc, char **argv)
         assert(atlases[i].width == 512 && atlases[i].height == 256);
     candidate.SetFontsReady(true);
     assert(candidate.Active() && !candidate.Owns(sample) && !candidate.Owns(candidate.Font()));
+    // Simulate each EU language file. Headers and other sheets must survive.
+    auto word = [&](size_t p) {
+        return uint32_t(bytes[p]) | uint32_t(bytes[p+1]) << 8 |
+               uint32_t(bytes[p+2]) << 16 | uint32_t(bytes[p+3]) << 24;
+    };
+    size_t records = 0;
+    for (size_t pos = 442310; pos < bytes.size(); ++records)
+    {
+        const int file = int(word(pos));
+        const size_t offset = word(pos + 4), length = word(pos + 8);
+        pos += 12;
+        assert(length > 48 && pos + length <= bytes.size());
+        std::vector<uint8_t> untouched(offset + length + 8, 0x7e);
+        std::memcpy(untouched.data() + offset, bytes.data() + pos, 32);
+        auto actual = untouched;
+        candidate.ApplyMenuLabels(file, actual.data(), offset + length - 1);
+        candidate.ApplyMenuLabels(file + 5, actual.data(), actual.size());
+        assert(actual == untouched);
+        actual[offset + 24] ^= 1;
+        candidate.ApplyMenuLabels(file, actual.data(), actual.size());
+        actual[offset + 24] ^= 1;
+        assert(actual == untouched);
+        auto expected = untouched;
+        std::memcpy(expected.data() + offset + 48, bytes.data() + pos + 48, length - 48);
+        assert(expected != untouched);
+        for (int language = 0; language < 5; ++language)
+        {
+            actual = untouched;
+            candidate.ApplyMenuLabels(file + language, actual.data(), actual.size());
+            assert(actual == expected);
+        }
+        pos += length;
+    }
+    assert(records == 8);
     assert(candidate.Width(1, 0) == 24 && candidate.Width(1, 63) == 12);
     assert(candidate.Width(2, 39) == 8 && candidate.Width(5, 209) == 24);
     assert(!candidate.Width(0, 0) && !candidate.Width(6, 0) && !candidate.Width(2, 210));

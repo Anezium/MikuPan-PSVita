@@ -1,5 +1,6 @@
-"""Offline tests. Set ZERO_JP_DISC to also verify an owner's unmodified disc."""
+"""Offline tests. ZERO_JP_DISC and ZERO_EU_DISC enable checks with local discs."""
 
+from contextlib import ExitStack
 import hashlib
 import os
 from pathlib import Path
@@ -60,6 +61,26 @@ class JapaneseTextTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     jp.read_disc(root)
 
+    @unittest.skipUnless(os.environ.get("ZERO_JP_DISC") and os.environ.get("ZERO_EU_DISC"),
+                         "set both disc paths to check menu layouts")
+    def test_european_menu_layouts(self):
+        _, entries = jp.read_disc(Path(os.environ["ZERO_JP_DISC"]))
+        with ExitStack() as stack:
+            eu = jp.Source(Path(os.environ["ZERO_EU_DISC"]), stack)
+            hd, bd = eu.open("IMG_HD.BIN"), eu.open("IMG_BD.BIN")
+            self.assertEqual(hd.size, 2169 * 8)
+            matched = 0
+            for record in jp.menu_labels(entries):
+                group, offset, size = struct.unpack_from("<III", record)
+                self.assertEqual(size, len(record) - 12)
+                for file in range(group, group + 5):
+                    sector, extent = struct.unpack("<II", hd.read_at(file * 8, 8))
+                    self.assertLessEqual(offset + size, extent)
+                    header = bd.read_at(sector * jp.SECTOR + offset, 32)
+                    self.assertEqual(header, record[12:44])
+                    matched += 1
+            self.assertEqual(matched, 40)
+
     @unittest.skipUnless(os.environ.get("ZERO_JP_DISC"), "set ZERO_JP_DISC for the retail check")
     def test_own_disc(self):
         source = Path(os.environ["ZERO_JP_DISC"])
@@ -68,9 +89,9 @@ class JapaneseTextTests(unittest.TestCase):
             dest = jp.prepare(source, output)
             self.assertEqual(jp.prepare(source, output), dest)
             pack = dest.read_bytes()
-            self.assertEqual(len(pack), 442310)
+            self.assertEqual(len(pack), 662118)
             self.assertEqual(hashlib.sha256(pack).hexdigest(),
-                             "c0332fc5080ebfcf9a8e94e955b69a89debc13e25b2a2a5c293ce28298d582a1")
+                             "7a1b5019506622da4406a068dc920dc69a9e304d3b843d490149dd5921fa10ad")
             dest.write_bytes(b"keep")
             with self.assertRaises(FileExistsError):
                 jp.prepare(source, output)

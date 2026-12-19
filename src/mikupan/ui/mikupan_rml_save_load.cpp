@@ -532,7 +532,7 @@ static char MikuPan_RmlSaveLoadGlyphToAscii(u_char glyph)
 static std::string MikuPan_RmlSaveLoadGameText(u_char kind, int number)
 {
     const auto* source = reinterpret_cast<const u_char*>(
-        GetIngameMSGAddr(kind, number));
+        GetBaseIngameMSGAddr(kind, number));
     if (source == nullptr)
     {
         return {};

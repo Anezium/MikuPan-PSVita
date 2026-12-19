@@ -423,7 +423,10 @@ void MikuPan_SetMaterial(const sceVu0FVECTOR* ambient,
                          const sceVu0FVECTOR* diffuse,
                          const sceVu0FVECTOR* specular,
                          const sceVu0FVECTOR* emission);
-void MikuPan_SetFontTexture(int fnt);
+#ifdef BUILD_EU_VERSION
+void MikuPan_PrepareJapaneseText();
+#endif
+void MikuPan_SetFontTexture(int fnt, bool japanese = false);
 void MikuPan_DeleteTexture(MikuPan_TextureInfo* texture_info);
 MikuPan_TextureInfo* MikuPan_CreateStandaloneGLTexture(sceGsTex0 *tex0);
 void MikuPan_SetTexture(sceGsTex0 *tex0);

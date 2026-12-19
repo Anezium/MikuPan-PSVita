@@ -291,6 +291,8 @@ set(MIKUPAN_SOURCES
         "src/mikupan/mikupan_i18n.h"
         "src/mikupan/mikupan_textoverride.cpp"
         "src/mikupan/mikupan_textoverride.h"
+        "src/mikupan/mikupan_japanese_text.cpp"
+        "src/mikupan/mikupan_japanese_text.h"
         src/ingame/map/furn_spe/fsla_dat.cpp
         "src/mikupan/mikupan_config.cpp"
         "src/mikupan/mikupan_config_ini.cpp"

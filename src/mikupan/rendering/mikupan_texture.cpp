@@ -8,11 +8,14 @@
 #include "mikupan_pipeline.h"
 #include "mikupan_gpu.h"
 #include "mikupan_font_textures.h"
+#include "mikupan_font_identity.h"
+#include "mikupan/mikupan_japanese_text.h"
 #include "mikupan_profiler.h"
 #include "mikupan_shader.h"
 #include "mikupan_texture_slots.h"
 #include <stdlib.h>
 #include <string>
+#include <utility>
 #include <format>
 #include <mikupan/io/mikupan_file.h>
 
@@ -22,6 +25,67 @@ MIKUPAN_NAMESPACE_BEGIN
 static MikuPan_TextureInfo *fnt_texture[6] = {0};
 static unsigned int original_fnt_texture_id[6] = {0};
 static unsigned int hd_fnt_texture_id[6] = {0};
+#ifdef BUILD_EU_VERSION
+// Queued sprites keep a pointer to the texture descriptor until the flush.
+// Never mutate the EU descriptor to render one Japanese line.
+static MikuPan_TextureInfo jp_font[6]{};
+
+static void ReleaseJapaneseFonts()
+{
+    JapaneseText::pack.SetFontsReady(false);
+    for (auto &texture : jp_font)
+    {
+        if (texture.id) MikuPan_GPUReleaseTexture(texture.id);
+        texture = {};
+    }
+}
+
+void MikuPan_PrepareJapaneseText()
+{
+    auto &pack = JapaneseText::pack;
+    if (pack.Active()) return;
+    if (!pack.Installed())
+    {
+        const auto size = MikuPan_GetDataFileSize(JapaneseText::Filename);
+        if (!size) return;
+        std::vector<uint8_t> bytes;
+        if (size == JapaneseText::PackSize) bytes.resize(size);
+        if (bytes.empty() || !MikuPan_ReadDataFileRange(JapaneseText::Filename, 0, bytes.data(), size) ||
+            !pack.Load(std::move(bytes)))
+        {
+            SDL_Log("MikuPan: invalid JapaneseText.bin, keeping European text");
+            return;
+        }
+    }
+    if (!mikupan_configuration.japanese_text_enabled) return;
+
+    MikuPanFonts::Atlases atlases;
+    std::string error;
+    if (!MikuPanFonts::Decode(pack.Font(), JapaneseText::FontSize, MikuPanFonts::BankTex0, atlases, error))
+    {
+        pack.FontFailure();
+        SDL_Log("MikuPan: Japanese font decode failed: %s", error.c_str());
+        return;
+    }
+    // Bank zero is the non-message ASCII font. EU menus still use it.
+    for (size_t i = 1; i < atlases.size(); ++i)
+    {
+        const auto &atlas = atlases[i];
+        const auto id = MikuPan_GPUCreateTextureRGBA8(atlas.width, atlas.height,
+            atlas.rgba.data(), atlas.width * 4, 0, 0);
+        if (!id)
+        {
+            ReleaseJapaneseFonts();
+            pack.FontFailure();
+            SDL_Log("MikuPan: Japanese font upload failed, keeping European text");
+            return;
+        }
+        jp_font[i] = {atlas.width, atlas.height, id, MikuPanFonts::BankTex0[i], 0};
+    }
+    pack.SetFontsReady(true);
+    SDL_Log("MikuPan: Japanese game text active");
+}
+#endif
 static MikuPan_TextureInfo *curr_fnt_texture = NULL;
 static int curr_fnt_texture_index = 0;
 static int hd_font_textures_enabled = 1;
@@ -188,6 +252,9 @@ void MikuPan_TextureShutdown(void)
     }
 
     MikuPanFonts::ShutdownGpu();
+#ifdef BUILD_EU_VERSION
+    ReleaseJapaneseFonts();
+#endif
     curr_fnt_texture = NULL;
     curr_fnt_texture_index = 0;
 
@@ -309,8 +376,17 @@ void MikuPan_SetupFntTexture()
     MikuPan_SetHdFontTexturesEnabled(mikupan_configuration.renderer.hd_font_textures);
 }
 
-void MikuPan_SetFontTexture(int fnt)
+void MikuPan_SetFontTexture(int fnt, bool japanese)
 {
+#ifdef BUILD_EU_VERSION
+    if (japanese && fnt >= 1 && fnt <= 5 && JapaneseText::pack.Active())
+    {
+        curr_fnt_texture = &jp_font[fnt];
+        return;
+    }
+#else
+    (void)japanese;
+#endif
     MikuPan_ApplyFontTexture(fnt);
 }
 

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include "mikupan/mikupan_memory.h"
 #include "mikupan/mikupan_textoverride.h"
+#include "mikupan/mikupan_japanese_text.h"
 #include "mikupan/io/mikupan_controller.h"
 #include "mikupan/rendering/mikupan_profiler.h"
 #include "mikupan/ui/mikupan_rml_options.h"
@@ -559,6 +560,15 @@ int Get4Byte(u_char *addr)
 }
 
 int64_t GetIngameMSGAddr(u_char type, int msg_no)
+{
+#ifdef BUILD_EU_VERSION
+    if (auto *text = JapaneseText::pack.Ingame(type, msg_no).data)
+        return reinterpret_cast<int64_t>(text);
+#endif
+    return GetBaseIngameMSGAddr(type, msg_no);
+}
+
+int64_t GetBaseIngameMSGAddr(u_char type, int msg_no)
 {
     int64_t addr;
     char mod_category[16];

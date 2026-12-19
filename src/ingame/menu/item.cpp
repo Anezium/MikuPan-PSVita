@@ -21,6 +21,7 @@
 #include "ingame/menu/item_get.h"
 #include "main/glob.h"
 #include "mikupan/mikupan_memory.h"
+#include "mikupan/mikupan_japanese_text.h"
 #include "mikupan/io/mikupan_controller.h"
 #include "mikupan/mikupan_utils.h"
 #include "mikupan/rendering/mikupan_renderer.h"
@@ -1934,12 +1935,17 @@ int ChkChrNumUS(u_char msg_knd, u_char msg_no)
 
 char ChkPageYW(const u_char msg_knd, const u_char msg_no)
 {
+#ifdef BUILD_EU_VERSION
+    const auto jp = JapaneseText::pack.Ingame(msg_knd, msg_no);
+    if (jp.data) return static_cast<char>(jp.Pages());
+#endif
     u_char *chk_str;
     u_char *nxt_str;
     char page_now;
 
-    chk_str = (u_char *)GetIngameMSGAddr(msg_knd, msg_no);
-    nxt_str = (u_char *)GetIngameMSGAddr(msg_knd, msg_no + 1);
+    // Both endpoints must belong to the same bank, even at a language fallback.
+    chk_str = (u_char *)GetBaseIngameMSGAddr(msg_knd, msg_no);
+    nxt_str = (u_char *)GetBaseIngameMSGAddr(msg_knd, msg_no + 1);
 
     page_now = 0;
 
@@ -1956,6 +1962,22 @@ char ChkPageYW(const u_char msg_knd, const u_char msg_no)
     return page_now;
 }
 
+static u_char *MessagePageYW(u_char kind, u_char number, u_char page)
+{
+    if (page == 0) return nullptr;
+#ifdef BUILD_EU_VERSION
+    const auto jp = JapaneseText::pack.Ingame(kind, number);
+    if (jp.data) return jp.Page(page);
+#endif
+    auto *text = (u_char *)GetBaseIngameMSGAddr(kind, number);
+    while (--page)
+    {
+        while (*text != 0xff) ++text;
+        ++text;
+    }
+    return text;
+}
+
 void PutPageYW(u_char msg_knd, u_char msg_no, u_char open_page, short int pos_x, short int pos_y, int rgb, u_char alpha, int pri)
 {
     DISP_STR ds;
@@ -1970,27 +1992,12 @@ void PutPageYW(u_char msg_knd, u_char msg_no, u_char open_page, short int pos_x,
         .alpha = 0x80,
         .pri = 0,
     };
-    u_char *chk_str;
-    char page_now;
     u_char r;
     u_char g;
     u_char b;
 
-    chk_str = (u_char *)GetIngameMSGAddr(msg_knd, msg_no);
-
-    page_now = 1;
-
-    while (page_now != open_page)
-    {
-        while (*chk_str != 0xff)
-        {
-            chk_str++;
-        }
-        page_now++;
-        chk_str++;
-    }
-
-    sd.str = chk_str;
+    sd.str = MessagePageYW(msg_knd, msg_no, open_page);
+    if (!sd.str) return;
 
     CopyStrDToStr(&ds, &sd);
 
@@ -2026,27 +2033,12 @@ void PutPage2YW(u_char msg_knd, u_char msg_no, u_char open_page, short int pos_x
         .alpha = 0x80,
         .pri = 0,
     };
-    u_char *chk_str;
-    char page_now;
     u_char r;
     u_char g;
     u_char b;
 
-    chk_str = (u_char *)GetIngameMSGAddr(msg_knd, msg_no);
-
-    page_now = 1;
-
-    while (page_now != open_page)
-    {
-        while (*chk_str != 0xff)
-        {
-            chk_str++;
-        }
-        page_now++;
-        chk_str++;
-    }
-
-    sd.str = chk_str;
+    sd.str = MessagePageYW(msg_knd, msg_no, open_page);
+    if (!sd.str) return;
 
     CopyStrDToStr(&ds, &sd);
 

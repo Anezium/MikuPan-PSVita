@@ -1501,6 +1501,21 @@ msgstr "Spezial"
 msgid "Undub"
 msgstr "Undub"
 
+msgid "Game Text"
+msgstr "Spieltexte"
+
+msgid "Japanese Text"
+msgstr "Japanische Texte"
+
+msgid "Use Japanese dialogue, notes and item text after restarting. Voices and timed subtitles stay unchanged."
+msgstr "Nach dem Neustart werden Dialoge, Notizen und Gegenstandstexte auf Japanisch angezeigt. Stimmen und zeitgesteuerte Untertitel bleiben unverändert."
+
+msgid "Install a valid JapaneseText.bin in the game data folder and restart."
+msgstr "Kopiere eine gültige JapaneseText.bin in den Spieldatenordner und starte das Spiel neu."
+
+msgid "Japanese font unavailable. Using the selected game language."
+msgstr "Die japanische Schrift konnte nicht geladen werden. Die gewählte Sprache bleibt aktiv."
+
 msgid "Japanese Undub"
 msgstr "Japanischer Undub"
 

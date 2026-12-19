@@ -135,6 +135,9 @@ static int MikuPan_TryInitializeGame(void)
     }
 
     MikuPanFonts::Prepare();
+#ifdef BUILD_EU_VERSION
+    MikuPan_PrepareJapaneseText();
+#endif
 
     /// GAME LOGIC ///
     InitSystem();

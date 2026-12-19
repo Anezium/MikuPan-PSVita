@@ -10,6 +10,7 @@
 #include "mikupan/io/mikupan_file.h"
 #include "mikupan/io/mikupan_controller.h"
 #include "mikupan/io/mikupan_undub.h"
+#include "mikupan/mikupan_japanese_text.h"
 #include "mikupan/io/mikupan_finder_gyro.h"
 #include "mikupan/gameplay/mikupan_item_icon_hud.h"
 #include "mikupan/mikupan_i18n.h"
@@ -1579,6 +1580,27 @@ Page SpecialPage(void)
     Page page{"special", "Special", {}};
     std::vector<Row>& rows = page.rows;
 
+#ifdef BUILD_EU_VERSION
+    rows.push_back(Heading("Game Text"));
+    rows.push_back(When(
+        Toggle("Japanese Text",
+               Fixed("Use Japanese dialogue, notes and item text after restarting. Voices and timed subtitles stay unchanged."),
+               [] { return mikupan_configuration.japanese_text_enabled != 0; },
+               [](bool on) {
+                   mikupan_configuration.japanese_text_enabled = on ? 1 : 0;
+                   MarkDirty();
+               }),
+        [] { return JapaneseText::pack.Installed() || mikupan_configuration.japanese_text_enabled != 0; }));
+    rows.push_back(StatusNote([] {
+        if (!JapaneseText::pack.Installed())
+            return T("Install a valid JapaneseText.bin in the game data folder and restart.");
+        if (JapaneseText::pack.FontFailed() && mikupan_configuration.japanese_text_enabled)
+            return T("Japanese font unavailable. Using the selected game language.");
+        if (JapaneseText::pack.Active() != (mikupan_configuration.japanese_text_enabled != 0))
+            return T("Restart MikuPan to apply the change.");
+        return std::string();
+    }));
+#endif
     rows.push_back(Heading("Undub"));
     rows.push_back(When(
         Toggle("Japanese Undub",

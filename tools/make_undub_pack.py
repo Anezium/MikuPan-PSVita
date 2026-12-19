@@ -103,8 +103,10 @@ def resolve_undub_pairs(entries, names, region):
 class IsoImage:
     """Just enough ISO 9660 to find files on a PS2 DVD image."""
 
-    def __init__(self, path):
+    def __init__(self, path, stack=None):
         self.file = open(path, "rb")
+        if stack is not None:
+            stack.enter_context(self.file)
         pvd = self.read(16 * SECTOR, SECTOR)
         if pvd[0] != 1 or pvd[1:6] != b"CD001":
             sys.exit(f"{path} is not an ISO 9660 image")
@@ -128,6 +130,8 @@ class IsoImage:
                 "name": name.split(";")[0].upper()}
 
     def list_dir(self, record):
+        if not self.is_dir(record) or record["size"] > 4 * 1024 * 1024:
+            sys.exit("Unsupported ISO directory layout")
         data = self.read(record["extent"] * SECTOR, record["size"])
         pos = 0
         out = []
@@ -198,7 +202,8 @@ def find_in_folder(folder, name):
 
 
 class Source:
-    def __init__(self, path):
+    def __init__(self, path, stack=None):
+        self.stack = stack
         self.iso = None
         self.folder = None
         if path.is_dir():
@@ -206,14 +211,19 @@ class Source:
         elif path.suffix.lower() == ".bin":
             self.folder = path.parent
         else:
-            self.iso = IsoImage(path)
+            self.iso = IsoImage(path, stack)
 
     def open(self, name):
         if self.iso is not None:
             record = self.iso.find(name)
             return self.iso.open_file(record) if record else None
         path = find_in_folder(self.folder, name)
-        return _Plain(path) if path else None
+        if not path:
+            return None
+        reader = _Plain(path)
+        if self.stack is not None:
+            self.stack.enter_context(reader.file)
+        return reader
 
     def movies(self, folder):
         """(name, reader) of every .PSS in `folder` of the disc."""

@@ -31,7 +31,11 @@ public:
     bool Load(std::vector<uint8_t> bytes);
     bool Installed() const { return !storage.empty(); }
     const uint8_t *Font() const;
-    void SetFontsReady(bool ready) { active = ready && Installed(); }
+    void SetFontsReady(bool ready)
+    {
+        active = ready && Installed();
+        if (active) fontFailed = false;
+    }
     void FontFailure() { active = false; fontFailed = true; }
     bool FontFailed() const { return fontFailed; }
     bool Active() const { return active; }

@@ -103,6 +103,33 @@ with VitaShell. It keeps your current frame rate selection.
 The kit checks the prepared files. Keep `IMG_HD.BIN`, `IMG_BD.BIN`,
 `IMG_TEX_EU.BIN` and all five movie folders together.
 
+## Japanese dialogue, items and documents
+
+On an EU build with **Japanese Text**, keep your original EU data. From
+the source tree, run this with Python 3.10+ and your full **Zero (Japan)**
+disc (SLPS-25074). Choose an output directory outside the source tree.
+
+```sh
+python tools/make_japanese_text.py "Zero (Japan).iso" --out ../MikuPan
+```
+
+An extracted disc directory containing the original executable and both
+archives works too. The smaller voice pack lacks the font and messages.
+
+1. Copy only `JapaneseText.bin` next to the EU `IMG_HD.BIN`, normally
+   `ux0:data/MikuPan/JapaneseText.bin`. Leave the EU archives intact.
+2. Select your usual language, open **Settings → Special** and enable
+   **Japanese Text**. Leave Settings, close the game and start it again.
+3. To switch back, disable the toggle and restart. You can use either
+   voice track independently.
+
+The option replaces supported in-game text with the original Japanese
+messages and glyphs. Timed subtitles, the port interface, lettering in
+images and entries without a verified match keep their usual language.
+If the file is absent or invalid, the game keeps the EU text. For an
+invalid file, move it aside and generate a new one. The extractor never
+overwrites a different file.
+
 ## Japanese voices and movies
 
 1. Prepare both discs with the second command above. If you already have

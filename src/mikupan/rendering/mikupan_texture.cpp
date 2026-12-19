@@ -13,6 +13,7 @@
 #include "mikupan_profiler.h"
 #include "mikupan_shader.h"
 #include "mikupan_texture_slots.h"
+#include <SDL3/SDL_log.h>
 #include <stdlib.h>
 #include <string>
 #include <utility>

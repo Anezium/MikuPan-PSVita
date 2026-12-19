@@ -82,9 +82,12 @@ int main(int argc, char **argv)
             assert(msg.size > 6 && candidate.Owns(msg.data + 6));
         }
     }
+    assert(ingame == 2127 && events == 226 && documentPages == 235);
     std::cout << ingame << " in-game entries, " << events << " event entries, "
               << documentPages << " file pages\n";
     candidate.FontFailure();
     assert(!candidate.Owns(diary.data) && !candidate.Ingame(18, 0).data);
     assert(candidate.FontFailed() && !candidate.Event(0, 0).data);
+    candidate.SetFontsReady(true);
+    assert(!candidate.FontFailed() && candidate.Event(0, 0).data == event.data);
 }

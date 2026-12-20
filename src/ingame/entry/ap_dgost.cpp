@@ -84,7 +84,7 @@ int DeadGhostAppearJudge()
 {
     int i;
 
-    if (ingame_wrk.msn_no != 3)
+    if (ingame_wrk.msn_no != 3 || plyr_wrk.pr_info.room_no == 0xff)
     {
         return 0;
     }

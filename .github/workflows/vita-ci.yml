@@ -48,6 +48,7 @@ jobs:
           fi
           for script in \
             tools/test_map_ctrl_bounds.py \
+            tools/test_lategame_audit.py \
             tools/test_vita_items.py \
             tools/test_vita_title.py \
             tools/test_vita_livearea.py \

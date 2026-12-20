@@ -213,7 +213,7 @@ void FSpeFinishFlgOff(u_short furn_id)
 
 void FurnActOffEve(u_short furn_id)
 {
-    if (furn_id <= 430)
+    if (furn_id < 430)
     {
         f_dat_save[furn_id].eventflg = 0;
     }
@@ -221,7 +221,7 @@ void FurnActOffEve(u_short furn_id)
 
 void FurnActOnEve(u_short furn_id)
 {
-    if (furn_id <= 430)
+    if (furn_id < 430)
     {
         f_dat_save[furn_id].eventflg = 1;
     }
@@ -2183,7 +2183,15 @@ float GetRandVal(float min, float max)
 
 void StopTrembleH(FURN_ACT_WRK *fawp, signed char num)
 {
-    sceVu0CopyVector(furn_wrk[fawp->fw_id].pos, tremble_h_wrk[num].ori_pos);
+    if (num < 0 || num >= 5)
+    {
+        return;
+    }
+
+    if (fawp != NULL && fawp->fw_id < 60)
+    {
+        sceVu0CopyVector(furn_wrk[fawp->fw_id].pos, tremble_h_wrk[num].ori_pos);
+    }
 
     tremble_h_wrk[num].state = ST_TREMBLE_VACANT;
 }

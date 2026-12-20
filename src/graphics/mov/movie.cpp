@@ -302,6 +302,8 @@ typedef struct {
 } MoviePlaybackState;
 
 static MoviePlaybackState g_movie_playback = {0};
+static int movie_play_active = 0;
+static int movie_play_scene_no = 0;
 
 bool MikuPan_IsMoviePlaying()
 {
@@ -313,6 +315,11 @@ bool MikuPan_IsMoviePlaying()
 
 void MovieInitWrk(void)
 {
+    if (g_movie_playback.active || movie_play_active)
+    {
+        endMovPlayback();
+        movie_play_active = 0;
+    }
     movie_wrk.play_event_no = 0;
     movie_wrk.play_event_sta = 0;
 }
@@ -354,36 +361,42 @@ int PlayMpegEvent()
             ret = 0;
             break;
         case 3:
-            for (i = 0; i < 99; i++)
+        {
+            int found = 0;
+            for (i = 0; i < 40; i++)
             {
-                u_char *smn = scene_movie_no;// HACK: regswap fix
                 if (scene_movie_no[i] == movie_wrk.play_event_no)
                 {
                     play_mov_no = i;
+                    found = 1;
                     break;
                 }
-                smn = scene_movie_no;// HACK: regswap fix
             }
 
             ClearDispRoom(1);
 
 #ifdef BUILD_EU_VERSION
+            const int pal_idx = sys_wrk.pal_disp_mode ? 1 : 0;
+            const int lang_idx = sys_wrk.language < 5 ? sys_wrk.language : 0;
             if (movie_wrk.play_event_no == 0x60)
             {
-                started = beginMovPlayback(
-                    mpegStaff[sys_wrk.pal_disp_mode][sys_wrk.language]);
+                started = beginMovPlayback(mpegStaff[pal_idx][lang_idx]);
+            }
+            else if (found)
+            {
+                started = beginMovPlayback(mpegName[pal_idx][play_mov_no]);
             }
             else
             {
-                started = beginMovPlayback(
-                    mpegName[sys_wrk.pal_disp_mode][play_mov_no]);
+                started = 0;
             }
 #else
-            started = beginMovPlayback(mpegName[play_mov_no]);
+            started = found ? beginMovPlayback(mpegName[play_mov_no]) : 0;
 #endif
             movie_wrk.play_event_sta = started ? 4 : 5;
             ret = 1;
             break;
+        }
 
         case 4:
             if (stepMovPlayback())
@@ -477,7 +490,7 @@ u_int movie(char *name)
 
 static int beginMovPlayback(char *name)
 {
-    if (MOVIE_EARLY_RETURN_MOVIE)
+    if (MOVIE_EARLY_RETURN_MOVIE || name == NULL)
     {
         return 0;
     }
@@ -1383,6 +1396,11 @@ void initMov(char *bsfilename)
     }
 
     g_vd.ti = (MikuPan_TextureInfo *) malloc(sizeof(MikuPan_TextureInfo));
+    if (!g_vd.ti)
+    {
+        termMov();
+        return;
+    }
     g_vd.ti->id = g_vd.tex;
     g_vd.ti->width = g_vd.w;
     g_vd.ti->height = g_vd.h;
@@ -1458,8 +1476,7 @@ int MoviePlay(int scene_no)
 {
     int i;
     int started;
-    static int movie_play_active = 0;
-    static int movie_play_scene_no = 0;
+    int found = 0;
 
     if (movie_play_active)
     {
@@ -1491,18 +1508,16 @@ int MoviePlay(int scene_no)
     {
         movie_wrk.play_event_no = scene_no;
         movie_wrk.play_event_sta = 0x2 | 0x4;
+        play_mov_no = 0;
 
-        for (i = 0; i < 99; i++)
+        for (i = 0; i < 40; i++)
         {
-            u_char *smn = scene_movie_no;// HACK: regswap fix
-
             if (scene_movie_no[i] == movie_wrk.play_event_no)
             {
                 play_mov_no = i;
+                found = 1;
                 break;
             }
-
-            smn = scene_movie_no;// HACK: regswap fix
         }
     }
     while (0);
@@ -1513,16 +1528,24 @@ int MoviePlay(int scene_no)
     }
 
 #ifdef BUILD_EU_VERSION
-    if (scene_no == 0x60)
     {
-        started = beginMovPlayback(mpegStaff[sys_wrk.pal_disp_mode][sys_wrk.language]);
-    }
-    else
-    {
-        started = beginMovPlayback(mpegName[sys_wrk.pal_disp_mode][play_mov_no]);
+        const int pal_idx = sys_wrk.pal_disp_mode ? 1 : 0;
+        const int lang_idx = sys_wrk.language < 5 ? sys_wrk.language : 0;
+        if (scene_no == 0x60)
+        {
+            started = beginMovPlayback(mpegStaff[pal_idx][lang_idx]);
+        }
+        else if (found)
+        {
+            started = beginMovPlayback(mpegName[pal_idx][play_mov_no]);
+        }
+        else
+        {
+            started = 0;
+        }
     }
 #else
-    started = beginMovPlayback(mpegName[play_mov_no]);
+    started = found ? beginMovPlayback(mpegName[play_mov_no]) : 0;
 #endif
     if (started)
     {
@@ -1808,7 +1831,7 @@ void ReqLogoMovie(void)
     ClearTextureCache();
 
 #ifdef BUILD_EU_VERSION
-    movie(mpegName[sys_wrk.pal_disp_mode][play_mov_no]);
+    movie(mpegName[sys_wrk.pal_disp_mode ? 1 : 0][play_mov_no]);
 #else
     movie(mpegName[play_mov_no]);
 #endif

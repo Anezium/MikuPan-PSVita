@@ -10,6 +10,7 @@ from test_vita_opt60_hidden import compile_and_run, extract_function, extract_re
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "src/ingame/map/map_ctrl.cpp").read_text(encoding="utf-8")
+CAMERA_SOURCE = (ROOT / "src/ingame/camera/camera.cpp").read_text(encoding="utf-8")
 ENUMS = (ROOT / "sdk/enums.h").read_text(encoding="utf-8")
 
 STUBS = r"""
@@ -26,7 +27,7 @@ constexpr int MAP_DATA_ADDRESS = 0;
 struct { int64_t dat_adr; } map_wrk;
 struct { u_char msn_no; } ingame_wrk;
 struct { u_char camera_no, camera_bno, height_no, height_num; } room_wrk;
-struct { struct { u_char room_no; } pr_info; struct { float pos[3]; } move_box; } plyr_wrk;
+struct { struct { u_char room_no; } pr_info; struct { float pos[3]; } move_box; float bwp[4]; } plyr_wrk;
 u_char gtmp_cam_type, gtmp_room;
 u_short gtmp_cam_no;
 u_char GetDoorDataRoom(u_char) { std::abort(); }
@@ -37,6 +38,16 @@ int GetPointRoomNo(u_short, u_short) { return 0xff; }
 int rooms[] = {2, 3}, areas[257] = {4, 5, 6}, count = 2;
 u_char ids[] = {1, 23}, squares[] = {2, 7, 8};
 int records[][3] = {{10, 17, 18}, {10, 17, 18}}, shapes[] = {0, 1};
+short cam_id_ok = 42, cam_id_bad = 43;
+// 4 lines (short a, short b, int c): 2 horizontal (b != 0) + 2 vertical (b == 0, a != 0).
+struct AreaLine { short a, b; int c; };
+AreaLine rect_lines[4] = {{0, 1, -100}, {0, 1, -300}, {1, 0, -200}, {1, 0, -600}};
+AreaLine bad_y_lines[4] = {{1, 0, -10}, {1, 0, -20}, {1, 0, -30}, {0, 1, -40}};
+AreaLine degen_lines[4] = {{0, 1, -100}, {0, 1, -100}, {1, 0, -200}, {1, 0, -200}};
+int cam_rec_ok[2] = {20, 21};
+int cam_rec_bady[2] = {22, 23};
+int cam_rec_degen[2] = {20, 24};
+int cam_areas[3] = {4, 25, 26};
 int reads, tests, fail_at;
 void *failure;
 void *MikuPan_GetHostPointer(int offset) {
@@ -52,6 +63,15 @@ void *MikuPan_GetHostPointer(int offset) {
         case 14: case 15: case 16: return squares + (offset - 14);
         case 17: return &shapes[0];
         case 18: return &shapes[1];
+        case 20: return &cam_id_ok;
+        case 21: return rect_lines;
+        case 22: return &cam_id_bad;
+        case 23: return bad_y_lines;
+        case 24: return degen_lines;
+        case 25: return cam_rec_ok;
+        case 26: return cam_rec_bady;
+        case 27: return cam_areas;
+        case 28: return cam_rec_degen;
         default: assert(false && "invalid PS2 map offset"); std::abort();
     }
 }
@@ -123,6 +143,35 @@ int main() {
             assert(!CameraChangeJudge());
         }
     }
+
+    // MapCameraCdivideAB + GetMCLocalPosPer bounds, pointer translation, and degeneracy.
+    fail_at = 0;
+    failure = nullptr;
+    rooms[1] = 27; // cam_areas -> {count(2), cam_rec_ok(42), cam_rec_bady(43)}
+    count = 2;
+    ResetMapLookups();
+    u_short xmin = 0, xmax = 0, ymin = 0, ymax = 0;
+    assert(MapCameraCdivideAB(42, &xmin, &xmax, &ymin, &ymax, MAP_CAMERA) == 1);
+    assert(xmin == 100 && xmax == 300 && ymin == 200 && ymax == 600);
+    // Missing data_no must terminate at area count instead of scanning OOB.
+    assert(MapCameraCdivideAB(999, &xmin, &xmax, &ymin, &ymax, MAP_CAMERA) == 0);
+    // >2 vertical lines must reject without overflowing cmpy[2].
+    assert(MapCameraCdivideAB(43, &xmin, &xmax, &ymin, &ymax, MAP_CAMERA) == 0);
+    // Invalid dat_addr2 or invalid room areas return cleanly.
+    fail_at = 21;
+    assert(MapCameraCdivideAB(42, &xmin, &xmax, &ymin, &ymax, MAP_CAMERA) == 0);
+    fail_at = 0;
+
+    // GetMCLocalPosPer: valid interpolation, invalid kind, missing camera, degenerate bounds.
+    plyr_wrk.bwp[0] = 200.0f;
+    plyr_wrk.bwp[2] = 400.0f;
+    assert(GetMCLocalPosPer(0, 0, 0xff) == 0.0f);
+    assert(GetMCLocalPosPer(42, 4, 0) == 0.0f);
+    assert(GetMCLocalPosPer(999, 0, 0) == 0.0f);
+    assert(GetMCLocalPosPer(42, 0, 0) == 0.5f);
+    cam_areas[1] = 28; // degenerate xmin == xmax == 100
+    assert(GetMCLocalPosPer(0, 0, 0xff) == 0.0f);
+    assert(GetMCLocalPosPer(42, 0, 0) == 0.0f);
 }
 """
 
@@ -136,8 +185,10 @@ def main():
     for signature in ("u_char PosInAreaJudge1(", "static int *MapDebugGetDataRecord(",
                       "int GetPointRoom(", "float GetPointHeight(", "int GetRoomPos(",
                       "static u_char CameraChangeJudgeEach(", "static u_char CameraChangeJudge(",
-                      "static u_char HeightChangeJudge(", "static u_short GetNowCameraEach("):
+                      "static u_char HeightChangeJudge(", "static u_short GetNowCameraEach(",
+                      "u_char MapCameraCdivideAB("):
         code.append(extract_function(definitions, signature))
+    code.append(extract_function(CAMERA_SOURCE, "float GetMCLocalPosPer("))
     with tempfile.TemporaryDirectory(prefix="map-ctrl-") as tmp:
         src = Path(tmp) / "bounds.cpp"
         src.write_text("\n".join([*code, CHECKS]), encoding="utf-8")

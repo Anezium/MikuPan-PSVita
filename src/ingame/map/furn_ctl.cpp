@@ -600,9 +600,14 @@ void FurnDataInit()
 
         fdpp = (FURN_DATA_POP *)MikuPan_GetHostPointer(*addr_fdt + BASE_ADDRESS);
 
-        while(FurnIsWrkUse(&furn_wrk[no_use_fw]) != 0)
+        while (no_use_fw < 60 && FurnIsWrkUse(&furn_wrk[no_use_fw]) != 0)
         {
             no_use_fw++;
+        }
+
+        if (no_use_fw >= 60)
+        {
+            break;
         }
 
         FurnSetFurnWork(fdpp, no_use_fw, ingame_wrk.msn_no, FURN_USER_NOW_ROOM, *r_id_p);
@@ -675,9 +680,14 @@ void FurnDataRenewNext(u_char room_id)
 
         fdpp = (FURN_DATA_POP *)MikuPan_GetHostPointer(*addr_fdt + BASE_ADDRESS);
 
-        while(FurnIsWrkUse(&furn_wrk[no_use_fw]) != 0)
+        while (no_use_fw < 60 && FurnIsWrkUse(&furn_wrk[no_use_fw]) != 0)
         {
             no_use_fw++;
+        }
+
+        if (no_use_fw >= 60)
+        {
+            break;
         }
 
         FurnSetFurnWork(fdpp, no_use_fw, ingame_wrk.msn_no, FURN_USER_NEXT_ROOM, *r_id_p);

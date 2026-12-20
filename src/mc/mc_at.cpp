@@ -382,10 +382,13 @@ static char McAtAlbmMainLoop()
             {
                 mc_album_type = csr3;
             }
-            else
+            else if (csr2 < 5)
             {
                 u_char no = mc_ctrl.album.file_no[csr2];
-                mc_album_type = mc_header_buf[no].album.type;
+                if (no < 16)
+                {
+                    mc_album_type = mc_header_buf[no].album.type;
+                }
             }
 
             rtrn = 2;

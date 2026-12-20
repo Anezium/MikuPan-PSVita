@@ -2035,6 +2035,7 @@ u_char MapCameraCdivideAB(u_short data_no, u_short *xmin, u_short *xmax, u_short
     int cmpx[2];
     int cmpy[2];
     u_char room;
+    u_char area_cnt;
     int *dat_addr2;
 
     room = GetDataRoom(cam_type, plyr_wrk.pr_info.room_no);
@@ -2044,43 +2045,57 @@ u_char MapCameraCdivideAB(u_short data_no, u_short *xmin, u_short *xmax, u_short
         return 0xff;
     }
 
-    addr = (int *)map_wrk.dat_adr + cam_type;
-    addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
-    addr = &addr[room] + 1;
-    addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
-
-    i = 0;
-
-    while (1)
+    addr = GetRoomAreas(cam_type, room);
+    if (!addr)
     {
-        dat_addr = &addr[i] + 1;
-        dat_addr = (int *)MikuPan_GetHostPointer(*dat_addr + MAP_DATA_ADDRESS);
-
-        if (data_no == *(short *)MikuPan_GetHostPointer(*dat_addr + MAP_DATA_ADDRESS))
-        {
-            break;
-        }
-
-        i++;
+        return 0xff;
     }
 
-    dat_addr = &addr[i] + 1;
-    addr = (int *)MikuPan_GetHostPointer(*dat_addr + MAP_DATA_ADDRESS);
-    dat_addr2 = (int *)MikuPan_GetHostPointer(addr[1]);
+    area_cnt = GetRoomAreaCount(addr);
+    dat_addr = nullptr;
+
+    for (i = 0; i < area_cnt; i++)
+    {
+        int *cand = (int *)MikuPan_GetHostPointer(addr[i + 1] + MAP_DATA_ADDRESS);
+        if (IsInvalidMapPointer(cand))
+        {
+            continue;
+        }
+
+        short *cand_id = (short *)MikuPan_GetHostPointer(*cand + MAP_DATA_ADDRESS);
+        if (!IsInvalidMapPointer(cand_id) && data_no == *cand_id)
+        {
+            dat_addr = cand;
+            break;
+        }
+    }
+
+    if (!dat_addr)
+    {
+        return 0;
+    }
+
+    dat_addr2 = (int *)MikuPan_GetHostPointer(dat_addr[1] + MAP_DATA_ADDRESS);
+    if (IsInvalidMapPointer(dat_addr2))
+    {
+        return 0;
+    }
 
     x_cnt = 0;
     y_cnt = 0;
 
     for (i = 0; i < 4; i++)
     {
-        if (((short *)((int64_t)dat_addr2 + MAP_DATA_ADDRESS))[1] != 0)
+        short *line_s = (short *)dat_addr2;
+
+        if (line_s[1] != 0)
         {
             if (x_cnt > 1)
             {
                 return 0;
             }
 
-            cmpx[x_cnt] = ((int*)((int64_t)dat_addr2 + MAP_DATA_ADDRESS))[1] / ((short *)((int64_t)dat_addr2 + MAP_DATA_ADDRESS))[1];
+            cmpx[x_cnt] = dat_addr2[1] / line_s[1];
 
             if (cmpx[x_cnt] < 0)
             {
@@ -2091,9 +2106,14 @@ u_char MapCameraCdivideAB(u_short data_no, u_short *xmin, u_short *xmax, u_short
         }
         else
         {
-            if (((short *)((int64_t)dat_addr2 + MAP_DATA_ADDRESS))[0] != 0)
+            if (y_cnt > 1)
             {
-                cmpy[y_cnt] = ((int *)((int64_t)dat_addr2 + MAP_DATA_ADDRESS))[1] / ((short *)((int64_t)dat_addr2 + MAP_DATA_ADDRESS))[0];
+                return 0;
+            }
+
+            if (line_s[0] != 0)
+            {
+                cmpy[y_cnt] = dat_addr2[1] / line_s[0];
 
                 if (cmpy[y_cnt] < 0)
                 {
@@ -2108,7 +2128,12 @@ u_char MapCameraCdivideAB(u_short data_no, u_short *xmin, u_short *xmax, u_short
             y_cnt++;
         }
 
-         dat_addr2 += 2;
+        dat_addr2 += 2;
+    }
+
+    if (x_cnt < 2 || y_cnt < 2)
+    {
+        return 0;
     }
 
     if (cmpx[0] > cmpx[1])

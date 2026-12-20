@@ -175,7 +175,11 @@ void RareGhostAppearCtrl()
 
                 if (rg_ap_dat[i].ap_step2[2])
                 {
-                    rg_wrk[i].ap_cnt += rg_ap_dat[i].ap_step2[2] * ap_wrk.atime[GetRoomArea(rg_ap_dat[i].room)];
+                    u_char area_no = GetRoomArea(rg_ap_dat[i].room);
+                    if (area_no < 11)
+                    {
+                        rg_wrk[i].ap_cnt += rg_ap_dat[i].ap_step2[2] * ap_wrk.atime[area_no];
+                    }
                 }
 
                 rg_wrk[i].ap_cnt += rg_ap_dat[i].ap_step2[3] * ap_wrk.sound;
@@ -212,6 +216,11 @@ void RareGhostDispCtrl()
     {
         for (i = 0; i < 5; i++)
         {
+            if (area_wrk.rgst[i] >= sizeof(rg_wrk) / sizeof(rg_wrk[0]))
+            {
+                continue;
+            }
+
             if (rg_wrk[area_wrk.rgst[i]].stts == 0x3)
             {
                 if (RareGhostDispStartJudge(area_wrk.rgst[i]) != 0)
@@ -226,9 +235,12 @@ void RareGhostDispCtrl()
                         }
                     }
 
-                    RareGhostDispWrkSet(j, area_wrk.rgst[i]);
+                    if (j < 3)
+                    {
+                        RareGhostDispWrkSet(j, area_wrk.rgst[i]);
 
-                    dsp_cnt++;
+                        dsp_cnt++;
+                    }
 
                     if (dsp_cnt == 3)
                     {
@@ -474,6 +486,12 @@ void SetRareGhostDispAlpha(int wrk_no, int rg_no)
         i++;
     }
 
+    if (i == 0)
+    {
+        rg_dsp_wrk[wrk_no].alpha = rg_alp[0].alp;
+        return;
+    }
+
     if (rg_alp[i].flame == count)
     {
         rg_dsp_wrk[wrk_no].alp_bak = rg_alp[i-1].alp;
@@ -492,7 +510,14 @@ void SetRareGhostDispAlpha(int wrk_no, int rg_no)
     break;
     case 1:
     case 2:
-        rg_dsp_wrk[wrk_no].alpha = rg_dsp_wrk[wrk_no].alp_bak + (alpha - rg_dsp_wrk[wrk_no].alp_bak) * (count - cnt_min) / (flame - cnt_min);
+        if (flame != cnt_min)
+        {
+            rg_dsp_wrk[wrk_no].alpha = rg_dsp_wrk[wrk_no].alp_bak + (alpha - rg_dsp_wrk[wrk_no].alp_bak) * (count - cnt_min) / (flame - cnt_min);
+        }
+        else
+        {
+            rg_dsp_wrk[wrk_no].alpha = alpha;
+        }
     break;
     }
 }

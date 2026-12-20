@@ -112,14 +112,14 @@ int GuardGhostReloadReq()
 {
     int dat_no;
 
-    dat_no = ingame_wrk.msn_no - 3;
-
-    if (ap_wrk.ggst_cnt == 5)
+    if (ingame_wrk.msn_no != 3 || ap_wrk.ggst_cnt >= 5)
     {
         ene_dead_load = 0;
 
         return 0;
     }
+
+    dat_no = ingame_wrk.msn_no - 3;
 
     if (ggst_dat[dat_no]->ggst[ap_wrk.ggst_cnt] == 0xff)
     {
@@ -281,9 +281,12 @@ void GuardGhostBattleSet(int room_no)
 
     dat_no = ingame_wrk.msn_no - 3;
 
-    gg_room_bak = ap_wrk.room_fg[plyr_wrk.pr_info.room_no];
+    if (plyr_wrk.pr_info.room_no < 42)
+    {
+        gg_room_bak = ap_wrk.room_fg[plyr_wrk.pr_info.room_no];
 
-    ap_wrk.room_fg[plyr_wrk.pr_info.room_no] = 1;
+        ap_wrk.room_fg[plyr_wrk.pr_info.room_no] = 1;
+    }
 
     ene_wrk[0].dat_no = ap_wrk.ggst_no;
     ene_wrk[0].sta = 2;
@@ -307,7 +310,10 @@ void GuardGhostBattleSet(int room_no)
 
 void GuardGhostBattleEnd()
 {
-    ap_wrk.room_fg[plyr_wrk.pr_info.room_no] = gg_room_bak;
+    if (plyr_wrk.pr_info.room_no < 42)
+    {
+        ap_wrk.room_fg[plyr_wrk.pr_info.room_no] = gg_room_bak;
+    }
     ap_wrk.ggst_cnt++;
 
     GuardGhostLoadReq();

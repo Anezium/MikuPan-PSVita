@@ -65,12 +65,14 @@ int ItemGetMain();
 
 int start_msn = 0;
 int msn0_wait_timer = 0;
+static int ingame_init_done = 0;
 
 void InGameCtrl(void)
 {    
     switch (ingame_wrk.mode)
     {
         case INGAME_MODE_FIRST_LOAD:
+            ingame_init_done = 0;
             if (InGameFirstLoad())
             {
                 if (ingame_wrk.game == 0 && ingame_wrk.msn_no == 0)
@@ -86,6 +88,7 @@ void InGameCtrl(void)
         break;
             
         case INGAME_MODE_WAIT_MSN0:
+            ingame_init_done = 0;
             if (msn0_wait_timer == 0 || --msn0_wait_timer == 0)
             {
                   ingame_wrk.mode = INGAME_MODE_INIT;
@@ -93,7 +96,11 @@ void InGameCtrl(void)
         break;
 
         case INGAME_MODE_INIT:
-            InGameInit();
+            if (!ingame_init_done)
+            {
+                InGameInit();
+                ingame_init_done = 1;
+            }
             
             if (ingame_wrk.game == 0)
             {
@@ -107,11 +114,13 @@ void InGameCtrl(void)
                         }
                     }
 
+                    ingame_init_done = 0;
                     ingame_wrk.mode = INGAME_MODE_MSN_TITLE;
                     MissionTitleInit(ingame_wrk.msn_no);
                 }
                 else
                 {
+                    ingame_init_done = 0;
                     ingame_wrk.mode = INGAME_MODE_LOAD_START;
                     
                     LoadStartDataInit();
@@ -119,12 +128,14 @@ void InGameCtrl(void)
             }
             else if (ingame_wrk.game == 1)
             {
+                ingame_init_done = 0;
                 ingame_wrk.mode = INGAME_MODE_MSN_TITLE;
                 
                 MissionTitleInit(ingame_wrk.msn_no);
             }
             else if (ingame_wrk.game == INGAME_GAME_FREE)
             {
+                ingame_init_done = 0;
                 ingame_wrk.mode = INGAME_MODE_MSN_TITLE;
 
                 MissionTitleInit(ingame_wrk.msn_no);
@@ -132,6 +143,7 @@ void InGameCtrl(void)
         break;
 
         default:
+            ingame_init_done = 0;
             InGameMain();
         break;
     }

@@ -1,38 +1,31 @@
 ---
-name: Bug report
-about: Create a report to help us improve
+name: PS Vita bug report
+about: Report a problem with Project Zero EU on PS Vita or PS TV
 title: ''
 labels: ''
 assignees: ''
-
 ---
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+## What happened?
 
-**To Reproduce**
-Steps to reproduce the behavior:
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+Describe what you expected and what you saw or heard instead.
 
-**Expected behavior**
-A clear and concise description of what you expected to happen.
+## How to reproduce
 
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
+1. Start from the title screen or a save. Include the night, room and nearest landmark.
+2. Describe the actions or buttons that trigger the problem.
+3. Say how often it happens and whether reloading the save changes anything.
 
-**Desktop (please complete the following information):**
- - OS: [e.g. iOS]
- - Browser [e.g. chrome, safari]
- - Version [e.g. 22]
+## Setup
 
-**Smartphone (please complete the following information):**
- - Device: [e.g. iPhone6]
- - OS: [e.g. iOS8.1]
- - Browser [e.g. stock browser, safari]
- - Version [e.g. 22]
+- Game version or build commit
+- Vita model or PS TV, system software and relevant plugins
+- Language and Japanese text setting
+- Japanese audio / Undub setting
+- Frame rate mode and 3D resolution
+- Any other settings that affect the issue
 
-**Additional context**
-Add any other context about the problem here.
+## Log and screenshots
+
+Attach `ux0:data/MikuPan/logs/boot.log` from the affected session if available.
+A screenshot or short clip can help. Please leave out game data and disc images.

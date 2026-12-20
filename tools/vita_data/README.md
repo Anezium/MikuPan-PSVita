@@ -128,8 +128,8 @@ py -3 pack_data.py MikuPan --text-only --out Data-JP-Text.zip
 
 - Install the EU VPK with VitaShell. Copy the **contents** of the output directory to `ux0:data/MikuPan/`. Check that `ux0:data/MikuPan/IMG_HD.BIN` exists at that level. Preserve your settings, saves and album.
 - If the same EU data is already installed, you can add just `undub/` and `IMG_TEX_EU_UNDUB.BIN` next to `IMG_TEX_EU.BIN`. Keep the two new items together. The original EU pack is still required.
-- Start **Project Zero** and select your subtitle language. For Japanese voices choose **Options → Special → Japanese Disc → Search**, check **Japanese Undub**, leave Options, close the game and start again. Disable the toggle and restart to switch back. The VPK includes Japanese timings and the English text bank.
-- Under **Options → Display → Frame Rate**, **30 FPS** is recommended. **60 FPS (Experimental)** can slow down in demanding scenes. Both use a native 960 × 544 scene.
+- Start **Project Zero** and select your subtitle language. For Japanese voices choose **Settings → Special → Japanese Disc → Search**, check **Japanese Undub**, leave Settings, close the game and start again. Disable the toggle and restart to switch back. The VPK includes Japanese timings and the English text bank.
+- Under **Settings → Display → Frame Rate**, **30 FPS** is recommended. **60 FPS (Experimental)** can slow down in demanding scenes. Both use a native 960 × 544 scene.
 
 To verify a local folder again, run the command below. Omit `--japanese` for the base game. It checks pack metadata and archive samples, plus the presence of all 90 EU and optional 40 JP movies. It cannot assess audiovisual synchronization.
 

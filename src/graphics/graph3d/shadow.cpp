@@ -536,7 +536,8 @@ static bool ExpandTexturedCaster(float *positions, int count, int available)
     return true;
 }
 
-static void ShadowModelMesh(u_int *prim, bool courtyard_stone, SgCOORDUNIT *coordinate)
+static void ShadowModelMesh(u_int *prim, bool courtyard_stone, SgCOORDUNIT *coordinate,
+                            bool &restore_coordinate)
 {
     int mtype;
     u_int *read_p;
@@ -553,6 +554,14 @@ static void ShadowModelMesh(u_int *prim, bool courtyard_stone, SgCOORDUNIT *coor
     // Textured and inline casters keep their own material, stride and transform.
     if (kind != 0) MikuPan_FlushShadowSilhouettes();
 #endif
+    // Flushing a world-space silhouette can leave the identity transform
+    // active until the next coordinate block. Local casters need this block.
+    if (restore_coordinate && (kind == 2 || kind == 0x80 || kind == 0x82))
+    {
+        MikuPan_SetModelTransformMatrix(coordinate->lwmtx);
+        restore_coordinate = false;
+    }
+
     switch (kind)
     {
         case 0:
@@ -569,6 +578,8 @@ static void ShadowModelMesh(u_int *prim, bool courtyard_stone, SgCOORDUNIT *coor
                 MikuPan_RenderShadowSilhouettePrepared(vuvnprim, prim,
                     GetPreparedShadowPositions(vuvnprim, read_p),
                     vuvn->vtype == 0 && coordinate ? coordinate->lwmtx : nullptr);
+                if (coordinate && vuvn->vtype != 0)
+                    restore_coordinate = true;
             }
 
 #if !MIKUPAN_VITA_HARDWARE
@@ -676,6 +687,7 @@ static void DrawShadowModelPrim(u_int *prim, bool courtyard_stone)
 {
     u_int *read_p;
     SgCOORDUNIT *coordinate = nullptr;
+    bool restore_coordinate = false;
 
     if (prim == NULL)
     {
@@ -690,7 +702,7 @@ static void DrawShadowModelPrim(u_int *prim, bool courtyard_stone)
                 vuvnprim = prim;
                 break;
             case 1:
-                ShadowModelMesh(prim, courtyard_stone, coordinate);
+                ShadowModelMesh(prim, courtyard_stone, coordinate, restore_coordinate);
                 break;
             case 3:
                 if (prim[3] != 0)
@@ -712,6 +724,7 @@ static void DrawShadowModelPrim(u_int *prim, bool courtyard_stone)
                 break;
             case 4:
                 coordinate = &lcp[prim[2]];
+                restore_coordinate = false;
                 if (MikuPan_IsShadowEnabled())
                 {
 #if MIKUPAN_VITA_HARDWARE

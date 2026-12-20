@@ -16,9 +16,8 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("MIKUPAN_ROOT", TOOLS.parent)).resolve()
 OPT_TESTS = TOOLS / "opt_tests"
-ENGINE = ROOT if (ROOT / "src/mikupan").is_dir() else ROOT / "engine/MikuPan"
-ENGINE_SRC = ENGINE / "src"
-ENGINE_SDK = ENGINE / "sdk"
+ENGINE_SRC = ROOT / "src"
+ENGINE_SDK = ROOT / "sdk"
 
 
 class OptV31Test(unittest.TestCase):

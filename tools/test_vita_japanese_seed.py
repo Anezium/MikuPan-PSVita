@@ -11,9 +11,8 @@ import zlib
 import embed_japanese_text as seed
 
 ROOT = Path(__file__).resolve().parents[1]
-ENGINE = ROOT if (ROOT / "src/mikupan").is_dir() else ROOT / "engine/MikuPan"
 PLATFORM = ROOT / "vita/platform"
-SOURCE = ENGINE / "src"
+SOURCE = ROOT / "src"
 PACK = "JapaneseText.bin"
 
 

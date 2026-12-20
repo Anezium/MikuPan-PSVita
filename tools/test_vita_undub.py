@@ -11,8 +11,8 @@ import subprocess
 import tempfile
 
 TOOLS = Path(__file__).resolve().parent
-ENGINE = TOOLS.parent if (TOOLS.parent / "src/mikupan").is_dir() else TOOLS.parent / "engine/MikuPan"
-SRC = ENGINE / "src"
+ROOT = TOOLS.parent
+SRC = ROOT / "src"
 
 
 def sdl_flags():
@@ -62,7 +62,7 @@ def compile_test(tmp):
         f"template<typename... T> inline void {name}(T&&...) {{}}\n"
         for name in ("warn", "error", "info")) + "}\n")
     flags = ["-std=c++20", "-O1", "-fno-omit-frame-pointer", "-DBUILD_EU_VERSION=1",
-             "-I" + str(tmp), "-I" + str(SRC), "-I" + str(ENGINE / "sdk")]
+             "-I" + str(tmp), "-I" + str(SRC), "-I" + str(ROOT / "sdk")]
     sanitize = os.environ.get("MIKUPAN_SANITIZE")
     if sanitize:
         flags += ["-fsanitize=" + sanitize, "-fno-sanitize-recover=all"]

@@ -1466,8 +1466,8 @@ def main(argv=None):
     parser.add_argument("--jp-dir", type=Path, help="Slim Japanese undub folder")
     parser.add_argument("--out-dir", type=Path, help="Output folder outside all Git checkouts")
     parser.add_argument("--engine-root", type=Path,
-                        default=Path(__file__).resolve().parents[1] / "engine/MikuPan",
-                        help="MikuPan source root (default: this repository's engine submodule)")
+                        default=Path(__file__).resolve().parents[1],
+                        help="MikuPan source root (defaults to this repository)")
     parser.add_argument("--ffprobe", default="ffprobe", help="FFprobe executable")
     parser.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable for ASR audio export")
     parser.add_argument("--asr-model", type=Path, help="Local speech recognition model directory")

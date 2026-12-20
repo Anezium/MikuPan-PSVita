@@ -29,7 +29,7 @@ def snippets(src):
 
 def main():
     root = Path(__file__).resolve().parents[1]
-    src = root / "engine/MikuPan/src"
+    src = root / "src"
     with tempfile.TemporaryDirectory(prefix="vita-qa-") as tmp:
         directory = Path(tmp)
         (directory / "playtest.inc").write_text("\n".join(snippets(src)), encoding="utf-8")

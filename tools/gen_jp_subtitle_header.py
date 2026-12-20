@@ -13,7 +13,7 @@ CUE_ROW = re.compile(
     r"\s*\.out\s*=\s*(\d+)\s*,\s*\.attr\s*=\s*(\d+)"
 )
 TYPES = {"fmv": 0, "tape": 1, "mafuyu": 2, "aghost": 3, "ghost_d": 4, "priest": 5}
-DATA = Path(__file__).resolve().parents[1] / "engine/MikuPan/src/data_eu"
+DATA = Path(__file__).resolve().parents[1] / "src/data_eu"
 
 
 def integer(value, low=0, high=0x7FFFFFFF):

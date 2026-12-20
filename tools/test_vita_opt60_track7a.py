@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "engine/MikuPan/src"
+SRC = ROOT / "src"
 SCREEN = SRC / "graphics/graph2d/effect_scr.cpp"
 RENDER = SRC / "mikupan/rendering"
 

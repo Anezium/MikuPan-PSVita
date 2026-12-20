@@ -8,9 +8,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-ENGINE = ROOT if (ROOT / "src/mikupan").is_dir() else ROOT / "engine/MikuPan"
 PLATFORM = ROOT / "vita/platform"
-SOURCE = ENGINE / "src"
+SOURCE = ROOT / "src"
 
 MODULE = """
 #pragma once

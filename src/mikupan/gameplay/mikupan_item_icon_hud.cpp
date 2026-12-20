@@ -1,4 +1,5 @@
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "mikupan/gameplay/mikupan_item_icon_hud.h"
 
 #include "common.h"
@@ -117,6 +118,10 @@ static int MikuPanAllocItemIconSlot(int item_no)
 
 static void MikuPanDrawHudRect(float x, float y, float w, float h, int rgb, u_char alpha)
 {
+#ifdef __vita__
+    if (MikuPan_VitaSuppressFinderHudSprites)
+        return;
+#endif
     if (w <= 0.0f || h <= 0.0f || alpha == 0)
     {
         return;
@@ -314,6 +319,10 @@ static MikuPan_TextureInfo* MikuPanGetDimmedItemIconTexture(int item_no)
 
 static void MikuPanDrawItemIconTextureClipped(MikuPan_TextureInfo* texture, float x, float y, float scale, u_char r, u_char g, u_char b, u_char alpha, float clip_x, float clip_y, float clip_w, float clip_h)
 {
+#ifdef __vita__
+    if (MikuPan_VitaSuppressFinderHudSprites)
+        return;
+#endif
     if (texture == NULL || texture->id == 0 || alpha == 0 || scale <= 0.0f)
     {
         return;

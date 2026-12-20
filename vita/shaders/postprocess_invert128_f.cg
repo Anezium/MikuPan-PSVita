@@ -1,0 +1,10 @@
+/* Full-screen white quad at native resolution. Only for
+ * uScreenNegative = (128/255, 128/255, 128/255, 1). */
+float4 main(
+    float2 vUV : TEXCOORD0,
+    uniform sampler2D uTexture)
+{
+    float4 source = tex2D(uTexture, vUV);
+    float3 neg = saturate(float3(128.0f / 255.0f, 128.0f / 255.0f, 128.0f / 255.0f) - source.rgb);
+    return float4(neg, source.a);
+}

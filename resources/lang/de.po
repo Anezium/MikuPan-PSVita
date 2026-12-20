@@ -1501,6 +1501,21 @@ msgstr "Spezial"
 msgid "Undub"
 msgstr "Undub"
 
+msgid "Game Text"
+msgstr "Spieltexte"
+
+msgid "Japanese Text"
+msgstr "Japanische Texte"
+
+msgid "Use Japanese dialogue, notes and item text after restarting. Voices and timed subtitles stay unchanged."
+msgstr "Nach dem Neustart werden Dialoge, Notizen und Gegenstandstexte auf Japanisch angezeigt. Stimmen und zeitgesteuerte Untertitel bleiben unverändert."
+
+msgid "Install a valid JapaneseText.bin in the game data folder and restart."
+msgstr "Kopiere eine gültige JapaneseText.bin in den Spieldatenordner und starte das Spiel neu."
+
+msgid "Japanese font unavailable. Using the selected game language."
+msgstr "Die japanische Schrift konnte nicht geladen werden. Die gewählte Sprache bleibt aktiv."
+
 msgid "Japanese Undub"
 msgstr "Japanischer Undub"
 
@@ -1641,20 +1656,41 @@ msgstr "Gyro-Zielen auf Standardwerte zurücksetzen."
 msgid "Frame Rate"
 msgstr "Bildrate"
 
-msgid "Uncapped (Variable Speed)"
-msgstr "Unbegrenzt (variabel)"
+msgid "Uncapped"
+msgstr "Unbegrenzt"
 
-msgid "30 FPS (Full Speed)"
-msgstr "30 FPS (Originaltempo)"
+msgid "30 FPS"
+msgstr "30 FPS"
 
-msgid "30 FPS runs the game at its original speed. Uncapped draws more frames but slows down in heavy scenes. Heavy fights may fall back to variable speed."
-msgstr "Bei 30 FPS läuft das Spiel im Originaltempo. Ohne Limit werden mehr Bilder angezeigt, doch in aufwendigen Szenen läuft das Spiel langsamer. In heftigen Kämpfen kann das Tempo wieder schwanken."
+msgid "60 FPS (Experimental)"
+msgstr "60 FPS (experimentell)"
+
+msgid "30 FPS is recommended. Experimental 60 FPS tries to catch up after missed frames. Uncapped slows the game in heavy scenes."
+msgstr "30 FPS werden empfohlen. Der experimentelle 60-FPS-Modus versucht, ausgelassene Bilder auszugleichen. Ohne Limit wird das Spiel in aufwendigen Szenen langsamer."
 
 msgid "Show FPS"
 msgstr "FPS anzeigen"
 
 msgid "Show the frame rate in the top-left corner."
 msgstr "Die Bildrate oben links anzeigen."
+
+msgid "3D Resolution"
+msgstr "3D-Auflösung"
+
+msgid "Render the 3D scene at this size. The HUD and menus stay at the screen's own resolution."
+msgstr "Zeichnet die 3D-Szene in dieser Größe. HUD und Menüs bleiben in der Auflösung des Bildschirms."
+
+msgid "Native (960 x 544)"
+msgstr "Native (960 x 544)"
+
+msgid "Balanced (768 x 448)"
+msgstr "Ausgewogen (768 x 448)"
+
+msgid "Performance (672 x 384)"
+msgstr "Performance (672 x 384)"
+
+msgid "Compact (576 x 320)"
+msgstr "Kompakt (576 x 320)"
 
 msgid "D-Pad"
 msgstr "Steuerkreuz"
@@ -1775,3 +1811,50 @@ msgstr "Diese Datei konnte nicht gelesen werden."
 
 msgid "That file is not IMG_BD.BIN."
 msgstr "Diese Datei ist keine IMG_BD.BIN."
+
+# --- Vita updates ---
+msgid "Updates"
+msgstr "Updates"
+
+msgid "Check for Updates"
+msgstr "Nach Updates suchen"
+
+msgid "Check GitHub at startup. You choose whether to download and install a new version."
+msgstr "Beim Start auf GitHub prüfen. Du entscheidest, ob du eine neue Version herunterladen und installieren möchtest."
+
+msgid "Download this update from GitHub and restart the game?"
+msgstr "Dieses Update von GitHub herunterladen und das Spiel neu starten?"
+
+msgid "Downloading and verifying the update…"
+msgstr "Update wird heruntergeladen und geprüft…"
+
+msgid "Installing the update. Keep the game open."
+msgstr "Update wird installiert. Bitte das Spiel nicht schließen."
+
+msgid "Update failed. The previous version was kept."
+msgstr "Update fehlgeschlagen. Die bisherige Version wurde beibehalten."
+
+msgid "Check free space and the update folder on ux0:."
+msgstr "Prüfe den freien Speicherplatz und den Update-Ordner auf ux0:."
+
+msgid "Update interrupted. Reinstall the VPK with VitaShell."
+msgstr "Update unterbrochen. Installiere die VPK erneut mit VitaShell."
+
+msgid "Update installed. Open Project Zero again."
+msgstr "Update installiert. Starte Project Zero erneut."
+
+# --- Dynamic Shadows (mikupan_rml_options.cpp) ---
+msgid "Shadows"
+msgstr "Schatten"
+
+msgid "Dynamic Shadows"
+msgstr "Dynamische Schatten"
+
+msgid "Gives Miku a cast shadow. Room objects stay unshadowed: each of their shadow passes reloads the whole 3D frame."
+msgstr "Gibt Miku einen geworfenen Schatten. Objekte im Raum bleiben ohne Schatten: jeder ihrer Schattenpässe lädt das ganze 3D-Bild neu."
+
+msgid "Player (Fast)"
+msgstr "Miku (schnell)"
+
+msgid "Player (Sharp)"
+msgstr "Miku (scharf)"

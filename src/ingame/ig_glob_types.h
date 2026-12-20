@@ -36,6 +36,7 @@ typedef struct {
 typedef struct {
 	u_short item_no;
 	u_char disp;
+	u_char room_id; // Displayed room at list creation, or 0xff for an unused slot.
 	sceVu0FVECTOR pos;
 } ITEM_DISP_WRK;
 

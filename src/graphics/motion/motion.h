@@ -123,8 +123,6 @@ void GetPlyrAcsLightPos(sceVu0FVECTOR pos, ANI_CTRL *ani_ctrl);
 void GetToushuKatanaPos(sceVu0FVECTOR p0, sceVu0FVECTOR p1, ANI_CTRL *ani_ctrl);
 u_short GetPlyrFtype();
 void motInitInterpAnime(ANI_CTRL *ani_ctrl, int flame);
-static void motSetInterpMatrix(ANI_CTRL *ani_ctrl, sceVu0FMATRIX *start, sceVu0FMATRIX *end);
-static void motInterpAnm(ANI_CTRL *ani_ctrl, sceVu0FMATRIX *start, sceVu0FMATRIX *end);
 void motInterpMatrix(sceVu0FMATRIX interp, sceVu0FMATRIX m0, sceVu0FMATRIX m1, float rate);
 void motMatrix2Quaternion(sceVu0FVECTOR q, sceVu0FMATRIX m);
 void motQuaternion2Matrix(sceVu0FMATRIX m, sceVu0FVECTOR q);

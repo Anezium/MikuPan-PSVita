@@ -7,6 +7,7 @@
 
 #include "tim2_new.h"
 #include "mikupan/mikupan_memory.h"
+#include "mikupan/mikupan_japanese_text.h"
 #include "mikupan/io/mikupan_controller.h"
 
 #include <stdarg.h>
@@ -61,7 +62,7 @@ static void SetFontPacketHeader(int n, int type, u_char alp);
 static void SetFont(int pri, int type, int no, int x, int y, u_char r, u_char g, u_char b, u_char a);
 static void FontInit();
 #ifdef BUILD_EU_VERSION
-static void SetFontTex(int path, int flg, int bank);
+static void SetFontTex(int path, int flg, int bank, bool japanese = false);
 static void SetFontEnv(int path);
 static void SetFontPat(int path, int pri, int fn, int x, int y, int fw, u_char r, u_char g, u_char b, u_char a);
 #else
@@ -950,20 +951,25 @@ static void FontInit()
 }
 
 #ifdef BUILD_EU_VERSION
-static void SetFontTex(int path, int flg, int bank)
+static void SetFontTex(int path, int flg, int bank, bool japanese)
 #else
 static void SetFontTex(int flg, int bank)
 #endif
 {
+#ifndef BUILD_EU_VERSION
+    constexpr bool japanese = false;
+#endif
     static int obank = -1;
+    static bool old_japanese = false;
     sceGsTex0 tex0;
 
-    if (flg != 0 && bank == obank)
+    if (flg != 0 && bank == obank && japanese == old_japanese)
     {
         return;
     }
 
-    MikuPan_SetFontTexture(bank);
+    MikuPan_SetFontTexture(bank, japanese);
+    old_japanese = japanese;
 
     obank = bank;
 
@@ -1234,6 +1240,31 @@ void CopyStrDToStr(DISP_STR *s, STR_DAT *d)
     s->st = 0;
 }
 
+// Font choice follows the actual message, including pointers into a second
+// page. The EU language still controls all fallback text and timed subtitles.
+struct MessageFont
+{
+    explicit MessageFont(const u_char *text)
+#ifdef BUILD_EU_VERSION
+        : japanese(JapaneseText::pack.Owns(text))
+#else
+        : japanese(false)
+#endif
+    {}
+
+    int Width(int bank, int glyph) const
+    {
+#ifdef BUILD_EU_VERSION
+        if (japanese) return JapaneseText::pack.Width(bank, glyph);
+        if (bank == 1 && sys_wrk.language == 0) return font_w_b0_e[glyph];
+#endif
+        static const int *const widths[] = {font_w_b0, font_w_b1, font_w_b2, font_w_b3, font_w_b4};
+        return widths[bank - 1][glyph];
+    }
+
+    const bool japanese;
+};
+
 int SetMessageV2_2(DISP_STR *s)
 {
     u_char *c;
@@ -1286,8 +1317,9 @@ int SetMessageV2_2(DISP_STR *s)
     draw_mpri[nmdpri][0] = npri;
     draw_mpri[nmdpri][1] = nmdpkt++;
 
+    const MessageFont font(c);
 #ifdef BUILD_EU_VERSION
-    SetFontTex(0, 0, 1);
+    SetFontTex(0, 0, 1, font.japanese);
     SetFontEnv(0);
 #else
     SetFontTex(0, 1);
@@ -1315,9 +1347,9 @@ int SetMessageV2_2(DISP_STR *s)
         case 0xf0:
             c++;
             nfn = *c++;
-            nfw = font_w_b1[nfn];
+            nfw = font.Width(2, nfn);
 #ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 2);
+            SetFontTex(0, 1, 2, font.japanese);
 #else
             SetFontTex(1, 2);
 #endif
@@ -1340,9 +1372,9 @@ int SetMessageV2_2(DISP_STR *s)
         case 0xf1:
             c++;
             nfn = *c++;
-            nfw = font_w_b2[nfn];
+            nfw = font.Width(3, nfn);
 #ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 3);
+            SetFontTex(0, 1, 3, font.japanese);
 #else
             SetFontTex(1, 3);
 #endif
@@ -1365,9 +1397,9 @@ int SetMessageV2_2(DISP_STR *s)
         case 0xf2:
             c++;
             nfn = *c++;
-            nfw = font_w_b3[nfn];
+            nfw = font.Width(4, nfn);
 #ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 4);
+            SetFontTex(0, 1, 4, font.japanese);
 #else
             SetFontTex(1, 4);
 #endif
@@ -1390,9 +1422,9 @@ int SetMessageV2_2(DISP_STR *s)
         case 0xf3:
             c++;
             nfn = *c++;
-            nfw = font_w_b4[nfn];
+            nfw = font.Width(5, nfn);
 #ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 5);
+            SetFontTex(0, 1, 5, font.japanese);
 #else
             SetFontTex(1, 5);
 #endif
@@ -1470,8 +1502,8 @@ int SetMessageV2_2(DISP_STR *s)
             {
                 nfn = m != 0 ? cwo[i] + 5 :  cwo[i] + 15;
 #ifdef BUILD_EU_VERSION
-                nfw = sys_wrk.language == 0 ? font_w_b0_e[nfn] : font_w_b0[nfn];
-                SetFontTex(0, 1, 1);
+                nfw = font.Width(1, nfn);
+                SetFontTex(0, 1, 1, font.japanese);
 #else
                 nfw = font_w_b0[nfn];
                 SetFontTex(1, 1);
@@ -1519,8 +1551,8 @@ int SetMessageV2_2(DISP_STR *s)
         default:
             nfn = *c++;
 #ifdef BUILD_EU_VERSION
-            nfw = sys_wrk.language == 0 ? font_w_b0_e[nfn] : font_w_b0[nfn];
-            SetFontTex(0, 1, 1);
+            nfw = font.Width(1, nfn);
+            SetFontTex(0, 1, 1, font.japanese);
 #else
             nfw = font_w_b0[nfn];
             SetFontTex(1, 1);
@@ -1692,8 +1724,9 @@ int SetMessageV2(DISP_STR *s)
     draw_mpri[nmdpri][0] = npri;
     draw_mpri[nmdpri][1] = nmdpkt++;
 
+    const MessageFont font(c);
 #ifdef BUILD_EU_VERSION
-    SetFontTex(0, 0, 1);
+    SetFontTex(0, 0, 1, font.japanese);
     SetFontEnv(0);
 #else
     SetFontTex(0, 1);
@@ -1710,9 +1743,9 @@ int SetMessageV2(DISP_STR *s)
         case 0xf0:
             c++;
             nfn = *c++;
-            nfw = font_w_b1[nfn];
+            nfw = font.Width(2, nfn);
 #ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 2);
+            SetFontTex(0, 1, 2, font.japanese);
             SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
             SetFontTex(1, 2);
@@ -1727,9 +1760,9 @@ int SetMessageV2(DISP_STR *s)
         case 0xf1:
             c++;
             nfn = *c++;
-            nfw = font_w_b2[nfn];
+            nfw = font.Width(3, nfn);
 #ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 3);
+            SetFontTex(0, 1, 3, font.japanese);
             SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
             SetFontTex(1, 3);
@@ -1744,9 +1777,9 @@ int SetMessageV2(DISP_STR *s)
         case 0xf2:
             c++;
             nfn = *c++;
-            nfw = font_w_b3[nfn];
+            nfw = font.Width(4, nfn);
 #ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 4);
+            SetFontTex(0, 1, 4, font.japanese);
             SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
             SetFontTex(1, 4);
@@ -1761,9 +1794,9 @@ int SetMessageV2(DISP_STR *s)
         case 0xf3:
             c++;
             nfn = *c++;
-            nfw = font_w_b4[nfn];
+            nfw = font.Width(5, nfn);
 #ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 5);
+            SetFontTex(0, 1, 5, font.japanese);
             SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
             SetFontTex(1, 5);
@@ -1831,8 +1864,8 @@ int SetMessageV2(DISP_STR *s)
             {
                 nfn = m != 0 ? cwo[i] + 5 :  cwo[i] + 15;
 #ifdef BUILD_EU_VERSION
-                nfw = sys_wrk.language == 0 ? font_w_b0_e[nfn] : font_w_b0[nfn];
-                SetFontTex(0, 1, 1);
+                nfw = font.Width(1, nfn);
+                SetFontTex(0, 1, 1, font.japanese);
                 SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
                 nfw = font_w_b0[nfn];
@@ -1869,8 +1902,8 @@ int SetMessageV2(DISP_STR *s)
         default:
             nfn = *c++;
 #ifdef BUILD_EU_VERSION
-            nfw = sys_wrk.language == 0 ? font_w_b0_e[nfn] : font_w_b0[nfn];
-            SetFontTex(0, 1, 1);
+            nfw = font.Width(1, nfn);
+            SetFontTex(0, 1, 1, font.japanese);
             SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
             nfw = font_w_b0[nfn];
@@ -2098,8 +2131,9 @@ int SubMessageV3(u_char *s, int pri, int delflg)
     draw_mpri[nmdpri][0] = npri;
     draw_mpri[nmdpri][1] = nmdpkt++;
 
+    const MessageFont font(c);
 #ifdef BUILD_EU_VERSION
-    SetFontTex(0, 0, 1);
+    SetFontTex(0, 0, 1, font.japanese);
     SetFontEnv(0);
 #else
     SetFontTex(0, 1);
@@ -2113,9 +2147,9 @@ int SubMessageV3(u_char *s, int pri, int delflg)
         case 0xf0:
             c++;
             nfn = *c++;
-            nfw = font_w_b1[nfn];
+            nfw = font.Width(2, nfn);
 #ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 2);
+            SetFontTex(0, 1, 2, font.japanese);
             SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
             SetFontTex(1, 2);
@@ -2132,9 +2166,9 @@ int SubMessageV3(u_char *s, int pri, int delflg)
         case 0xf1:
             c++;
             nfn = *c++;
-            nfw = font_w_b2[nfn];
+            nfw = font.Width(3, nfn);
 #ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 3);
+            SetFontTex(0, 1, 3, font.japanese);
             SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
             SetFontTex(1, 3);
@@ -2151,9 +2185,9 @@ int SubMessageV3(u_char *s, int pri, int delflg)
         case 0xf2:
             c++;
             nfn = *c++;
-            nfw = font_w_b3[nfn];
+            nfw = font.Width(4, nfn);
 #ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 4);
+            SetFontTex(0, 1, 4, font.japanese);
             SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
             SetFontTex(1, 4);
@@ -2170,9 +2204,9 @@ int SubMessageV3(u_char *s, int pri, int delflg)
         case 0xf3:
             c++;
             nfn = *c++;
-            nfw = font_w_b4[nfn];
+            nfw = font.Width(5, nfn);
 #ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 5);
+            SetFontTex(0, 1, 5, font.japanese);
             SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
             SetFontTex(1, 5);
@@ -2279,8 +2313,8 @@ int SubMessageV3(u_char *s, int pri, int delflg)
             {
                 nfn = m != 0 ? cwo[i] + 5 :  cwo[i] + 15;
 #ifdef BUILD_EU_VERSION
-                nfw = sys_wrk.language == 0 ? font_w_b0_e[nfn] : font_w_b0[nfn];
-                SetFontTex(0, 1, 1);
+                nfw = font.Width(1, nfn);
+                SetFontTex(0, 1, 1, font.japanese);
                 SetFontPat(0, npri, nfn & 0xff, nx, ny, nfw, nr, ng, nb, na);
 #else
                 nfw = font_w_b0[nfn];
@@ -2334,8 +2368,8 @@ int SubMessageV3(u_char *s, int pri, int delflg)
         default:
             nfn = *c++;
 #ifdef BUILD_EU_VERSION
-            nfw = sys_wrk.language == 0 ? font_w_b0_e[nfn] : font_w_b0[nfn];
-            SetFontTex(0, 1, 1);
+            nfw = font.Width(1, nfn);
+            SetFontTex(0, 1, 1, font.japanese);
             SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
             nfw = font_w_b0[nfn];
@@ -2785,6 +2819,7 @@ int GetStrWidthMain(u_char *str, int type)
     int w;
 
 
+    const MessageFont font(str);
     c = str;
 
     loop = 1;
@@ -2797,22 +2832,22 @@ int GetStrWidthMain(u_char *str, int type)
         case 0xf0:
             n = c[1];
             c += 2;
-            w += font_w_b1[n];
+            w += font.Width(2, n);
         break;
         case 0xf1:
             n = c[1];
             c += 2;
-            w += font_w_b2[n];
+            w += font.Width(3, n);
         break;
         case 0xf2:
             n = c[1];
             c += 2;
-            w += font_w_b3[n];
+            w += font.Width(4, n);
         break;
         case 0xf3:
             n = c[1];
             c += 2;
-            w += font_w_b4[n];
+            w += font.Width(5, n);
         break;
         case 0xf6:
             c += 5;
@@ -2838,18 +2873,7 @@ int GetStrWidthMain(u_char *str, int type)
         break;
         default:
             n = c[0];
-            if (type != 0)
-            {
-                w += font_w_b1[n];
-            }
-            else if (sys_wrk.language == 0)
-            {
-                w += font_w_b0_e[n];
-            }
-            else
-            {
-                w += font_w_b0[n];
-            }
+            w += font.Width(type != 0 ? 2 : 1, n);
             c += 1;
         break;
         }

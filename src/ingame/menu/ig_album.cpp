@@ -1537,11 +1537,11 @@ u_char* GetSubjectNameAddr(u_short kind, u_short no, u_short show)
         return (u_char *)addr;
     break;
     case 6:
+    default:
+        // Unknown subject kinds in an album use the same localized label
+        // as an unidentified subject. Callers immediately measure the text.
         return (u_char *)GetIngameMSGAddr(0x21, 3);
-    break;
     }
-
-    // missing return!
 }
 
 static void IngameAlbumSort()

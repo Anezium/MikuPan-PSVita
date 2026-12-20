@@ -12,6 +12,9 @@
 #include <cstring>
 #include <memory>
 #include <vector>
+#if defined(MIKUPAN_USE_GXM_BACKEND) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -294,15 +297,18 @@ void KeepSource(const uint8_t* header, const Tim2Picture& p,
     }
 }
 
-unsigned int CreateTexture(int w, int h, const uint8_t* pixels)
+unsigned int FinishCreate(Uint64 t0, unsigned int texture)
 {
-    const Uint64 t0 = SDL_GetPerformanceCounter();
-    const unsigned int texture =
-        MikuPan_GPUCreateTextureRGBA8(w, h, pixels, w * 4, 1, 0);
     g_frame.textures_created++;
     g_frame.create_ms += (double)(SDL_GetPerformanceCounter() - t0) * 1000.0
                          / (double)SDL_GetPerformanceFrequency();
     return texture;
+}
+
+unsigned int CreateTexture(int w, int h, const uint8_t* pixels)
+{
+    const Uint64 t0 = SDL_GetPerformanceCounter();
+    return FinishCreate(t0, MikuPan_GPUCreateTextureRGBA8(w, h, pixels, w * 4, 1, 0));
 }
 
 void UpdateTexture(unsigned int* texture, int w, int h, int* texture_w,
@@ -462,6 +468,74 @@ bool IdPixels(const Slot& s, std::vector<uint8_t>* out, int* w, int* h)
     return DecodeTim2Texture(image, clut, e->tex0, out->data());
 }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+// Only tightly packed rows with their own full palette. Smaller pictures
+// occupy the upper left of their texture. All remaining RGBA bytes are zero.
+bool TryCreateIndexed(const Slot& s, unsigned int* out)
+{
+    const Tex2DEntry* e = MikuPanBakedTexture2D::Entry(s.id);
+    const Source& source = g_sources[s.id];
+    if (s.kind != Kind::kPicture || e == nullptr || e->offset != 0
+        || e->width < 16 || e->height < 16 || !source.clut.empty())
+    {
+        return false;
+    }
+
+    Tim2Picture p;
+    if (!ReadTim2Picture(source.image.data(), source.image.size(), &p)
+        || p.width <= 0 || p.height <= 0 || p.width > e->width || p.height > e->height)
+    {
+        return false;
+    }
+
+    const Tim2Tex0 t = SplitTex0(e->tex0);
+    const Tim2Tex0 layout = SplitTex0(p.tex0);
+    const bool packed = t.psm == kPsmT4;
+    const int colors = packed ? 16 : 256;
+    if ((!packed && t.psm != kPsmT8) || (packed && ((t.csa & 15) || (p.width & 1)))
+        || layout.psm != t.psm || layout.tbw != t.tbw
+        || t.tw > 12 || t.th > 12 || e->width != (1 << t.tw) || e->height != (1 << t.th)
+        || (t.tbw >> 1) * 128 < p.width
+        || p.clut_colors != colors || p.clut_size != (unsigned)colors * 4U)
+    {
+        return false;
+    }
+
+    // The transfer may contain up to 15 alignment bytes after the last row.
+    const unsigned size = (unsigned)(p.width * p.height) / (packed ? 2U : 1U);
+    if (p.image_size != size && p.image_size != ((size + 15U) & ~15U))
+        return false;
+
+    uint32_t palette[256];
+    // PSMT8 swaps bits 3 and 4 of the entry index. Groups of eight
+    // stay consecutive, as do the two rows of a 16-entry PSMT4 CLUT.
+    for (int i = 0; i < colors; i += 8)
+    {
+        int entry = i;
+        if (!packed)
+        {
+            int x, y;
+            T8ClutEntry(i, &x, &y);
+            entry = y * 16 + x;
+        }
+#if defined(__ARM_NEON)
+        auto rgba = vld4_u8(p.clut + entry * 4);
+        // Ct32ToRgba8 doubles the PS2 alpha with saturation.
+        rgba.val[3] = vqadd_u8(rgba.val[3], rgba.val[3]);
+        vst4_u8((uint8_t*)&palette[i], rgba);
+#else
+        for (int j = 0; j < 8; ++j)
+            Ct32ToRgba8(p.clut + (entry + j) * 4, (uint8_t*)&palette[i + j]);
+#endif
+    }
+
+    const Uint64 t0 = SDL_GetPerformanceCounter();
+    *out = FinishCreate(t0, MikuPan_GPUCreateTextureIndexed(
+        e->width, e->height, p.image, palette, colors, p.width, p.height));
+    return true; // An allocation failure is already counted. Retry on next resolve.
+}
+#endif
+
 unsigned int IdTexture(const Slot& s)
 {
     SizeTables();
@@ -473,6 +547,12 @@ unsigned int IdTexture(const Slot& s)
 
     if (g_textures[s.id] == 0)
     {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        if (TryCreateIndexed(s, &g_textures[s.id]))
+        {
+            return g_textures[s.id];
+        }
+#endif
         int w;
         int h;
 
@@ -546,6 +626,30 @@ void RawPixels(uint64_t tex0, const RawImage& r, const RawImage* clut,
     const int h = 1 << t.th;
 
     out->assign((size_t)w * h * 4, 0);
+
+#if defined(MIKUPAN_USE_GXM_BACKEND) && defined(__ARM_NEON)
+    if (r.psm == kPsmCt32)
+    {
+        // GS alpha occupies the range 0..128. Doubling with saturation
+        // matches Ct32ToRgba8 for every byte, including values above 128.
+        const int cols = std::min(w, r.width);
+        for (int y = 0; y < std::min(h, r.height); ++y)
+        {
+            const uint8_t* src = r.data.data() + (size_t)y * r.width * 4;
+            uint8_t* dst = out->data() + (size_t)y * w * 4;
+            int x = 0;
+            for (; x + 16 <= cols; x += 16)
+            {
+                uint8x16x4_t rgba = vld4q_u8(src + x * 4);
+                rgba.val[3] = vqaddq_u8(rgba.val[3], rgba.val[3]);
+                vst4q_u8(dst + x * 4, rgba);
+            }
+            for (; x < cols; ++x)
+                Ct32ToRgba8(src + x * 4, dst + x * 4);
+        }
+        return;
+    }
+#endif
 
     for (int y = 0; y < std::min(h, r.height); y++)
     {
@@ -863,6 +967,30 @@ void MikuPan_TexSlots_UploadRaw(int dbp, int dbw, int dpsm, int x, int y,
     std::unique_ptr<RawImage>& slot = g_raw[block];
     const int bpp = BytesPerPixel(psm);
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // The photo fade sends the same framebuffer on every tick. Its source
+    // lives in shared game memory, so a pointer or a frame number cannot
+    // establish equality. Keep the CPU allocation on same-size full writes.
+    // Always advance the owner and version observed by GS copies and CLUTs.
+    if (x == 0 && y == 0 && psm == kPsmCt32 && slot && g_owner[block] == slot->owner
+        && slot->psm == psm && slot->dbw == dbw && slot->width == w && slot->height == h)
+    {
+        RawImage& r = *slot;
+        const size_t bytes = (size_t)w * h * bpp;
+        const bool same = r.texture != 0 && r.texture_generation == r.generation
+                          && std::memcmp(r.data.data(), data, bytes) == 0;
+        r.owner = g_owner[block] = NewRuntimeOwner();
+        ++r.generation;
+        if (same)
+            r.texture_generation = r.generation;
+        else
+            std::memcpy(r.data.data(), data, bytes);
+        ++g_frame.raw_uploads;
+        g_frame.raw_upload_bytes += w * h * bpp;
+        return;
+    }
+#endif
+
     /// A transfer at (0, 0) starts a new image; others add to the image
     /// still at the block (images sent in strips).
     if (slot == nullptr || g_owner[block] != slot->owner || slot->psm != psm
@@ -1008,6 +1136,12 @@ unsigned int MikuPan_TexSlots_Resolve(uint64_t tex0)
     {
         ReportMiss(tex0);
     }
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    else if (texture != 0)
+    {
+        MikuPan_VitaGpuTouchTexture(texture);
+    }
+#endif
 
     return texture;
 }
@@ -1166,6 +1300,121 @@ void MikuPan_TexSlots_Shutdown(void)
     g_sources.clear();
     g_initialized = false;
 }
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+enum : uint32_t
+{
+    kEvictKindMask = 0xC0000000u,
+    kEvictIndexMask = 0x3FFFFFFFu,
+    kEvictKindId = 0x00000000u,
+    kEvictKindUnstampedClut = 0x40000000u,
+    kEvictKindUnstampedTexel = 0x80000000u,
+    kEvictKindRaw = 0xC0000000u,
+};
+
+void MikuPan_TexSlots_CollectEvictable(
+    void (*callback)(uint32_t key, unsigned int gpu_id, void *userdata),
+    void *userdata)
+{
+    if (!callback)
+    {
+        return;
+    }
+
+    const uint32_t count = (uint32_t)g_textures.size();
+    for (uint32_t id = 0; id < count; ++id)
+    {
+        if (g_textures[id] == 0)
+        {
+            continue;
+        }
+        const Tex2DEntry* e = MikuPanBakedTexture2D::Entry(id);
+        if (e != nullptr
+            && (e->offset != 0
+                || (id < g_sources.size() && !g_sources[id].image.empty())))
+        {
+            callback(kEvictKindId | id, g_textures[id], userdata);
+        }
+    }
+
+    for (uint32_t i = 0; i < (uint32_t)kBlocks; ++i)
+    {
+        if (g_unstamped_clut[i] != nullptr && g_unstamped_clut[i]->texture != 0
+            && !g_unstamped_clut[i]->pixels.empty())
+        {
+            callback(kEvictKindUnstampedClut | i, g_unstamped_clut[i]->texture,
+                     userdata);
+        }
+        if (g_unstamped_texel[i] != nullptr
+            && g_unstamped_texel[i]->texture != 0
+            && !g_unstamped_texel[i]->pixels.empty())
+        {
+            callback(kEvictKindUnstampedTexel | i,
+                     g_unstamped_texel[i]->texture, userdata);
+        }
+        if (g_raw[i] != nullptr && g_raw[i]->texture != 0
+            && !g_raw[i]->data.empty())
+        {
+            callback(kEvictKindRaw | i, g_raw[i]->texture, userdata);
+        }
+    }
+}
+
+int MikuPan_TexSlots_EvictKey(uint32_t key)
+{
+    const uint32_t kind = key & kEvictKindMask;
+    const uint32_t idx = key & kEvictIndexMask;
+
+    if (kind == kEvictKindId)
+    {
+        if (idx >= g_textures.size() || g_textures[idx] == 0)
+        {
+            return 0;
+        }
+        ReleaseTexture(&g_textures[idx]);
+        return 1;
+    }
+
+    if (idx >= (uint32_t)kBlocks)
+    {
+        return 0;
+    }
+
+    if (kind == kEvictKindUnstampedClut)
+    {
+        if (g_unstamped_clut[idx] == nullptr
+            || g_unstamped_clut[idx]->texture == 0)
+        {
+            return 0;
+        }
+        ReleaseTexture(&g_unstamped_clut[idx]->texture);
+        return 1;
+    }
+
+    if (kind == kEvictKindUnstampedTexel)
+    {
+        if (g_unstamped_texel[idx] == nullptr
+            || g_unstamped_texel[idx]->texture == 0)
+        {
+            return 0;
+        }
+        ReleaseTexture(&g_unstamped_texel[idx]->texture);
+        return 1;
+    }
+
+    if (kind == kEvictKindRaw)
+    {
+        if (g_raw[idx] == nullptr || g_raw[idx]->texture == 0)
+        {
+            return 0;
+        }
+        ReleaseTexture(&g_raw[idx]->texture);
+        return 1;
+    }
+
+    return 0;
+}
+#endif
 
 }// MIKUPAN_EXTERN_C
 

@@ -13,6 +13,16 @@
 
 MIKUPAN_NAMESPACE_BEGIN
 
+// Match the Vita's VCVT.U32.F32 before narrowing a GS packet word or
+// a map coordinate. A direct float-to-byte or float-to-short conversion
+// is undefined outside that smaller range, including negative heights.
+static inline unsigned int MikuPan_TruncateUnsigned(float value)
+{
+    if (!(value > 0.0f)) return 0;
+    if (value >= 4294967296.0f) return ~0u;
+    return (unsigned int)value;
+}
+
 void MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(float* out, float screen_width, float screen_height, float x, float y);
 void MikuPan_ConvertPs2HalfScreenCoordToNDCMaintainAspectRatio(float* out, float screen_width, float screen_height, float x, float y);
 float MikuPan_ConvertScaleColor(unsigned char color_fragment);

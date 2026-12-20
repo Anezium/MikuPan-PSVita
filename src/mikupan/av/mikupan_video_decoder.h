@@ -50,9 +50,30 @@ struct VideoDecoder
     /// dropped while catching up never pay for it.
     bool rgbaPending = false;
 
+    /// Planar YUV420 view of the frame held in `frame`, for the backends that
+    /// convert YUV to RGB on the GPU. Refreshed by decodeOneFrame() and valid
+    /// until the next decodeOneFrame(), the unref in convertPending() or
+    /// close(): the AVFrame stays referenced meanwhile, so `data[]` keeps
+    /// pointing at the decoded planes and `linesize[]` may exceed the width.
+    const uint8_t *yuvPlanes[3] = {nullptr, nullptr, nullptr};
+    int yuvStrides[3] = {0, 0, 0};
+    /// Luma size; both chroma planes are half of it in each direction.
+    int yuvWidth = 0;
+    int yuvHeight = 0;
+    /// 1 for full range (AVCOL_RANGE_JPEG, or the YUVJ420P pixel format),
+    /// which switches the shader to the 0..255 luma / 1..254 chroma scale.
+    int yuvFullRange = 0;
+    /// 1 when the frame is tagged BT.709; PS2 MPEG-2 .pss is BT.601.
+    int yuvBt709 = 0;
+    /// 1 when yuvPlanes/yuvStrides describe a frame the GPU can sample.
+    bool yuvReady = false;
+
     bool open(const char *path, const char **outErr);
     bool decodeOneFrame(double &outPtsSec, const char **outErr);
     void convertPending();
+    /// Publish (or drop) the planar view of `frame`.
+    void updateYuvView();
+    void clearYuvView();
     void close();
 };
 MIKUPAN_NAMESPACE_END

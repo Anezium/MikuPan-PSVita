@@ -15,6 +15,10 @@
 #include "sce/libvu0.h"
 
 #include "graphics/graph3d/libsg.h"
+#ifdef __vita__
+#include "graphics/graph3d/load3d.h"
+#include "main/glob.h"
+#endif
 #include "graphics/graph3d/sgcam.h"
 #include "graphics/graph3d/sgdma.h"
 #include "graphics/graph3d/sglib.h"
@@ -38,6 +42,10 @@ extern void DIVP0_PROLOGUE_and_DIVP2_PROLOGUE();
 extern void MULTIP_PROLOGUE();
 extern void DP0_PROLOGUE();
 extern void DP2_PROLOGUE();
+#ifdef __vita__
+extern int MikuPan_IsMirrorReflectionPass(void);
+void AdvanceHiddenRoomAnimations(HeaderSection *hs);
+#endif
 
 #define GET_MESH_TYPE(intpointer) (char) ((char *) intpointer)[13]
 
@@ -262,14 +270,31 @@ void DrawBoundingBox(sceVu0FVECTOR *box)
     FlushModel(0);
 }
 
-void SetVUMeshDataP(u_int *prim)
+static void SetVUMeshDataPNode(u_int *prim, int *remaining)
 {
     int mtype;
+#ifndef __vita__
     u_int *datap;
     u_int addr;
+#endif
 
     mtype = GET_MESH_TYPE(prim);
 
+#ifdef __vita__
+    switch (mtype)
+    {
+        case 0x10:
+        case 0x12:
+        case 0x32:
+            MikuPan_RenderPresetNode((SGDPROCUNITHEADER *)vuvnprim,
+                                     (SGDPROCUNITHEADER *)prim, remaining);
+            break;
+        case 0x52:
+        case 0x72:
+        default:
+            break;
+    }
+#else
     switch (mtype)
     {
         case 0x10:
@@ -300,8 +325,8 @@ void SetVUMeshDataP(u_int *prim)
 
             AppendDmaBuffer(1);
 
-            MikuPan_RenderMeshType0x32((SGDPROCUNITHEADER *)vuvnprim,
-                                       (SGDPROCUNITHEADER *)prim);
+            MikuPan_RenderPresetNode((SGDPROCUNITHEADER *)vuvnprim,
+                                     (SGDPROCUNITHEADER *)prim, remaining);
             break;
         case 0x12:
         case 0x32:
@@ -313,8 +338,8 @@ void SetVUMeshDataP(u_int *prim)
 
             datap = (u_int *) getObjWrk();
 
-            MikuPan_RenderMeshType0x32((SGDPROCUNITHEADER *)vuvnprim,
-                                       (SGDPROCUNITHEADER *)prim);
+            MikuPan_RenderPresetNode((SGDPROCUNITHEADER *)vuvnprim,
+                                     (SGDPROCUNITHEADER *)prim, remaining);
 
             if (edge_check != 0)
             {
@@ -357,33 +382,38 @@ void SetVUMeshDataP(u_int *prim)
     }
 
     FlushModel(0);
+#endif
 }
 
-int BoundingBoxCalcP(u_int *prim)
+void SetVUMeshDataP(u_int *prim)
+{
+    SetVUMeshDataPNode(prim, nullptr);
+}
+
+static int CheckPresetBounds(u_int *prim, bool write_vu_matrices)
 {
     if (CheckBoundingBox(prim) == 0)
     {
         return 0;
     }
 
-    if (edge_check != 0)
+    // The mirror path reads these three scratch matrices. Normal GXM
+    // draws already have their model and camera from CheckBoundingBox.
+    // PreMirrorPrim may reject a box before its coordinate packet.
+    // CalcMirrorMatrix still reads the last accepted world transform then.
+#ifdef __vita__
+    if (write_vu_matrices || MikuPan_IsMirrorReflectionPass())
+#endif
     {
         Vu0CopyMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0x430],
                       lcp[prim[2]].lwmtx);
-
-        _MulMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0x90], SgWSMtx,
-                   *(sceVu0FMATRIX *) &SCRATCHPAD[0x430]);
-        _MulMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0xD0], SgCMVtx,
-                   *(sceVu0FMATRIX *) &SCRATCHPAD[0x430]);
     }
-    else
-    {
-        Vu0CopyMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0x430],
-                      lcp[prim[2]].lwmtx);
 
+    if (write_vu_matrices)
+    {
         _MulMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0x90], SgWSMtx,
                    *(sceVu0FMATRIX *) &SCRATCHPAD[0x430]);
-        _MulMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0xD0], SgCMtx,
+        _MulMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0xD0], edge_check ? SgCMVtx : SgCMtx,
                    *(sceVu0FMATRIX *) &SCRATCHPAD[0x430]);
     }
 
@@ -391,20 +421,36 @@ int BoundingBoxCalcP(u_int *prim)
 
     SelectLight(prim);
 
+#if !MIKUPAN_VITA_HARDWARE
+    // The VU cache compares the previous group's indices. SelectLight
+    // has only updated SEnable so far. Native draws compare the selected
+    // sources in SetDrawLightData and have no VU header to populate.
     if (CheckCoordCache(prim[2]) == 0)
+#endif
     {
         SetMaterialPointerCoordVU();
-        SetLightData(&lcp[prim[2]], NULL);
+        SetDrawLightData(&lcp[prim[2]]);
+#if !MIKUPAN_VITA_HARDWARE
         SetVU1Header();
+#endif
     }
 
     return 1;
+}
+
+int BoundingBoxCalcP(u_int *prim)
+{
+    return CheckPresetBounds(prim, true);
 }
 
 void SgSortUnitPrimP(u_int *prim)
 {
     if (prim != NULL)
     {
+        // Preset meshes have no bone work. Keep walking the packet list for
+        // bounding boxes, TRI2/BW loads and texture transfers.
+        const int prepare_mesh = SgShouldPrepareMesh();
+        int remaining = 0;
         while (*prim != 0)
         {
             switch (prim[1])
@@ -413,16 +459,22 @@ void SgSortUnitPrimP(u_int *prim)
                     vuvnprim = prim;
                     break;
                 case 1:
-                    SetVUMeshDataP(prim);
+                    if (prepare_mesh)
+                        SetVUMeshDataPNode(prim, &remaining);
                     break;
                 case 2:
-                    SetMaterialDataVU(prim);
+                    if (prepare_mesh)
+                        SetMaterialDataVU(prim);
                     break;
                 case 3:
                     // do nothing ...
                     break;
                 case 4:
+#ifdef __vita__
+                    if (CheckPresetBounds(prim, false) == 0)
+#else
                     if (BoundingBoxCalcP(prim) == 0)
+#endif
                     {
                         return;
                     }
@@ -503,7 +555,7 @@ void SgSortPreProcessP(u_int *prim)
                 }
                 break;
             case 12:
-                if (save_tri2_pointer != NULL)
+                if (save_tri2_pointer != NULL && save_tri2_pointer != (u_int *)0xFFFFFFFF)
                 {
                     LoadTRI2Files(save_tri2_pointer);
                 }
@@ -562,10 +614,32 @@ void SgSortUnitP(void *sgd_top, int pnum)
     {
         SgSortPreProcessP((u_int *) GetTopProcUnitHeaderPtr(hs, 0));
 
-        for (i = 1; i < blocksm; i++)
+        /* On a hidden game tick the per-block walk only feeds discarded
+         * draws: mesh/material prep, preset bounds and write_coord all target
+         * render state that the following visible tick rebuilds. Texture
+         * animation and TRI2 streaming state stay in the block-0 preprocess
+         * above, which is game-time state and must keep advancing. */
+        if (SgShouldPrepareMesh())
         {
-            SgSortUnitPrimP((u_int *) GetTopProcUnitHeaderPtr(hs, i));
+            for (i = 1; i < blocksm; i++)
+            {
+                SgSortUnitPrimP((u_int *) GetTopProcUnitHeaderPtr(hs, i));
+            }
         }
+#ifdef __vita__
+        else
+        {
+            for (int room = 0; room < 2; ++room)
+            {
+                const unsigned id = room_wrk.disp_no[room];
+                if (id >= sizeof(room_addr_tbl) / sizeof(room_addr_tbl[0]))
+                    continue;
+                const auto &model = room_addr_tbl[id];
+                if (sgd_top == model.near_sgd && model.ss_sgd)
+                    AdvanceHiddenRoomAnimations((HeaderSection *)model.ss_sgd);
+            }
+        }
+#endif
     }
     else if (pnum == 0)
     {

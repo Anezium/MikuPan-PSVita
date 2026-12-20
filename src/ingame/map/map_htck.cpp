@@ -8,6 +8,7 @@
 #include "ingame/map/furn_ctl.h"
 #include "ingame/map/map_ctrl.h"
 #include "main/glob.h"
+#include "mikupan/mikupan_utils.h"
 
 #define GET(t, o) (*((t *) (((u_char *) addr) + o)))
 
@@ -190,7 +191,7 @@ u_char HitChkSegment2All(sceVu0FVECTOR f, sceVu0FVECTOR t, float deg)
         chk[2] = (f[2] + (seg[2] * (ft + 1.0f)) / deg);
 
         cmp_x = chk[0];
-        cmp_y = chk[1];
+        cmp_y = (u_short)MikuPan_TruncateUnsigned(chk[1]);
         cmp_z = chk[2];
 
         room_id = map_wrk.now_room;
@@ -265,7 +266,7 @@ u_char HitChkSegment2All2D(sceVu0FVECTOR f, sceVu0FVECTOR t, float deg)
         chk[2] = (f[2] + (seg[2] * (ft + 1.0)) / deg);
 
         cmp_x = chk[0];
-        cmp_y = chk[1];
+        cmp_y = (u_short)MikuPan_TruncateUnsigned(chk[1]);
         cmp_z = chk[2];
 
         room_id = map_wrk.now_room;

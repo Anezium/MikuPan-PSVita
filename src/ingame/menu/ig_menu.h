@@ -57,6 +57,8 @@ void IngameMenuMain();
 void IngameMenuModeSlct();
 int Get4Byte(u_char *addr);
 int64_t GetIngameMSGAddr(u_char type, int msg_no);
+// For consumers that decode Latin glyph IDs themselves, including the save overlay.
+int64_t GetBaseIngameMSGAddr(u_char type, int msg_no);
 void IngameMenuModeSlctDispInit();
 void IngameMenuModeSlctDisp();
 void DspTopMenu(short int pos_x, short int pos_y, short int alpha, u_short anm);

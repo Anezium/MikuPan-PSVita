@@ -1,4 +1,5 @@
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "common.h"
 #include "enums.h"
 #include "typedefs.h"
@@ -30,6 +31,12 @@
 
 #include <math.h>
 #include <string.h>
+#ifdef __vita__
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#define EFFECT_OTH_NEON 1
+#endif
+#endif
 
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -136,52 +143,96 @@ static float EffectTextureHeight(int tex_no)
     return (float)(1 << tex0->TH);
 }
 
-static void EffectWriteWaterVertex(
-    float *dst,
-    u_int u,
-    u_int v,
-    float tex_w,
-    float tex_h,
-    int r,
-    int g,
-    int b,
-    int a,
-    int fog,
-    int fog_r,
-    int fog_g,
-    int fog_b,
-    const sceVu0FVECTOR pos)
+struct WaterSample
 {
-    float fog_rate;
-    float base_r;
-    float base_g;
-    float base_b;
-    float fr;
-    float fg;
-    float fb;
+    u_int u, v;
+    int fog;
+    float r, g, b, a;
+};
 
-    fog_rate = (float)EffectClampColor(fog) / 255.0f;
-
-    base_r = MikuPan_ConvertScaleColor(EffectClampColor(r));
-    base_g = MikuPan_ConvertScaleColor(EffectClampColor(g));
-    base_b = MikuPan_ConvertScaleColor(EffectClampColor(b));
-
-    fr = MikuPan_ConvertScaleColor(EffectClampColor(fog_r));
-    fg = MikuPan_ConvertScaleColor(EffectClampColor(fog_g));
-    fb = MikuPan_ConvertScaleColor(EffectClampColor(fog_b));
-
-    dst[0] = ((float)u / 16.0f) / tex_w;
-    dst[1] = ((float)v / 16.0f) / tex_h;
-    dst[2] = 0.0f;
-    dst[3] = 0.0f;
-    dst[4] = fr + (base_r - fr) * fog_rate;
-    dst[5] = fg + (base_g - fg) * fog_rate;
-    dst[6] = fb + (base_b - fb) * fog_rate;
-    dst[7] = MikuPan_ConvertScaleColor(EffectClampColor(a));
-    dst[8] = pos[0];
-    dst[9] = pos[1];
-    dst[10] = pos[2];
-    dst[11] = 1.0f;
+// Keep the order and winding of both triangles in every cell. Four
+// strips of unique vertices and 16-bit indices take about the same stack
+// space as one expanded strip. Each batch owns its depth values because
+// the sprite renderer normalizes them in place.
+template<int Width, size_t Count, class Visible, class Sample>
+static void EffectDrawWaterGrid(const sceVu0FVECTOR (&positions)[Count],
+                                u_char fog_rg, u_char fog_b, Visible visible, Sample sample)
+{
+    static_assert(Count % Width == 0 && Width <= 33);
+    const int tex = monochrome_mode + 54;
+    const float tex_w = EffectTextureWidth(tex);
+    const float tex_h = EffectTextureHeight(tex);
+    const float frg = MikuPan_ConvertScaleColor(fog_rg);
+    const float fb = MikuPan_ConvertScaleColor(fog_b);
+#ifdef __vita__
+    constexpr int rows = 4;
+    alignas(16) float vertices[(rows + 1) * Width][12];
+    uint16_t indices[rows * (Width - 1) * 6];
+#else
+    constexpr int rows = 1;
+    alignas(16) float vertices[(Width - 1) * 6][12];
+#endif
+    for (int first = 0; first < (int)Count - Width; first += rows * Width)
+    {
+        int count = 0;
+#ifdef __vita__
+        // Zero marks a vertex that no visible triangle has used yet.
+        uint16_t mapped[(rows + 1) * Width] = {};
+        int index_count = 0;
+#endif
+        auto emit = [&](int v) {
+#ifdef __vita__
+            uint16_t &slot = mapped[v - first];
+            if (slot)
+            {
+                indices[index_count++] = slot - 1;
+                return;
+            }
+            slot = count + 1;
+            indices[index_count++] = count;
+#endif
+            const WaterSample s = sample(v);
+            float *dst = vertices[count++];
+            const float fog = (float)EffectClampColor(s.fog) / 255.0f;
+            dst[0] = ((float)s.u / 16.0f) / tex_w;
+            dst[1] = ((float)s.v / 16.0f) / tex_h;
+            dst[2] = dst[3] = 0.0f;
+            dst[4] = frg + (s.r - frg) * fog;
+            dst[5] = frg + (s.g - frg) * fog;
+            dst[6] = fb + (s.b - fb) * fog;
+            dst[7] = s.a;
+            dst[8] = positions[v][0];
+            dst[9] = positions[v][1];
+            dst[10] = positions[v][2];
+            dst[11] = 1.0f;
+        };
+        for (int row = first; row < first + rows * Width && row < (int)Count - Width; row += Width)
+        {
+            for (int x = 0; x < Width - 1; ++x)
+            {
+                const int v = row + x;
+                if (!visible(v + Width) || !visible(v + 1))
+                    continue;
+                if (visible(v))
+                {
+                    emit(v);
+                    emit(v + Width);
+                    emit(v + 1);
+                }
+                if (visible(v + Width + 1))
+                {
+                    emit(v + Width);
+                    emit(v + 1);
+                    emit(v + Width + 1);
+                }
+            }
+        }
+#ifdef __vita__
+        MikuPan_RenderWaterGrid((sceGsTex0 *)&effdat[tex].tex0, &vertices[0][0], count, indices, index_count);
+#else
+        MikuPan_RenderTexturedTriangles3D((sceGsTex0 *)&effdat[tex].tex0, &vertices[0][0], count);
+#endif
+    }
 }
 
 static void EffectWriteTexturedVertex(
@@ -334,6 +385,33 @@ static void EffectTransformPoint(sceVu0FVECTOR out,
     out[3] = (m[0][0][3] * in[0]) + (m[0][1][3] * in[1]) + (m[0][2][3] * in[2])
              + (m[0][3][3] * in[3]);
 }
+
+#if EFFECT_OTH_NEON
+typedef struct EffectMat4Neon
+{
+    float32x4_t column[4];
+} EffectMat4Neon;
+
+static inline void EffectMat4NeonLoad(EffectMat4Neon *out, const sceVu0FMATRIX *m)
+{
+    out->column[0] = vld1q_f32((*m)[0]);
+    out->column[1] = vld1q_f32((*m)[1]);
+    out->column[2] = vld1q_f32((*m)[2]);
+    out->column[3] = vld1q_f32((*m)[3]);
+}
+
+static inline void EffectMat4NeonMulV(const EffectMat4Neon *m,
+                                      const sceVu0FVECTOR in,
+                                      sceVu0FVECTOR out)
+{
+    float32x4_t r = vmulq_n_f32(m->column[0], in[0]);
+
+    r = vaddq_f32(r, vmulq_n_f32(m->column[1], in[1]));
+    r = vaddq_f32(r, vmulq_n_f32(m->column[2], in[2]));
+    r = vaddq_f32(r, vmulq_n_f32(m->column[3], in[3]));
+    vst1q_f32(out, r);
+}
+#endif
 
 static unsigned int EffectGetClipFlags(const sceVu0FVECTOR v)
 {
@@ -585,9 +663,7 @@ void RunRipple2()
                 sceVu0RotMatrixY(wlm, wlm, rs[j].rot[1]);
                 sceVu0TransMatrix(wlm, wlm, rs[j].pos);
                 sceVu0MulMatrix(slm, SgWSMtx, wlm);
-                sceVu0MulMatrix(fslm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
                 sceVu0RotTransPersN(vtiw[j], slm, vtw, 4, 1);
-                sceVu0RotTransPersNF(fvec[j], fslm, vtw, 4, 0);
 
                 clip[j] = 0;
 
@@ -627,13 +703,21 @@ void RunRipple2()
                 }
                 else
                 {
-                    n ++;
+#ifdef __vita__
+                    if (!mikupan_hidden_game_tick)
+#endif
+                    {
+                        sceVu0MulMatrix(fslm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
+                        sceVu0RotTransPersNF(fvec[j], fslm, vtw, 4, 0);
+                    }
+                    n++;
                 }
             }
         }
 
         if (n != 0)
         {
+#ifndef __vita__
             Reserve2DPacket(0x1000);
 
             bak = ndpkt;
@@ -657,16 +741,21 @@ void RunRipple2()
 
             pbuf[ndpkt].ul64[0] = SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_GREATER, 0, SCE_GS_AFAIL_KEEP, 0, 0, 1, SCE_GS_DEPTH_GEQUAL);
             pbuf[ndpkt++].ul64[1] = SCE_GS_TEST_1;
-
+#endif
             for (j = 0; j < 48; j++)
             {
-                if (clip[j] == 0)
+#ifdef __vita__
+                if (mikupan_hidden_game_tick)
+                    break;
+#endif
+                if (rs[j].alp != 0)
                 {
-                    if (rs[j].alp != 0x0)
+                    if (clip[j] == 0)
                     {
+#ifndef __vita__
                         pbuf[ndpkt].ul64[0] = SCE_GIF_SET_TAG(1, SCE_GS_TRUE, SCE_GS_FALSE, 0, SCE_GIF_PACKED, 1);
                         pbuf[ndpkt++].ul64[1] = SCE_GIF_PACKED_AD;
-
+#endif
                         if (rs[j].rot[3] > 1.0f)
                         {
                             tx0 = effdat[monochrome_mode + 0x2e].tex0;
@@ -680,6 +769,7 @@ void RunRipple2()
                             tx0 = effdat[monochrome_mode + 2].tex0;
                         }
 
+#ifndef __vita__
                         pbuf[ndpkt].ul64[0] = tx0;
                         pbuf[ndpkt++].ul64[1] = SCE_GS_TEX0_1;
 
@@ -688,7 +778,7 @@ void RunRipple2()
                             | SCE_GS_ST    << (4 * 0)
                             | SCE_GS_RGBAQ << (4 * 1)
                             | SCE_GS_XYZF2 << (4 * 2);
-
+#endif
                         {
                             static const int fan[6] = {0, 1, 2, 1, 3, 2};
                             float render_buffer[6][12];
@@ -719,6 +809,7 @@ void RunRipple2()
                                 (sceGsTex0 *)&tx0, &render_buffer[0][0], 6, 0, MIKUPAN_GPU_BLEND_NORMAL);
                         }
 
+#ifndef __vita__
                         for (i = 0;  i < 4; i++)
                         {
                             q = (1.0f / vtiw[j][i][3]);
@@ -738,11 +829,14 @@ void RunRipple2()
                             pbuf[ndpkt].ui32[2] = vtiw[j][i][2] * 16;
                             pbuf[ndpkt++].ui32[3] = i > 1 ? 0 : 0x8000;
                         }
+#endif
                     }
                 }
             }
 
+#ifndef __vita__
             pbuf[bak].ui32[0] = ndpkt + DMAend - bak - 1;
+#endif
 
             if (stop_effects == 0)
             {
@@ -763,6 +857,27 @@ void RunRipple2()
         }
     }
 }
+
+#ifdef __vita__
+// Axis-aligned halo sprites share X within a column and Y within a row.
+static void EffectDrawHalo(u_long tx0, float x0, float y0, float x1, float y1,
+                           float z, float lo, float hi, u_char r, u_char g, u_char b, u_char a)
+{
+    const float w = (float)MikuPan_GetWindowWidth(), h = (float)MikuPan_GetWindowHeight();
+    float corner[2][2], vertices[4][12];
+    MikuPan_ConvertPs2GSCoordToNDC(corner[0], w, h, x0, y0);
+    MikuPan_ConvertPs2GSCoordToNDC(corner[1], w, h, x1, y1);
+    const float cr = MikuPan_ConvertScaleColor(r), cg = MikuPan_ConvertScaleColor(g);
+    const float cb = MikuPan_ConvertScaleColor(b), ca = MikuPan_ConvertScaleColor(a);
+    for (int i = 0; i < 4; ++i)
+    {
+        const sceVu0FVECTOR pos = {corner[i & 1][0], corner[i >> 1][1], z, 1.0f};
+        EffectWriteTexturedVertex(vertices[i], i & 1 ? hi : lo, i >> 1 ? hi : lo,
+                                  cr, cg, cb, ca, pos);
+    }
+    MikuPan_RenderSprite3D((sceGsTex0 *)&tx0, &vertices[0][0]);
+}
+#endif
 
 void SetEffSQTex(int n, float *v, int tp, float w, float h, u_char r, u_char g, u_char b, u_char a)
 {
@@ -797,6 +912,9 @@ void SetEffSQTex(int n, float *v, int tp, float w, float h, u_char r, u_char g, 
 
     tx0 = effdat[n].tex0;
 
+#ifdef __vita__
+    EffectDrawHalo(tx0, xx[0], yy[0], xx[1], yy[1], v[2], 0.01f, 0.99f, rr, gg, bb, a);
+#else
     tw = effdat[n].w * 16;
     th = effdat[n].h * 16;
 
@@ -860,6 +978,7 @@ void SetEffSQTex(int n, float *v, int tp, float w, float h, u_char r, u_char g, 
     }
 
     MikuPan_RenderSprite3D((sceGsTex0*)&tx0, buf);
+#endif
 
     //pbuf[ndpkt++].ul64[1] = 0 \
     //    | SCE_GS_RGBAQ << (4 * 0)
@@ -921,6 +1040,10 @@ void SetEffSQITex(int n, int *v, float depth_z, int tp, float w, float h, u_char
     tp3 = (tp & 4) ? SCE_GS_ALPHA_ZERO : SCE_GS_ALPHA_CD;
 
     tx0 = effdat[n].tex0;
+#ifdef __vita__
+    EffectDrawHalo(tx0, xx[0] / 16.0f, yy[0] / 16.0f, xx[1] / 16.0f, yy[1] / 16.0f,
+                   depth_z, 0.0f, 1.0f, rr, gg, bb, a);
+#else
 
     tw = effdat[n].w * 16;
     th = effdat[n].h * 16;
@@ -984,6 +1107,7 @@ void SetEffSQITex(int n, int *v, float depth_z, int tp, float w, float h, u_char
     }
 
     MikuPan_RenderSprite3D((sceGsTex0*)&tx0, buffer);
+#endif
 
     //for (i = 0; i < 4; i++)
     //{
@@ -1167,35 +1291,34 @@ void SubFire1(EFFECT_CONT *ec)
     sceVu0TransMatrix(wlm, wlm, vpos);
 
     sceVu0MulMatrix(fslm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
-    sceVu0MulMatrix(slm, SgWSMtx, wlm);
 
-    w = 0;
-
-    for (i = 0; i < 4; i++)
-    {
-        sceVu0RotTransPersF(fvec[i], fslm, wpos[i], 0);
-        sceVu0RotTransPers(ivec[i], slm, wpos[i], 0);
-
-        if (0x8000 < ivec[i][0] - 0x4000U)
-        {
-            w = 1;
-        }
-
-        if (0x8000 < ivec[i][1] - 0x4000U)
-        {
-            w = 1;
-        }
-
-        if (0xfffff00 < ivec[i][2] - 0xffU)
-        {
-            w = 1;
-        }
-    }
-
+    // Only the GL projection gates the flicker RNG. The two opposite
+    // GS corners are used solely to size and place the visible halos.
+    sceVu0RotTransPersNF(fvec, fslm, wpos, 4, 0);
     w = MikuPan_IsVisibleOnScreen(fvec);
 
     if (w == 0)
     {
+        if (stop_effects == 0)
+        {
+            rnbk = rn = (int)(vu0Rand() * 8.0f);
+        }
+        else
+        {
+            rn = rnbk;
+        }
+
+#ifdef __vita__
+        if (mikupan_hidden_game_tick)
+            w = 1;
+#endif
+    }
+
+    if (w == 0)
+    {
+        sceVu0MulMatrix(slm, SgWSMtx, wlm);
+        sceVu0RotTransPers(ivec[0], slm, wpos[0], 0);
+        sceVu0RotTransPers(ivec[3], slm, wpos[3], 0);
         ipos[0] = (ivec[0][0] + ivec[3][0]) / 2;
         ipos[1] = (ivec[0][1] - ivec[3][1]) * 0.3f + ivec[3][1];
         ipos[2] = ec->z;
@@ -1208,18 +1331,20 @@ void SubFire1(EFFECT_CONT *ec)
 
         f = (((ivec[3][1] - ivec[0][1]) / 2) < ((ivec[3][0] - ivec[0][0]) / 2) ? ((ivec[3][0] - ivec[0][0]) / 2) : ((ivec[3][1] - ivec[0][1]) / 2)) * 0.0625f;
 
-        if (stop_effects == 0)
-        {
-            rnbk = rn = (int)(vu0Rand() * 8.0f);
-        }
-        else
-        {
-            rn = rnbk;
-        }
-
         SetEffSQITex(monochrome_mode + 0x16, ipos, fpos[2], 3, f * msch, f * msch, mrh, mgh, mbh, ((int)(rn / 2) + 5) * arate);
         SetEffSQITex(monochrome_mode + 0x16, ipos, fpos[2], 3, f * msch * 0.5f, f * msch * 0.5f, mrh, mgh, mbh, (rn + 2) * arate);
 
+#ifdef __vita__
+        float vertices[4][12];
+        for (i = 0; i < 4; ++i)
+        {
+            const sceVu0FVECTOR pos = {fvec[i][0], fvec[i][1], fvec[0][2], 1.0f};
+            EffectWriteTexturedVertex(vertices[i], (float)(i % 2 ? tw - 8 : 8) / tw,
+                (float)(i / 2 ? th - 8 : 8) / th, mr / 128.0f, mg / 128.0f,
+                mb / 128.0f, (arate * 96.0f) / 128.0f, pos);
+        }
+        MikuPan_RenderSprite3D((sceGsTex0 *)&tx0, &vertices[0][0]);
+#else
         Reserve2DPacket(0x1000);
 
         pbuf[ndpkt].ul128 = u_long128_from_u64(0);
@@ -1274,6 +1399,7 @@ void SubFire1(EFFECT_CONT *ec)
         }
 
         MikuPan_RenderSprite3D((sceGsTex0*)&tx0, buf);
+#endif
 
         //for (i = 0; i < 4; i++)
         //{
@@ -1378,14 +1504,11 @@ void SubHalo(float *p, int type, int textp, u_int z, u_char r, u_char g, u_char 
     sceVu0TransMatrix(wlm, wlm, vpos);
     sceVu0MulMatrix(slm, SgWSMtx, wlm);
 
-    sceVu0MulMatrix(fslm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
-
     w = 0;
 
     for (i = 0; i < 4; i++)
     {
         sceVu0RotTransPers(ivec[i], slm, wpos[i], 0);
-        sceVu0RotTransPersF(fvec[i], fslm, wpos[i], 0);
 
         if (0x5000 < ivec[i][0] - 0x5800U)
         {
@@ -1410,11 +1533,6 @@ void SubHalo(float *p, int type, int textp, u_int z, u_char r, u_char g, u_char 
         ipos[2] = (ivec[0][2] + ivec[3][2]) / 2;
         ipos[3] = 0;
 
-        fpos[0] = (fvec[0][0] + fvec[3][0]) / 2;
-        fpos[1] = (fvec[0][1] + fvec[3][1]) / 2;
-        fpos[2] = (fvec[0][2] + fvec[3][2]) / 2;
-        fpos[3] = 0;
-
         n = (((ivec[3][1] - ivec[0][1]) / 2) < ((ivec[3][0] - ivec[0][0]) / 2) ? ((ivec[3][0] - ivec[0][0]) / 2) : ((ivec[3][1] - ivec[0][1]) / 2));
         f = n * 0.0625f;
 
@@ -1436,6 +1554,14 @@ void SubHalo(float *p, int type, int textp, u_int z, u_char r, u_char g, u_char 
             rn = rnbk;
         }
 
+#ifdef __vita__
+        if (mikupan_hidden_game_tick)
+            return;
+#endif
+        sceVu0MulMatrix(fslm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
+        sceVu0RotTransPersF(fvec[0], fslm, wpos[0], 0);
+        sceVu0RotTransPersF(fvec[3], fslm, wpos[3], 0);
+        fpos[2] = (fvec[0][2] + fvec[3][2]) / 2;
         SetEffSQITex((textp * 2 + 0x16) + monochrome_mode, ipos, fpos[2], 1, f * 2, f * 2, r, g, b, ((int)((rn / 2 + 7) * alp) / 100));
         SetEffSQITex((textp * 2 + 0x16) + monochrome_mode, ipos, fpos[2], 1, f, f, r, g, b, ((int)((rn + 3) * alp) / 100));
     }
@@ -1493,6 +1619,77 @@ void InitHeatHaze()
         }
     }
 }
+
+#ifdef __vita__
+// Exact MikuPan_ConvertScaleColor results for all clamped packet bytes.
+struct AuraColors
+{
+    float value[256];
+    constexpr AuraColors() : value{}
+    {
+        for (int i = 0; i < 256; ++i)
+            value[i] = (float)(i < 128 ? i * 2 : 255) / 255.0f;
+    }
+};
+
+// A fan has five vertices but only three distinct x and y coordinates.
+// Use the original GS -> screen -> NDC order and one viewport per draw.
+struct AuraViewport
+{
+    float w, h, ox, oy, scale;
+
+    void init(int width, int height)
+    {
+        w = (float)width;
+        h = (float)height;
+        float vw, vh;
+        MikuPan_GetPS2Viewport(width, height, &ox, &oy, &vw, &vh, &scale);
+    }
+
+    struct Axis { float uv, source, ndc; };
+
+    Axis x(float gs, float warp) const
+    {
+        const float u = gs - 1728.0f;
+        const float px = ox + u * scale;
+        return {u / 1024.0f, ((gs + warp) - 1728.0f) / 1024.0f,
+                (px / w) * 2.0f - 1.0f};
+    }
+
+    Axis y(float gs) const
+    {
+        const float v = gs - 1936.0f;
+        const float py = oy + (v * 2.0f) * scale;
+        return {v / 256.0f, v / 256.0f, 1.0f - (py / h) * 2.0f};
+    }
+
+    void fan(float (*out)[12], const float *center, const float *radius,
+             float warp, float z, const float *color) const
+    {
+        static constexpr AuraColors lut;
+        const float r = lut.value[EffectClampColor((int)color[0])];
+        const float g = lut.value[EffectClampColor((int)color[1])];
+        const float b = lut.value[EffectClampColor((int)color[2])];
+        const float a = lut.value[EffectClampColor((int)color[3])];
+        const Axis cx = x(center[0], warp);
+        const Axis cy = y(center[1]);
+
+        auto write = [&](int i, Axis u, Axis v, float alpha) {
+            float *p = out[i];
+            p[0] = u.source; p[1] = v.source;
+            p[2] = u.uv; p[3] = v.uv;
+            p[4] = r; p[5] = g; p[6] = b; p[7] = alpha;
+            p[8] = u.ndc; p[9] = v.ndc; p[10] = z; p[11] = 1.0f;
+        };
+        write(0, cx, cy, a);
+        write(1, cx, y(center[1] - radius[1]), 0.0f);
+        write(2, x(center[0] + radius[0], warp), cy, 0.0f);
+        write(3, cx, y(center[1] + radius[1]), 0.0f);
+        write(4, x(center[0] - radius[0], warp), cy, 0.0f);
+    }
+};
+#endif
+
 int draw_distortion_particles(sceVu0FMATRIX *local_screen,
                               sceVu0FMATRIX *local_clip,
                               sceVu0FMATRIX *gl_local_clip, int fr,
@@ -1500,6 +1697,11 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
                               int size_of_particle, float psize,
                               float distortion_amount, int type)
 {
+#ifdef __vita__
+    // Ghost aura only. Leave unrelated heat haze and item particles running.
+    if ((type == 10 || type == 11) && MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GHOST))
+        return 0;
+#endif
     int i;
     int n;
     int num;
@@ -1529,8 +1731,10 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
 
     (void)fr;
     p = (sceVu0FVECTOR *)particles;
-    window_w = (float)MikuPan_GetWindowWidth();
-    window_h = (float)MikuPan_GetWindowHeight();
+    const int width = MikuPan_GetWindowWidth();
+    const int height = MikuPan_GetWindowHeight();
+    window_w = (float)width;
+    window_h = (float)height;
     render_vertices = 0;
     depth_mode = MIKUPAN_DEPTH_LEQUAL;
     blend_mode = type != 13 ? MIKUPAN_GPU_BLEND_ADDITIVE
@@ -1604,8 +1808,27 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
      * per-particle packet writes below are skipped as well. */
 #ifdef __vita__
     const int build_ps2_packet = !can_render_gl;
+    const bool aura = type == 10 || type == 11;
+    if (aura && mikupan_hidden_game_tick)
+    {
+        // A hidden game tick is never presented, independently of the draw
+        // backend. Preserve the live framebuffer marker above, and count
+        // active particles even when clipped: the caller uses this count to
+        // decide when to stop.
+        int active = 0;
+        for (int j = 0; j < t_particles; ++j)
+        {
+            active += p[1][3] > 0.0f;
+            p = (sceVu0FVECTOR *)((u_char *)p + size_of_particle);
+        }
+        return active;
+    }
+    AuraViewport viewport;
+    if (aura && can_render_gl)
+        viewport.init(width, height);
 #else
     const int build_ps2_packet = 1;
+    const bool aura = false;
 #endif
 
     d = NULL;
@@ -1643,6 +1866,16 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
     }
 
     num = 0;
+
+#if EFFECT_OTH_NEON
+    EffectMat4Neon gl_clip_neon;
+    EffectMat4Neon screen_neon;
+    if (can_render_gl)
+    {
+        EffectMat4NeonLoad(&gl_clip_neon, gl_local_clip);
+        EffectMat4NeonLoad(&screen_neon, local_screen);
+    }
+#endif
 
     for (i = 0; i < t_particles; i++, p = (sceVu0FVECTOR *)((u_char *)p + size_of_particle))
     {
@@ -1683,7 +1916,11 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
 
             if (can_render_gl)
             {
+#if EFFECT_OTH_NEON
+                EffectMat4NeonMulV(&gl_clip_neon, p[0], gl_clip_pos);
+#else
                 EffectTransformPoint(gl_clip_pos, gl_local_clip, p[0]);
+#endif
 
                 gl_visible = (EffectGetClipFlags(gl_clip_pos) & 0x3f) == 0;
                 gl_z = gl_clip_pos[3] != 0.0f ? gl_clip_pos[2] / gl_clip_pos[3]
@@ -1694,6 +1931,11 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
             {
                 sceVu0FVECTOR vf8, vf9, vf14, vf22, vf27;
 
+#if EFFECT_OTH_NEON
+                if (can_render_gl)
+                    EffectMat4NeonMulV(&screen_neon, p[0], tmp);
+                else
+#endif
                 EffectTransformPoint(tmp, local_screen, p[0]);
 
                 float q = 1.0f / tmp[3];
@@ -1707,14 +1949,28 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
                 vf9[1] = particle_size[1] * q; // __work_vf3[1] * q;
                 vf9[2] = particle_size[2] * q; // __work_vf3[2] * q; // always 0.0f...
 
-                vf27[0] = tmp[0] + st_add[0] + warp_add[0];
-                vf27[1] = tmp[1] + st_add[1] + warp_add[1];
-                vf27[2] = tmp[2] + st_add[2] + warp_add[2];
-                vf27[3] = tmp[3] + st_add[3] + warp_add[3];
+#if defined(__vita__)
+                if (!can_render_gl)
+#endif
+                {
+                    vf27[0] = tmp[0] + st_add[0] + warp_add[0];
+                    vf27[1] = tmp[1] + st_add[1] + warp_add[1];
+                    vf27[2] = tmp[2] + st_add[2] + warp_add[2];
+                    vf27[3] = tmp[3] + st_add[3] + warp_add[3];
+                }
 
-                if (gl_visible
-                    && can_render_gl
-                    && render_vertices + DISTORTION_PARTICLE_VERTICES <= DISTORTION_PARTICLE_MAX_VERTICES)
+#ifdef __vita__
+                if (aura && gl_visible && can_render_gl &&
+                    render_vertices < DISTORTION_PARTICLE_MAX_PARTICLES * 5)
+                {
+                    viewport.fan(&textured_render_buffer[render_vertices],
+                                 tmp, vf9, warp_add[0], gl_z, p[1]);
+                    render_vertices += 5;
+                }
+                else
+#endif
+                if (!aura && gl_visible && can_render_gl &&
+                    render_vertices < DISTORTION_PARTICLE_MAX_VERTICES)
                 {
                     static const int fan[DISTORTION_PARTICLE_VERTICES] = {
                         0, 1, 2,
@@ -1760,9 +2016,7 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
                     int k;
                     int v;
 
-                    /* The 12 fan vertices reuse 5 distinct points: build each
-                     * point once (each costs an out-of-line NDC conversion with
-                     * four divides) and copy it into the fan slots. */
+                    // Feedback modulation and untextured particles use the expanded list.
                     if (dtex != 0)
                     {
                         float corner[5][12];
@@ -1931,9 +2185,12 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
                 }
             }
 
-            p[1][0] = rr;
-            p[1][1] = gg;
-            p[1][2] = bb;
+            if (monochrome_mode != 0)
+            {
+                p[1][0] = rr;
+                p[1][1] = gg;
+                p[1][2] = bb;
+            }
         }
     }
 
@@ -1960,7 +2217,11 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
             else
             {
                 /* Types 10/11: the ghost aura. */
+#ifdef __vita__
+                MikuPan_RenderGhostAuraFans(
+#else
                 MikuPan_RenderGhostAuraScreenCopyTriangles3D(
+#endif
                     (sceGsTex0 *)&distortion_tex0,
                     &textured_render_buffer[0][0],
                     render_vertices,
@@ -2009,9 +2270,17 @@ void update_particles(PARTICLE *prt)
     {
         if (prt->lifetime)
         {
+#if EFFECT_OTH_NEON
+            {
+                const float32x4_t pos = vld1q_f32(prt->position);
+                const float32x4_t sum = vaddq_f32(pos, vld1q_f32(prt->velocity));
+                vst1q_f32(prt->position, vsetq_lane_f32(vgetq_lane_f32(pos, 3), sum, 3));
+            }
+#else
             prt->position[0] += prt->velocity[0];
             prt->position[1] += prt->velocity[1];
             prt->position[2] += prt->velocity[2];
+#endif
             prt->color[3] += prt->alp_step;
             prt->velocity[2] += 0.0f;
             prt->lifetime--;
@@ -2040,6 +2309,31 @@ void add_particle2(int type, HEAT_HAZE *hh, float *pos, float *vel, float r, flo
     hh->head = (hh->head + 1) % 200;
 }
 
+/* lifetime and blife are small integers, so the age division has only a few
+ * hundred possible results. Cache those exact division results instead of
+ * executing a VFP division for every live particle every tick. */
+static float EffectParticleAgeScale(int lifetime, int blife)
+{
+    static int cached_blife = 0;
+    static float scale[512];
+
+    if (blife > 0 && blife < 512 && lifetime >= 0 && lifetime <= blife)
+    {
+        if (cached_blife != blife)
+        {
+            for (int i = 0; i <= blife; ++i)
+            {
+                scale[i] = (blife - i) / (float)blife;
+            }
+            cached_blife = blife;
+        }
+
+        return scale[lifetime];
+    }
+
+    return (blife - lifetime) / (float)blife;
+}
+
 void update_particles2(HEAT_HAZE *hh, float lng, float arate)
 {
     int i;
@@ -2049,6 +2343,7 @@ void update_particles2(HEAT_HAZE *hh, float lng, float arate)
     float center;
 
     center = 0.9f;
+    f2 = 1.0f - center;
 
     if (lng > 800.0f)
     {
@@ -2068,13 +2363,19 @@ void update_particles2(HEAT_HAZE *hh, float lng, float arate)
 
         if (p->lifetime != 0)
         {
+#if EFFECT_OTH_NEON
+            {
+                const float32x4_t pos = vld1q_f32(p->position);
+                const float32x4_t sum = vaddq_f32(pos, vld1q_f32(p->velocity));
+                vst1q_f32(p->position, vsetq_lane_f32(vgetq_lane_f32(pos, 3), sum, 3));
+            }
+#else
             p->position[0] += p->velocity[0];
             p->position[1] += p->velocity[1];
             p->position[2] += p->velocity[2];
+#endif
 
-            f = (hh->blife - p->lifetime) / (float)hh->blife;
-
-            f2 = 1.0f - center;
+            f = EffectParticleAgeScale(p->lifetime, hh->blife);
 
             if (f <= center)
             {
@@ -2175,6 +2476,12 @@ void* ContHeatHaze(void *addr, int type, float *pos, float *pos2, int st, float 
         return addr;
     }
 
+#ifdef __vita__
+    const int hidden_aura = (type == 10 || type == 11) && mikupan_hidden_game_tick;
+#else
+    const int hidden_aura = 0;
+#endif
+
     if (init_hhaze != 0)
     {
         pcnt1 = 0.0f;
@@ -2207,7 +2514,12 @@ void* ContHeatHaze(void *addr, int type, float *pos, float *pos2, int st, float 
         sceVu0RotMatrixY(work, work, rot[1]);
         sceVu0TransMatrix(local_world, work, pos);
         sceVu0MulMatrix(local_screen, SgWSMtx, local_world);
+#ifdef __vita__
+        if (MikuPan_GetWindowWidth() <= 0 || MikuPan_GetWindowHeight() <= 0)
+            sceVu0MulMatrix(local_clip, SgCMtx, local_world);
+#else
         sceVu0MulMatrix(local_clip, SgCMtx, local_world);
+#endif
         sceVu0MulMatrix(gl_local_clip, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), local_world);
     break;
     case 8:
@@ -2219,32 +2531,40 @@ void* ContHeatHaze(void *addr, int type, float *pos, float *pos2, int st, float 
         float rx;
         float rz;
 
-        if (pos2 == NULL)
-        {
-            rx = 0.0f;
-            rz = 0.0f;
-        }
-        else
-        {
-            Get2PosRot2(pos2, pos, &rx, &rz);
-        }
-
         fx = (pos[0] - camera.p[0]) * (pos[0] - camera.p[0]);
         fy = (pos[1] - camera.p[1]) * (pos[1] - camera.p[1]);
         fz = (pos[2] - camera.p[2]) * (pos[2] - camera.p[2]);
 
         lng = SgSqrtf(fx + fy + fz);
 
-        sceVu0UnitMatrix(work);
+        if (!hidden_aura)
+        {
+            if (pos2 == NULL)
+            {
+                rx = 0.0f;
+                rz = 0.0f;
+            }
+            else
+            {
+                Get2PosRot2(pos2, pos, &rx, &rz);
+            }
 
-        work[0][0] = work[1][1] = work[2][2] = 25.0f;
+            sceVu0UnitMatrix(work);
 
-        sceVu0RotMatrixX(work, work, rx);
-        sceVu0RotMatrixZ(work, work, -rz);
-        sceVu0TransMatrix(local_world, work, pos);
-        sceVu0MulMatrix(local_screen, SgWSMtx, local_world);
-        sceVu0MulMatrix(local_clip, SgCMtx, local_world);
-        sceVu0MulMatrix(gl_local_clip, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), local_world);
+            work[0][0] = work[1][1] = work[2][2] = 25.0f;
+
+            sceVu0RotMatrixX(work, work, rx);
+            sceVu0RotMatrixZ(work, work, -rz);
+            sceVu0TransMatrix(local_world, work, pos);
+            sceVu0MulMatrix(local_screen, SgWSMtx, local_world);
+#ifdef __vita__
+            if (MikuPan_GetWindowWidth() <= 0 || MikuPan_GetWindowHeight() <= 0)
+                sceVu0MulMatrix(local_clip, SgCMtx, local_world);
+#else
+            sceVu0MulMatrix(local_clip, SgCMtx, local_world);
+#endif
+            sceVu0MulMatrix(gl_local_clip, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), local_world);
+        }
     } break;
     }
 
@@ -2273,17 +2593,21 @@ void* ContHeatHaze(void *addr, int type, float *pos, float *pos2, int st, float 
         float l;
         float rate;
 
-        Vu0CopyVector(wpos, pos);
-        wpos[1] -= 10.0f;
+        if (!hidden_aura)
+        {
+            fx = (pos[0] - camera.p[0]) * (pos[0] - camera.p[0]);
+            fy = (pos[1] - camera.p[1]) * (pos[1] - camera.p[1]);
+            fz = (pos[2] - camera.p[2]) * (pos[2] - camera.p[2]);
 
-        fx = (pos[0] - camera.p[0]) * (pos[0] - camera.p[0]);
-        fy = (pos[1] - camera.p[1]) * (pos[1] - camera.p[1]);
-        fz = (pos[2] - camera.p[2]) * (pos[2] - camera.p[2]);
+            l = SgSqrtf(fx + fy + fz);
 
-        l = SgSqrtf(fx + fy + fz);
-
-        rate = 600.0f < l ? 2.0f : (l < 300.0f ? 8.0f : ((600.0f - l) * 6.0f) / 300.0f + 2.0f);
-        fw1 = SgSinf(pcnt1) * rate;
+            rate = 600.0f < l ? 2.0f : (l < 300.0f ? 8.0f : ((600.0f - l) * 6.0f) / 300.0f + 2.0f);
+            fw1 = SgSinf(pcnt1) * rate;
+        }
+        else
+        {
+            fw1 = 0.0f;
+        }
 
         f = vu0Rand() * (PI / 360.0f);
         pcnt1 = pcnt1 + f > PI ? pcnt1 + f - PI2 : pcnt1 + f;
@@ -2297,17 +2621,21 @@ void* ContHeatHaze(void *addr, int type, float *pos, float *pos2, int st, float 
         float l;
         float rate;
 
-        Vu0CopyVector(wpos, pos);
-        wpos[1] -= 10.0f;
+        if (!hidden_aura)
+        {
+            fx = (pos[0] - camera.p[0]) * (pos[0] - camera.p[0]);
+            fy = (pos[1] - camera.p[1]) * (pos[1] - camera.p[1]);
+            fz = (pos[2] - camera.p[2]) * (pos[2] - camera.p[2]);
 
-        fx = (pos[0] - camera.p[0]) * (pos[0] - camera.p[0]);
-        fy = (pos[1] - camera.p[1]) * (pos[1] - camera.p[1]);
-        fz = (pos[2] - camera.p[2]) * (pos[2] - camera.p[2]);
+            l = SgSqrtf(fx + fy + fz);
 
-        l = SgSqrtf(fx + fy + fz);
-
-        rate = 600.0f < l ? 4.0f : (l < 300.0f ? 12.0f : ((600.0f - l) * 8.0f) / 300.0f + 4.0f);
-        fw1 = SgSinf(pcnt1) * rate;
+            rate = 600.0f < l ? 4.0f : (l < 300.0f ? 12.0f : ((600.0f - l) * 8.0f) / 300.0f + 4.0f);
+            fw1 = SgSinf(pcnt1) * rate;
+        }
+        else
+        {
+            fw1 = 0.0f;
+        }
 
         f = vu0Rand() * (PI / 180.0f);
         pcnt1 = pcnt1 + f > PI ? pcnt1 + f - PI2 : pcnt1 + f;
@@ -2792,7 +3120,8 @@ void CheckItemEffect()
     int j;
     int n;
     int num;
-    int item_heat_num[24];
+    // The full array, including the tail after the sentinel, becomes next frame's history.
+    int item_heat_num[24] = {};
     int iwn[24];
     int iwo[24];
     sceVu0FVECTOR item_heat_wpos[24];
@@ -2828,9 +3157,11 @@ void CheckItemEffect()
     while (i < 2)
     {
         j = 0;
-        while (item_dsp_wrk[i][j].item_no != 0xffff)
+        // A completely full room has no spare slot for the end marker.
+        while (j < 16 && item_dsp_wrk[i][j].item_no != 0xffff)
         {
-            if (item_dsp_wrk[i][j].disp != 0)
+            if (item_dsp_wrk[i][j].room_id == room_wrk.disp_no[i] &&
+                item_dsp_wrk[i][j].disp != 0 && n < 24)
             {
                 Vu0CopyVector(item_heat_wpos[n], item_dsp_wrk[i][j].pos);
                 item_heat_num[n] = item_dsp_wrk[i][j].item_no;
@@ -2843,13 +3174,16 @@ void CheckItemEffect()
         i++;
     }
 
-    item_heat_num[n] = -1;
+    if (n < 24)
+    {
+        item_heat_num[n] = -1;
+    }
 
     i = 0;
-    while (item_heat_onum[i] != -1)
+    while (i < 24 && item_heat_onum[i] != -1)
     {
         j = 0;
-        while (item_heat_num[j] != -1)
+        while (j < 24 && item_heat_num[j] != -1)
         {
             if (item_heat_onum[i] == item_heat_num[j])
             {
@@ -2865,7 +3199,7 @@ void CheckItemEffect()
 
     i = 0;
     num = 0;
-    while (item_heat_onum[i] != -1)
+    while (i < 24 && item_heat_onum[i] != -1)
     {
         if (iwo[i] == 0 || num >= 16)
         {
@@ -2891,7 +3225,7 @@ void CheckItemEffect()
     }
 
     i = 0;
-    while (item_heat_num[i] != -1)
+    while (i < 24 && item_heat_num[i] != -1)
     {
         if (iwn[i] == 0 && num < 16)
         {
@@ -3825,6 +4159,15 @@ void SetSmoke(EFFECT_CONT *ec)
 
 void SetSunshine(EFFECT_CONT *ec)
 {
+#ifdef __vita__
+    if (mikupan_hidden_game_tick)
+    {
+        ec->cnt = (int)ec->cnt + 2 >= 2000 ? 0 : (int)ec->cnt + 1;
+        if (ec->dat.uc8[1] & 1)
+            ResetEffects(ec);
+        return;
+    }
+#endif
     int nsun = 1;
     int i; int j; int k; int n;
     int num;
@@ -3909,7 +4252,7 @@ void SetSunshine(EFFECT_CONT *ec)
 
         eff_ray[i].ts[0].fl32 = i - 1;
         eff_ray[i].tt[0].fl32 = 1.0f - add;
-        eff_ray[i].alp[0] = (512 - ((u_char)((l * 512) / power))) / nsun;
+        eff_ray[i].alp[0] = (512 - (u_char)MikuPan_TruncateUnsigned((l * 512) / power)) / nsun;
 
         eff_ray[i].fpos[num][0] = eff_ray[0].fpos[0][0] + ((eff_ray[i].fpos[0][0] - eff_ray[0].fpos[0][0]) * power) / l;
         eff_ray[i].fpos[num][1] = eff_ray[0].fpos[0][1] + ((eff_ray[i].fpos[0][1] - eff_ray[0].fpos[0][1]) * power) / l;
@@ -4008,6 +4351,7 @@ void SetSunshine(EFFECT_CONT *ec)
         }
     }
 
+#ifndef __vita__
     Reserve2DPacket(0x1000);
 
     n = ndpkt;
@@ -4105,6 +4449,7 @@ void SetSunshine(EFFECT_CONT *ec)
         }
     }
 
+#endif
     {
         float render_buffer[4 * 7 * 6][12];
         int out = 0;
@@ -4172,7 +4517,9 @@ void SetSunshine(EFFECT_CONT *ec)
         }
     }
 
+#ifndef __vita__
     pbuf[n].ui32[0] = ndpkt + DMAend - n - 1;
+#endif
 
     if (ec->dat.uc8[1] & 1)
     {
@@ -4283,6 +4630,13 @@ void SetDust(EFFECT_CONT *ec)
         eff_dust[n].cnt += fw2;
 
         Vu0CopyVector(eff_dust[n].opos, eff_dust[n].pos);
+#ifdef __vita__
+        if (mikupan_hidden_game_tick)
+        {
+            ++n;
+            continue;
+        }
+#endif
         Vu0CopyVector(wpos, bpos);
 
         ss = SgSinf((f * PI) / 180.0f);
@@ -4351,6 +4705,13 @@ void SetDust(EFFECT_CONT *ec)
         eff_dust[n].cnt += fw2;
 
         Vu0CopyVector(eff_dust[n].opos, eff_dust[n].pos);
+#ifdef __vita__
+        if (mikupan_hidden_game_tick)
+        {
+            ++n;
+            continue;
+        }
+#endif
         Vu0CopyVector(wpos, bpos);
 
         ss = SgSinf((f * PI) / 180.0f);
@@ -4399,6 +4760,10 @@ void SetDust(EFFECT_CONT *ec)
         }
     }
 
+#ifdef __vita__
+    if (mikupan_hidden_game_tick)
+        n = 0;
+#endif
     if (n != 0)
     {
         for (i = 0; i < n; i++)
@@ -4423,6 +4788,22 @@ void SetDust(EFFECT_CONT *ec)
         tw = effdat[monochrome_mode + 6].w * 16;
         tx0 = effdat[monochrome_mode + 6].tex0;
 
+#ifdef __vita__
+        const float u[2] = {8.0f / tw, (float)(tw - 8) / tw};
+        const float v[2] = {8.0f / th, (float)(th - 8) / th};
+        const float cr = MikuPan_ConvertScaleColor(mr), cg = MikuPan_ConvertScaleColor(mg);
+        const float cb = MikuPan_ConvertScaleColor(mb);
+        for (j = 0; j < n; ++j)
+        {
+            const auto &dust = eff_dust[so[j]];
+            const float ca = MikuPan_ConvertScaleColor(dust.alp);
+            float vertices[4][12];
+            for (i = 0; i < 4; ++i)
+                EffectWriteTexturedVertex(vertices[i], u[i & 1], v[i >> 1], cr, cg, cb, ca,
+                                          dust.ivec[i]);
+            MikuPan_RenderSprite3D((sceGsTex0 *)&tx0, &vertices[0][0]);
+        }
+#else
         Reserve2DPacket(0x1000);
 
         c = ndpkt;
@@ -4500,6 +4881,7 @@ void SetDust(EFFECT_CONT *ec)
         }
 
         pbuf[c].ui32[0] = ndpkt + DMAend - c - 1;
+#endif
     }
 
     if (ec->dat.uc8[1] & 1)
@@ -4716,6 +5098,7 @@ void SetWaterdrop(EFFECT_CONT *ec)
     tw = effdat[monochrome_mode + 52].w * 16;
     tx0 = effdat[monochrome_mode + 52].tex0;
 
+#ifndef __vita__
     Reserve2DPacket(0x1000);
 
     c = ndpkt;
@@ -4749,6 +5132,7 @@ void SetWaterdrop(EFFECT_CONT *ec)
                     | SCE_GS_UV    << (4 * 1)
                     | SCE_GS_XYZF2 << (4 * 2);
 
+#endif
     {
         float render_buffer[4][12];
 
@@ -4773,6 +5157,7 @@ void SetWaterdrop(EFFECT_CONT *ec)
         MikuPan_RenderSprite3D((sceGsTex0 *)&tx0, &render_buffer[0][0]);
     }
 
+#ifndef __vita__
     for (i = 0; i < 4; i++)
     {
         pbuf[ndpkt].ui32[0] = r;
@@ -4792,6 +5177,7 @@ void SetWaterdrop(EFFECT_CONT *ec)
     }
 
     pbuf[c].ui32[0] = ndpkt + DMAend - c - 1;
+#endif
 
     ec->cnt = wdnwait;
     ec->dat.fl32[3] = wdcnt;
@@ -5038,6 +5424,8 @@ void RunLeafSub(EFF_LEAF *lep)
     }
 
     Vu0CopyVector(bpos, lep->bpos);
+    if (lep->type != 0)
+        Get2PosRot(camera.p, camera.i, &rot_x, &rot_y);
 
     for (i = 0; i < leaf_num; i++)
     {
@@ -5077,6 +5465,10 @@ void RunLeafSub(EFF_LEAF *lep)
         }
 
         Vu0CopyVector(elo[i].opos, elo[i].pos);
+#ifdef __vita__
+        if (mikupan_hidden_game_tick)
+            continue;
+#endif
         Vu0CopyVector(wpos, bpos);
 
         ss = SgSinf(f);
@@ -5097,7 +5489,6 @@ void RunLeafSub(EFF_LEAF *lep)
         }
         else
         {
-            Get2PosRot(camera.p, camera.i, &rot_x, &rot_y);
             sceVu0RotMatrixX(wlm, wlm, rot_x);
             sceVu0RotMatrixY(wlm, wlm, rot_y);
         }
@@ -5109,7 +5500,6 @@ void RunLeafSub(EFF_LEAF *lep)
         for (j = 0, w = 0; j < 5; j++)
         {
             sceVu0RotTransPers(ivec[i][j], slm, ppos[lep->type][j], 0);
-            sceVu0RotTransPersF(gl_pos[i][j], gl_slm, ppos[lep->type][j], 0);
 
             if (ivec[i][j][0] < 0x4000 || ivec[i][j][0] > 0xc000)
             {
@@ -5128,6 +5518,8 @@ void RunLeafSub(EFF_LEAF *lep)
         }
 
         disp[i] = !w;
+        if (!w)
+            sceVu0RotTransPersNF(gl_pos[i], gl_slm, ppos[lep->type], 4, 0);
     }
 
     j = 0;
@@ -5141,6 +5533,10 @@ void RunLeafSub(EFF_LEAF *lep)
     {
         lep->flag = 0;
     }
+#ifdef __vita__
+    if (mikupan_hidden_game_tick)
+        return;
+#endif
 
     for (i = 0; i < leaf_num; i++)
     {
@@ -5173,6 +5569,7 @@ void RunLeafSub(EFF_LEAF *lep)
         tx0 = effdat[monochrome_mode + 6].tex0;
     }
 
+#ifndef __vita__
     Reserve2DPacket(0x1000);
 
     c = ndpkt;
@@ -5200,6 +5597,7 @@ void RunLeafSub(EFF_LEAF *lep)
     pbuf[ndpkt].ul64[0] = SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_GREATER, 0, SCE_GS_AFAIL_KEEP, 0, 0, 1, SCE_GS_DEPTH_GEQUAL);
     pbuf[ndpkt++].ul64[1] = SCE_GS_TEST_1;
 
+#endif
     for (j = 0; j < leaf_num; j++)
     {
         if (elo[j].fl != 2)
@@ -5214,11 +5612,13 @@ void RunLeafSub(EFF_LEAF *lep)
                 float cb;
                 float ca;
 
+#ifndef __vita__
                 pbuf[ndpkt].ul64[0] = SCE_GIF_SET_TAG(4, SCE_GS_TRUE, SCE_GS_TRUE, SCE_GS_SET_PRIM(SCE_GS_PRIM_TRISTRIP, 1, 1, 0, 1, 0, 1, 0, 0), SCE_GIF_PACKED, 3);
                 pbuf[ndpkt++].ul64[1] = 0 \
                     | SCE_GS_RGBAQ << (4 * 0)
                     | SCE_GS_UV    << (4 * 1)
                     | SCE_GS_XYZF2 << (4 * 2);
+#endif
 
                 if (monochrome_mode != 0)
                 {
@@ -5243,6 +5643,7 @@ void RunLeafSub(EFF_LEAF *lep)
                     float u = (float)(i & 1 ? tw - 8 : 8) / (float)tw;
                     float v = (float)(i / 2 ? th - 8 : 8) / (float)th;
 
+#ifndef __vita__
                     pbuf[ndpkt].ui32[0] = rr;
                     pbuf[ndpkt].ui32[1] = gg;
                     pbuf[ndpkt].ui32[2] = bb;
@@ -5257,6 +5658,7 @@ void RunLeafSub(EFF_LEAF *lep)
                     pbuf[ndpkt].ui32[1] = ivec[k][i][1];
                     pbuf[ndpkt].ui32[2] = ivec[k][i][2];
                     pbuf[ndpkt++].ui32[3] = i > 1 ? 0 : 0x8000;
+#endif
 
                     EffectWriteTexturedVertex(&render_buffer[i][0],
                         u, v, cr, cg, cb, ca, gl_pos[k][i]);
@@ -5267,7 +5669,9 @@ void RunLeafSub(EFF_LEAF *lep)
         }
     }
 
+#ifndef __vita__
     pbuf[c].ui32[0] = ndpkt + DMAend - c - 1;
+#endif
 }
 
 void RunLeaf()
@@ -5339,9 +5743,8 @@ u_char SetCanalSub(int no, float *mpos)
     sceVu0IVECTOR c0;
     sceVu0FVECTOR c1;
     sceVu0FVECTOR sufcol;
-    sceVu0FMATRIX NormalLightMatrix;
-    sceVu0FMATRIX LightColorMatrix;
-    sceVu0FMATRIX LocalLightMatrix;
+    sceVu0FMATRIX LightColorMatrix = {};
+    sceVu0FMATRIX LocalLightMatrix = {};
     RIPPLE2 *ripp;
     float far = 5500.0f;
     float near = 800.0f;
@@ -5375,13 +5778,25 @@ u_char SetCanalSub(int no, float *mpos)
 
     if (setlight != 0)
     {
-        sceVu0UnitMatrix(wlm);
-
-        wlm[0][0] = wlm[1][1] = wlm[2][2] = ligscl;
-
-        //sceVu0NormalLightMatrix(NormalLightMatrix, rip_light0, rip_light1, rip_light2);
-        //sceVu0LightColorMatrix(LightColorMatrix, rip_color0, rip_color1, rip_color2, rip_ambient);
-        sceVu0MulMatrix(LocalLightMatrix, NormalLightMatrix, wlm);
+        // The water grid faces -Y. Dot its normal with the direction
+        // towards each light, then use those three weights as RGB inputs.
+        float *directions[] = { rip_light0, rip_light1, rip_light2 };
+        for (int light = 0; light < 3; ++light)
+        {
+            sceVu0FVECTOR unit;
+            sceVu0Normalize(unit, directions[light]);
+            for (int axis = 0; axis < 3; ++axis)
+                LocalLightMatrix[axis][light] = -ligscl * unit[axis];
+        }
+        sceVu0CopyVector(LightColorMatrix[0], rip_color0);
+        sceVu0CopyVector(LightColorMatrix[1], rip_color1);
+        sceVu0CopyVector(LightColorMatrix[2], rip_color2);
+        sceVu0CopyVector(LightColorMatrix[3], rip_ambient);
+    }
+    else
+    {
+        // An unlit surface uses the supplied vertex colour unchanged.
+        LightColorMatrix[3][0] = LightColorMatrix[3][1] = LightColorMatrix[3][2] = 1.0f;
     }
 
     t = (u_int)(texsc[no] * 16);
@@ -5391,27 +5806,27 @@ u_char SetCanalSub(int no, float *mpos)
     sceVu0MulMatrix(rw1.slm, SgWSMtx, wlm);
     sceVu0MulMatrix(gl_slm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
 
+    // With the default wavelengths, (x + 2, y - 3) has exactly
+    // the same phase. Reuse its height before adding any ripples.
+    const bool shared_phase = cana1 == 22.5f && cana2 == 15.0f;
     for (i = 0; i < rw1.vnumw * rw1.vnumh; i++)
     {
         wix = i % rw1.vnumw;
         wiy = i / rw1.vnumw;
 
         rw1.vt[i][0] = wix * rw1.tsw - canal_size[no][0] * 0.5f;
-        rw1.vt[i][1] = 0.0f;
+        if (shared_phase && wiy >= 3 && wix + 2 < rw1.vnumw)
+            rw1.vt[i][1] = rw1.vt[i - 3 * rw1.vnumw + 2][1];
+        else
+        {
+            f = wix * cana1 + wiy * cana2 + canaltm[no];
+            rw1.vt[i][1] = SgSinf((f * PI) / 180.0f) * cana4;
+        }
         rw1.vt[i][2] = wiy * rw1.tsh - canal_size[no][1] * 0.5f;
         rw1.vt[i][3] = 1.0f;
 
         rw1.tx[i] = (wix * 256) / rw1.pnumw * 16 + t;
         rw1.ty[i] = (wiy * 128) / rw1.pnumh * 16;
-    }
-
-
-    for (i = 0; i < rw1.vnumw * rw1.vnumh; i++)
-    {
-        wix = i % rw1.vnumw;
-        wiy = i / rw1.vnumw;
-        f = wix * cana1 + wiy * cana2 + canaltm[no];
-        rw1.vt[i][1] = SgSinf((f * PI) / 180.0f) * cana4;
     }
 
     if (stop_effects == 0)
@@ -5617,72 +6032,22 @@ u_char SetCanalSub(int no, float *mpos)
         texsc[no] = texsc[no] + 0.02f > 256.0f ? texsc[no] + 0.02f - 256.0f : texsc[no] + 0.02f;
     }
 
+    const float opacity = MikuPan_ConvertScaleColor(0x38);
+    EffectDrawWaterGrid<25>(rw1_gl, 0x13, 0x14,
+        [&](int v) { return rw1.clip[v]; },
+        [&](int v) {
+            return WaterSample{rw1.tx[v], rw1.ty[v], rw1.fg[v],
+                MikuPan_ConvertScaleColor(EffectClampColor(rw1.col[v][0])),
+                MikuPan_ConvertScaleColor(EffectClampColor(rw1.col[v][1])),
+                MikuPan_ConvertScaleColor(EffectClampColor(rw1.col[v][2])), opacity};
+        });
+    if (!setpoly)
     {
-        int water_tex = monochrome_mode + 54;
-        float tex_w = EffectTextureWidth(water_tex);
-        float tex_h = EffectTextureHeight(water_tex);
-        float water_buffer[24 * 6][12];
-
-        for (i = 0; i < rw1.pnumh; i++)
-        {
-            int out = 0;
-
-            for (j = 0; j < rw1.pnumw; j++)
-            {
-                int v00 = i * rw1.vnumw + j;
-                int v10 = v00 + 1;
-                int v01 = v00 + rw1.vnumw;
-                int v11 = v01 + 1;
-
-                if (rw1.clip[v00] && rw1.clip[v01] && rw1.clip[v10])
-                {
-                    EffectWriteWaterVertex(&water_buffer[out++][0], rw1.tx[v00], rw1.ty[v00], tex_w, tex_h, rw1.col[v00][0], rw1.col[v00][1], rw1.col[v00][2], 0x38, rw1.fg[v00], 0x13, 0x13, 0x14, rw1_gl[v00]);
-                    EffectWriteWaterVertex(&water_buffer[out++][0], rw1.tx[v01], rw1.ty[v01], tex_w, tex_h, rw1.col[v01][0], rw1.col[v01][1], rw1.col[v01][2], 0x38, rw1.fg[v01], 0x13, 0x13, 0x14, rw1_gl[v01]);
-                    EffectWriteWaterVertex(&water_buffer[out++][0], rw1.tx[v10], rw1.ty[v10], tex_w, tex_h, rw1.col[v10][0], rw1.col[v10][1], rw1.col[v10][2], 0x38, rw1.fg[v10], 0x13, 0x13, 0x14, rw1_gl[v10]);
-                }
-
-                if (rw1.clip[v01] && rw1.clip[v10] && rw1.clip[v11])
-                {
-                    EffectWriteWaterVertex(&water_buffer[out++][0], rw1.tx[v01], rw1.ty[v01], tex_w, tex_h, rw1.col[v01][0], rw1.col[v01][1], rw1.col[v01][2], 0x38, rw1.fg[v01], 0x13, 0x13, 0x14, rw1_gl[v01]);
-                    EffectWriteWaterVertex(&water_buffer[out++][0], rw1.tx[v10], rw1.ty[v10], tex_w, tex_h, rw1.col[v10][0], rw1.col[v10][1], rw1.col[v10][2], 0x38, rw1.fg[v10], 0x13, 0x13, 0x14, rw1_gl[v10]);
-                    EffectWriteWaterVertex(&water_buffer[out++][0], rw1.tx[v11], rw1.ty[v11], tex_w, tex_h, rw1.col[v11][0], rw1.col[v11][1], rw1.col[v11][2], 0x38, rw1.fg[v11], 0x13, 0x13, 0x14, rw1_gl[v11]);
-                }
-            }
-
-            MikuPan_RenderTexturedTriangles3D((sceGsTex0 *)&effdat[water_tex].tex0, &water_buffer[0][0], out);
-        }
-
-        if (setpoly == 0)
-        {
-            for (i = 0; i < rw2.pnumh; i++)
-            {
-                int out = 0;
-
-                for (j = 0; j < rw2.pnumw; j++)
-                {
-                    int v00 = i * rw2.vnumw + j;
-                    int v10 = v00 + 1;
-                    int v01 = v00 + rw2.vnumw;
-                    int v11 = v01 + 1;
-
-                    if (rw2.clip[v00] && rw2.clip[v01] && rw2.clip[v10])
-                    {
-                        EffectWriteWaterVertex(&water_buffer[out++][0], rw2.tx[v00], rw2.ty[v00], tex_w, tex_h, 0x80, 0x80, 0x80, 0x30, rw2.fg[v00], 0x13, 0x13, 0x14, rw2_gl[v00]);
-                        EffectWriteWaterVertex(&water_buffer[out++][0], rw2.tx[v01], rw2.ty[v01], tex_w, tex_h, 0x80, 0x80, 0x80, 0x30, rw2.fg[v01], 0x13, 0x13, 0x14, rw2_gl[v01]);
-                        EffectWriteWaterVertex(&water_buffer[out++][0], rw2.tx[v10], rw2.ty[v10], tex_w, tex_h, 0x80, 0x80, 0x80, 0x30, rw2.fg[v10], 0x13, 0x13, 0x14, rw2_gl[v10]);
-                    }
-
-                    if (rw2.clip[v01] && rw2.clip[v10] && rw2.clip[v11])
-                    {
-                        EffectWriteWaterVertex(&water_buffer[out++][0], rw2.tx[v01], rw2.ty[v01], tex_w, tex_h, 0x80, 0x80, 0x80, 0x30, rw2.fg[v01], 0x13, 0x13, 0x14, rw2_gl[v01]);
-                        EffectWriteWaterVertex(&water_buffer[out++][0], rw2.tx[v10], rw2.ty[v10], tex_w, tex_h, 0x80, 0x80, 0x80, 0x30, rw2.fg[v10], 0x13, 0x13, 0x14, rw2_gl[v10]);
-                        EffectWriteWaterVertex(&water_buffer[out++][0], rw2.tx[v11], rw2.ty[v11], tex_w, tex_h, 0x80, 0x80, 0x80, 0x30, rw2.fg[v11], 0x13, 0x13, 0x14, rw2_gl[v11]);
-                    }
-                }
-
-                MikuPan_RenderTexturedTriangles3D((sceGsTex0 *)&effdat[water_tex].tex0, &water_buffer[0][0], out);
-            }
-        }
+        const float white = MikuPan_ConvertScaleColor(0x80);
+        const float alpha = MikuPan_ConvertScaleColor(0x30);
+        EffectDrawWaterGrid<5>(rw2_gl, 0x13, 0x14,
+            [&](int v) { return rw2.clip[v]; },
+            [&](int v) { return WaterSample{rw2.tx[v], rw2.ty[v], rw2.fg[v], white, white, white, alpha}; });
     }
 
     Reserve2DPacket(0x1000);
@@ -6624,15 +6989,22 @@ void SetPond()
 
     t = (u_int)(texsc * fcana4);
 
+    // 33 by 33 points, 65 distinct sums of integer multiples of 90.
+    // Avoid reducing modulo 360: SgSinf has its own range reduction.
+    float heights[65];
+    for (i = 0; i < vnumw + vnumh - 1; ++i)
+    {
+        f = i * fcana2 + wave;
+        heights[i] = SgSinf((f * PI) / 180.0f) * fcana4;
+    }
+
     for (i = 0; i < vnumw*vnumh; i++)
     {
         wix = i % vnumw;
         wiy = i / vnumw;
 
-        f = wix * fcana2 + wiy * fcana2 + wave;
-
         wfv[0] = wix * tsh - 10000.0f;
-        wfv[1] = SgSinf((f * PI) / 180.0f) * fcana4;
+        wfv[1] = heights[wix + wiy];
         wfv[2] = wiy * tsh - 10000.0f;
         wfv[3] = 1.0f;
 
@@ -6673,41 +7045,13 @@ void SetPond()
         texsc = texsc + 0.015f > 512.0f ? (texsc + 0.015f) - 512.0f : texsc + 0.01f;
     }
 
-    {
-        int water_tex = monochrome_mode + 54;
-        float tex_w = EffectTextureWidth(water_tex);
-        float tex_h = EffectTextureHeight(water_tex);
-        float water_buffer[32 * 6][12];
-
-        for (i = 0; i < pnumh; i++)
-        {
-            int out = 0;
-
-            for (j = 0; j < pnumw; j++)
-            {
-                int v00 = i * vnumw + j;
-                int v10 = v00 + 1;
-                int v01 = v00 + vnumw;
-                int v11 = v01 + 1;
-
-                if (txw[v00].cl && txw[v01].cl && txw[v10].cl)
-                {
-                    EffectWriteWaterVertex(&water_buffer[out++][0], txw[v00].tx, txw[v00].ty, tex_w, tex_h, 0x80, 0x80, 0x80, txw[v00].alp, txw[v00].fg, 0x0a, 0x0a, 0x0a, gl_pos[v00]);
-                    EffectWriteWaterVertex(&water_buffer[out++][0], txw[v01].tx, txw[v01].ty, tex_w, tex_h, 0x80, 0x80, 0x80, txw[v01].alp, txw[v01].fg, 0x0a, 0x0a, 0x0a, gl_pos[v01]);
-                    EffectWriteWaterVertex(&water_buffer[out++][0], txw[v10].tx, txw[v10].ty, tex_w, tex_h, 0x80, 0x80, 0x80, txw[v10].alp, txw[v10].fg, 0x0a, 0x0a, 0x0a, gl_pos[v10]);
-                }
-
-                if (txw[v01].cl && txw[v10].cl && txw[v11].cl)
-                {
-                    EffectWriteWaterVertex(&water_buffer[out++][0], txw[v01].tx, txw[v01].ty, tex_w, tex_h, 0x80, 0x80, 0x80, txw[v01].alp, txw[v01].fg, 0x0a, 0x0a, 0x0a, gl_pos[v01]);
-                    EffectWriteWaterVertex(&water_buffer[out++][0], txw[v10].tx, txw[v10].ty, tex_w, tex_h, 0x80, 0x80, 0x80, txw[v10].alp, txw[v10].fg, 0x0a, 0x0a, 0x0a, gl_pos[v10]);
-                    EffectWriteWaterVertex(&water_buffer[out++][0], txw[v11].tx, txw[v11].ty, tex_w, tex_h, 0x80, 0x80, 0x80, txw[v11].alp, txw[v11].fg, 0x0a, 0x0a, 0x0a, gl_pos[v11]);
-                }
-            }
-
-            MikuPan_RenderTexturedTriangles3D((sceGsTex0 *)&effdat[water_tex].tex0, &water_buffer[0][0], out);
-        }
-    }
+    const float white = MikuPan_ConvertScaleColor(0x80);
+    EffectDrawWaterGrid<33>(gl_pos, 0x0a, 0x0a,
+        [&](int v) { return txw[v].cl; },
+        [&](int v) {
+            return WaterSample{txw[v].tx, txw[v].ty, (int)txw[v].fg, white, white, white,
+                               MikuPan_ConvertScaleColor(EffectClampColor(txw[v].alp))};
+        });
 
     Reserve2DPacket(0x1000);
 
@@ -7114,7 +7458,7 @@ void SetHaze_Pond()
         pbuf[ndpkt].ui32[0] = 0x44;
         pbuf[ndpkt].ui32[1] = 0x44;
         pbuf[ndpkt].ui32[2] = 0x44;
-        pbuf[ndpkt++].ui32[3] = hw[i].alp * lft;
+        pbuf[ndpkt++].ui32[3] = MikuPan_TruncateUnsigned(hw[i].alp * lft);
 
         pbuf[ndpkt].ui32[0] = hw[i].u1;
         pbuf[ndpkt].ui32[1] = hw[i].v1;
@@ -7129,7 +7473,7 @@ void SetHaze_Pond()
         pbuf[ndpkt].ui32[0] = 0x44;
         pbuf[ndpkt].ui32[1] = 0x44;
         pbuf[ndpkt].ui32[2] = 0x44;
-        pbuf[ndpkt++].ui32[3] = hw[i].alp * lft;
+        pbuf[ndpkt++].ui32[3] = MikuPan_TruncateUnsigned(hw[i].alp * lft);
 
         pbuf[ndpkt].ui32[0] = hw[i].u1;
         pbuf[ndpkt].ui32[1] = hw[i].v2;
@@ -7144,7 +7488,7 @@ void SetHaze_Pond()
         pbuf[ndpkt].ui32[0] = 0x44;
         pbuf[ndpkt].ui32[1] = 0x44;
         pbuf[ndpkt].ui32[2] = 0x44;
-        pbuf[ndpkt++].ui32[3] = hw[i].alp * rht;
+        pbuf[ndpkt++].ui32[3] = MikuPan_TruncateUnsigned(hw[i].alp * rht);
 
         pbuf[ndpkt].ui32[0] = hw[i].u2;
         pbuf[ndpkt].ui32[1] = hw[i].v1;
@@ -7159,7 +7503,7 @@ void SetHaze_Pond()
         pbuf[ndpkt].ui32[0] = 0x44;
         pbuf[ndpkt].ui32[1] = 0x44;
         pbuf[ndpkt].ui32[2] = 0x44;
-        pbuf[ndpkt++].ui32[3] = hw[i].alp * rht;
+        pbuf[ndpkt++].ui32[3] = MikuPan_TruncateUnsigned(hw[i].alp * rht);
 
         pbuf[ndpkt].ui32[0] = hw[i].u2;
         pbuf[ndpkt].ui32[1] = hw[i].v2;
@@ -7277,15 +7621,16 @@ void DrawNewPerticleSub(int num, sceVu0FVECTOR *pos, u_char r1, u_char g1, u_cha
         bb2 = b2;
     }
 
+#ifndef __vita__
     rgbaq2 = SCE_GS_SET_RGBAQ(rr2, gg2, bb2, 0, 0);
+#endif
 
     render_num = num > 64 ? 64 : num;
 
+    if (render_num <= 1) return;
+    num = render_num; // Both projection arrays have room for 64 triples.
     sceVu0RotTransPersN(ivec, SgWSMtx, pos, num * 3, 1);
-    if (render_num > 0)
-    {
-        sceVu0RotTransPersNF(fvec, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), pos, render_num * 3, 1);
-    }
+    sceVu0RotTransPersNF(fvec, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), pos, render_num * 3, 1);
 
     for (i = 0; i < num * 3; i++)
     {
@@ -7306,9 +7651,12 @@ void DrawNewPerticleSub(int num, sceVu0FVECTOR *pos, u_char r1, u_char g1, u_cha
             clip[i] = 0;
         }
 
+#ifndef __vita__
         xyzf[i] = SCE_GS_SET_XYZF(ivec[i][0], ivec[i][1], ivec[i][2], 0);
+#endif
     }
 
+#ifndef __vita__
     Reserve2DPacket(0x1000);
 
     n = ndpkt;
@@ -7426,11 +7774,22 @@ void DrawNewPerticleSub(int num, sceVu0FVECTOR *pos, u_char r1, u_char g1, u_cha
         ndpkt--;
     }
 
-    if (render_num > 1)
+#endif
     {
         float render_buffer[64 * 2 * 6][8];
         int out = 0;
 
+        const float center[3] = {MikuPan_ConvertScaleColor(rr1), MikuPan_ConvertScaleColor(gg1),
+                                 MikuPan_ConvertScaleColor(bb1)};
+        const float edge[3] = {MikuPan_ConvertScaleColor(rr2), MikuPan_ConvertScaleColor(gg2),
+                               MikuPan_ConvertScaleColor(bb2)};
+        float opacity[64];
+        for (i = 0; i < render_num; ++i)
+        {
+            int value = ((num - i - 1) * a) / num;
+            if (plyr_wrk.mode != 1) value = (i * value) / num;
+            opacity[i] = MikuPan_ConvertScaleColor(EffectClampColor(value));
+        }
         for (j = 0; j < 2; j++)
         {
             for (i = 0; i < render_num - 1; i++)
@@ -7439,82 +7798,24 @@ void DrawNewPerticleSub(int num, sceVu0FVECTOR *pos, u_char r1, u_char g1, u_cha
                 int k1 = k0 + 1;
                 int k2 = (i + 1) * 3 + j;
                 int k3 = k2 + 1;
-                int alp0 = (((num - i) - 1) * a) / num;
-                int alp1 = (((num - (i + 1)) - 1) * a) / num;
-                float r0;
-                float g0;
-                float b0;
-                float a0;
-                float r1f;
-                float g1f;
-                float b1f;
-                float a1f;
-                float r2f;
-                float g2f;
-                float b2f;
-                float a2f;
-                float r3f;
-                float g3f;
-                float b3f;
-                float a3f;
-
-                if (plyr_wrk.mode != 1)
-                {
-                    alp0 = (i * alp0) / num;
-                    alp1 = ((i + 1) * alp1) / num;
-                }
-
-                if (j == 0)
-                {
-                    r0 = MikuPan_ConvertScaleColor(rr2);
-                    g0 = MikuPan_ConvertScaleColor(gg2);
-                    b0 = MikuPan_ConvertScaleColor(bb2);
-                    a0 = 0.0f;
-                    r1f = MikuPan_ConvertScaleColor(rr1);
-                    g1f = MikuPan_ConvertScaleColor(gg1);
-                    b1f = MikuPan_ConvertScaleColor(bb1);
-                    a1f = MikuPan_ConvertScaleColor(EffectClampColor(alp0));
-                    r2f = r0;
-                    g2f = g0;
-                    b2f = b0;
-                    a2f = 0.0f;
-                    r3f = r1f;
-                    g3f = g1f;
-                    b3f = b1f;
-                    a3f = MikuPan_ConvertScaleColor(EffectClampColor(alp1));
-                }
-                else
-                {
-                    r0 = MikuPan_ConvertScaleColor(rr1);
-                    g0 = MikuPan_ConvertScaleColor(gg1);
-                    b0 = MikuPan_ConvertScaleColor(bb1);
-                    a0 = MikuPan_ConvertScaleColor(EffectClampColor(alp0));
-                    r1f = MikuPan_ConvertScaleColor(rr2);
-                    g1f = MikuPan_ConvertScaleColor(gg2);
-                    b1f = MikuPan_ConvertScaleColor(bb2);
-                    a1f = 0.0f;
-                    r2f = r0;
-                    g2f = g0;
-                    b2f = b0;
-                    a2f = MikuPan_ConvertScaleColor(EffectClampColor(alp1));
-                    r3f = r1f;
-                    g3f = g1f;
-                    b3f = b1f;
-                    a3f = 0.0f;
-                }
+                auto emit = [&](int k, bool middle, int row) {
+                    const float *rgb = middle ? center : edge;
+                    EffectWriteUntexturedVertex(render_buffer[out++], rgb[0], rgb[1], rgb[2],
+                                                 middle ? opacity[row] : 0.0f, fvec[k]);
+                };
 
                 if (clip[k0] && clip[k1] && clip[k2])
                 {
-                    EffectWriteUntexturedVertex(&render_buffer[out++][0], r0, g0, b0, a0, fvec[k0]);
-                    EffectWriteUntexturedVertex(&render_buffer[out++][0], r1f, g1f, b1f, a1f, fvec[k1]);
-                    EffectWriteUntexturedVertex(&render_buffer[out++][0], r2f, g2f, b2f, a2f, fvec[k2]);
+                    emit(k0, j == 1, i);
+                    emit(k1, j == 0, i);
+                    emit(k2, j == 1, i + 1);
                 }
 
                 if (clip[k1] && clip[k3] && clip[k2])
                 {
-                    EffectWriteUntexturedVertex(&render_buffer[out++][0], r1f, g1f, b1f, a1f, fvec[k1]);
-                    EffectWriteUntexturedVertex(&render_buffer[out++][0], r3f, g3f, b3f, a3f, fvec[k3]);
-                    EffectWriteUntexturedVertex(&render_buffer[out++][0], r2f, g2f, b2f, a2f, fvec[k2]);
+                    emit(k1, j == 0, i);
+                    emit(k3, j == 0, i + 1);
+                    emit(k2, j == 1, i + 1);
                 }
             }
         }
@@ -7525,7 +7826,9 @@ void DrawNewPerticleSub(int num, sceVu0FVECTOR *pos, u_char r1, u_char g1, u_cha
         }
     }
 
+#ifndef __vita__
     pbuf[n].ui32[0] = ndpkt + DMAend - n - 1;
+#endif
 }
 
 void SetEneFace(EFFECT_CONT *ec)
@@ -7654,6 +7957,7 @@ void SetEneFace(EFFECT_CONT *ec)
         }
     }
 
+#ifndef __vita__
     Reserve2DPacket(0x1000);
 
     bak = ndpkt;
@@ -7711,6 +8015,7 @@ void SetEneFace(EFFECT_CONT *ec)
         }
     }
 
+#endif
     {
         static const int tri[6] = {0, 1, 2, 1, 3, 2};
         float render_buffer[16 * 6][12];
@@ -7748,7 +8053,9 @@ void SetEneFace(EFFECT_CONT *ec)
         }
     }
 
+#ifndef __vita__
     pbuf[bak].ui32[0] = ndpkt + DMAend - bak - 1;
+#endif
 }
 
 void SetSpirit(EFFECT_CONT *ec)
@@ -7850,6 +8157,10 @@ void SetSpirit(EFFECT_CONT *ec)
 
 void SetFaceSpirit(EFFECT_CONT *ec)
 {
+#ifdef __vita__
+    if (MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GHOST))
+        return;
+#endif
     float mr;
     float mg;
     float mb;
@@ -8023,7 +8334,9 @@ void SetFaceSpirit(EFFECT_CONT *ec)
         sceVu0TransMatrix(wlm, wlm, wpos);
         sceVu0MulMatrix(slm, SgWSMtx, wlm);
         sceVu0MulMatrix(gl_slm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
+#ifndef __vita__
         sceVu0RotTransPersN(ivec[n], slm, ppos, 4, 0);
+#endif
         sceVu0RotTransPersNF(gl_pos[n], gl_slm, ppos, 4, 0);
 
         clip[n] = 0;
@@ -8063,7 +8376,9 @@ void SetFaceSpirit(EFFECT_CONT *ec)
     sceVu0TransMatrix(wlm, wlm, wpos);
     sceVu0MulMatrix(slm, SgWSMtx, wlm);
     sceVu0MulMatrix(gl_slm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
+#ifndef __vita__
     sceVu0RotTransPersN(ivecb, slm, ppos, 4, 0);
+#endif
     sceVu0RotTransPersNF(gl_posb, gl_slm, ppos, 4, 0);
     sceVu0RotTransPers(ivclip, slm, zero, 0);
 
@@ -8088,6 +8403,7 @@ void SetFaceSpirit(EFFECT_CONT *ec)
     tw = effdat[24].w * 16;
     tx0 = effdat[24].tex0;
 
+#ifndef __vita__
     Reserve2DPacket(0x1000);
 
     bak = ndpkt;
@@ -8175,6 +8491,7 @@ void SetFaceSpirit(EFFECT_CONT *ec)
         }
     }
 
+#endif
     {
         static const int tri[6] = {0, 1, 2, 1, 3, 2};
         float render_buffer[(24 + 1) * 6][12];
@@ -8237,7 +8554,9 @@ void SetFaceSpirit(EFFECT_CONT *ec)
         }
     }
 
+#ifndef __vita__
     pbuf[bak].ui32[0] = ndpkt + DMAend - bak - 1;
+#endif
 
     ec->cnt = num;
     ec->max = top;

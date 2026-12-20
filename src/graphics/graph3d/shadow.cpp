@@ -1,6 +1,7 @@
 #include "mikupan/mikupan_region.h"
 #include "shadow.h"
 #include "common.h"
+#include "enums.h"
 #include "typedefs.h"
 
 #include "ee/eestruct.h"
@@ -10,11 +11,16 @@
 #include "graphics/graph3d/libsg.h"
 #include "graphics/graph3d/sgdma.h"
 #include "graphics/graph3d/sgsu.h"
+#include "graphics/graph3d/sg_skin_inline.h"
 #include "graphics/graph3d/sgsup.h"
 // #include "graphics/graph3d/sgsu.h" // LoadSgProg, _SetLWMatrix0, _SetLWMatrix1 should be undeclared
 #include "graphics/graph3d/sgcam.h"
 
 #include "graphics/graph3d/sglib.h"
+#include "graphics/graph3d/gra3d.h"
+#include "ingame/event/ev_main.h"
+#include "main/gamemain.h"
+#include "main/glob.h"
 
 #define SCRATCHPAD ((u_char *) ps2_virtual_scratchpad)
 
@@ -25,6 +31,12 @@ MIKUPAN_NAMESPACE_END
 #include "mikupan/mikupan_memory.h"
 #include "mikupan/gameplay/mikupan_graph3d_compat.h"
 #include "mikupan/rendering/mikupan_renderer.h"
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+#include "mikupan/rendering/mikupan_profiler.h"
+#endif
+#include "mikupan/mikupan_config.h"
+#include <limits.h>
+#include <string.h>
 #include <math.h>
 MIKUPAN_NAMESPACE_BEGIN
 
@@ -271,6 +283,9 @@ void GetInverseMatrix(sceVu0FMATRIX inv, sceVu0FMATRIX org)
 
 void SetVU1HeaderShadow()
 {
+#if MIKUPAN_VITA_HARDWARE
+    return;
+#else
     sceVu0FVECTOR *svec;
     sceVu0FVECTOR *dvec;
     int i;
@@ -285,6 +300,7 @@ void SetVU1HeaderShadow()
 
     AppendDmaBuffer(26);
     FlushModel(0);
+#endif
 }
 
 static void _CalcWeightedVertexSM(sceVu0FVECTOR dp, sceVu0FVECTOR *v)
@@ -300,9 +316,9 @@ static void _CalcWeightedVertexBufferSM(sceVu0FVECTOR dp, sceVu0FVECTOR *v)
 
 static sceVu0FVECTOR *GetShadowVuvnHostPointer(u_int ps2_addr, int index, int vtype)
 {
-    int64_t host_addr = MikuPan_GetHostAddress((int) ps2_addr);
+    void *host_addr = SgSkinHostPtr(ps2_addr);
 
-    if (host_addr == 0 || host_addr == -1)
+    if (!host_addr || host_addr == (void *)(intptr_t)-1)
     {
         static int logged = 0;
         if (logged < 16)
@@ -353,9 +369,29 @@ void CalcVertexBufferShadow(u_int *prim)
     //vps = lphead->pWeightedVertex;
     vps = (sceVu0FVECTOR *)MikuPan_GetHostPointer(lphead->pWeightedVertex);
     vpd = vertex_buffer;
+    MikuPan_SgInvalidateVnBuffer();
+#if MIKUPAN_VITA_HARDWARE
+    const bool use_neon = MikuPan_VertexNeonMatchesScalar();
+#endif
 
     for (i = 0; i < vli->list_num; i++)
     {
+#if MIKUPAN_VITA_HARDWARE
+        if (use_neon)
+        {
+            const auto &list = vli->lists[i];
+            SgSkinCalcList<false>(vpd, vps, list.vIdx, lcp[list.cn0].lwmtx, lcp[list.cn1].lwmtx);
+            vpd += list.vIdx;
+            vps += 2 * list.vIdx;
+            // Only the final matrix pair is visible to subsequent packets.
+            if (i + 1 == vli->list_num)
+            {
+                _SetLWMatrix0(lcp[list.cn0].lwmtx);
+                _SetLWMatrix1(lcp[list.cn1].lwmtx);
+            }
+            continue;
+        }
+#endif
         _SetLWMatrix0(lcp[vli->lists[i].cn0].lwmtx);
         _SetLWMatrix1(lcp[vli->lists[i].cn1].lwmtx);
 
@@ -378,6 +414,11 @@ u_int *SetVUVNDataShadowModel(u_int *prim)
     vh = (VUVN_PRIM *) &prim[2];
     vp = (sceVu0FVECTOR *) getObjWrk();
 
+#if MIKUPAN_VITA_HARDWARE
+    // The native paths consume only the payload, never the two VIF rows.
+    if (vh->vnum <= 0 || 2 + vh->vnum > model_buffer_size - sbuffer_p)
+        return NULL;
+#else
     ((u_int *) &vp[0])[0] = 0x1000404;
     ((u_int *) &vp[0])[1] = 0x6C018000;
     ((u_int *) &vp[0])[2] = prim[8];
@@ -387,6 +428,7 @@ u_int *SetVUVNDataShadowModel(u_int *prim)
     ((u_int *) &vp[1])[1] = prim[11];
     ((u_int *) &vp[1])[2] = 0x1000102;
     ((u_int *) &vp[1])[3] = (*(short *) &prim[2] << 0x10) | 0x6c008001;
+#endif
 
     prim = &prim[12];
     vp = vp + 2;
@@ -473,6 +515,26 @@ static float *GetPreparedShadowPositions(u_int *vuvn_prim, u_int *write_p)
     return (float *) (write_p - ((int) vh->vnum * 4));
 }
 
+#if MIKUPAN_VITA_HARDWARE
+void MikuPan_SetShadowSilhouetteBatch(bool enabled);
+void MikuPan_FlushShadowSilhouettes();
+
+// The textured caster retains its UVs, alpha test and model transform.
+// POSITION4_NORMAL4_UV2 steps by two vec4s, while the shadow gather emits
+// one. Expand backwards in object work so it never samples alternate
+// positions or reads past the gathered payload. Normals are unused.
+static bool ExpandTexturedCaster(float *positions, int count, int available)
+{
+    if (count <= 0 || count > available / 2) return false;
+    for (int i = count - 1; i >= 0; --i)
+    {
+        if (i) memcpy(positions + 8 * i, positions + 4 * i, sizeof(float[4]));
+        memset(positions + 8 * i + 4, 0, sizeof(float[4]));
+    }
+    return true;
+}
+#endif
+
 void ShadowModelMesh(u_int *prim)
 {
     int mtype;
@@ -485,7 +547,12 @@ void ShadowModelMesh(u_int *prim)
     mtype = ((u_char *) prim)[13];
     MikuPan_ShadowDebugRecordCasterMeshType(mtype);
 
-    switch (mtype & (0x1 | 0x2 | 0x10 | 0x40 | 0x80))
+    const int kind = mtype & (0x1 | 0x2 | 0x10 | 0x40 | 0x80);
+#if MIKUPAN_VITA_HARDWARE
+    // Textured and inline casters keep their own material, stride and transform.
+    if (kind != 0) MikuPan_FlushShadowSilhouettes();
+#endif
+    switch (kind)
     {
         case 0:
             read_p = SetVUVNDataShadowModel(vuvnprim);
@@ -499,6 +566,7 @@ void ShadowModelMesh(u_int *prim)
                 MikuPan_RenderShadowSilhouettePrepared(vuvnprim, prim, GetPreparedShadowPositions(vuvnprim, read_p));
             }
 
+#if !MIKUPAN_VITA_HARDWARE
             read_p[0] = 0x14000000 | ((u_int) SHADOWDRAWTYPE0 >> 3);
             read_p[1] = 0x17000000;
             read_p[2] = 0x11000000;
@@ -507,6 +575,7 @@ void ShadowModelMesh(u_int *prim)
             AppendDmaTag((u_int) &prim[4], prim[2]);
             AppendDmaBuffer(tmp[4] + 3);
             FlushModel(0);
+#endif
             break;
         case 2:
             //mesh_read_p = SetVUVNData(vuvnprim);
@@ -519,11 +588,16 @@ void ShadowModelMesh(u_int *prim)
 
             if (MikuPan_IsShadowEnabled())
             {
+                float *positions = GetPreparedShadowPositions(vuvnprim, read_p);
+#if MIKUPAN_VITA_HARDWARE
+                if (!ExpandTexturedCaster(positions, tmp[4], model_buffer_size - sbuffer_p - 2))
+                    break;
+#endif
                 MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER *) vuvnprim,
-                    (SGDPROCUNITHEADER *) prim,
-                    GetPreparedShadowPositions(vuvnprim, read_p));
+                    (SGDPROCUNITHEADER *) prim, positions);
             }
 
+#if !MIKUPAN_VITA_HARDWARE
             read_p[0] = 0x14000000 | ((u_int) SHADOWDRAWTYPE2 >> 3);
             read_p[1] = 0x17000000;
             read_p[2] = 0x11000000;
@@ -532,6 +606,7 @@ void ShadowModelMesh(u_int *prim)
             AppendDmaTag((u_int) &prim[4], prim[2]);
             AppendDmaBuffer(tmp[4] + 3);
             FlushModel(0);
+#endif
             break;
         case 0x80:
             if (MikuPan_IsShadowEnabled())
@@ -539,6 +614,7 @@ void ShadowModelMesh(u_int *prim)
                 MikuPan_RenderShadowSilhouette0x80(vuvnprim, prim);
             }
 
+#if !MIKUPAN_VITA_HARDWARE
             AppendDmaTag((u_int) &prim[4], prim[2]);
             AppendDmaTag((u_int) & ((u_char *) vuvnprim)[16],
                          ((u_char *) vuvnprim)[12]);
@@ -551,6 +627,7 @@ void ShadowModelMesh(u_int *prim)
 
             AppendDmaBuffer(1);
             FlushModel(0);
+#endif
             break;
         case 0x82:
             if (MikuPan_IsShadowEnabled())
@@ -558,6 +635,7 @@ void ShadowModelMesh(u_int *prim)
                 MikuPan_RenderMeshType0x82(vuvnprim, prim);
             }
 
+#if !MIKUPAN_VITA_HARDWARE
             AppendDmaTag((u_int) & ((u_char *) vuvnprim)[16],
                          ((u_char *) vuvnprim)[12]);
             AppendDmaTag((u_int) &prim[4], prim[2]);
@@ -571,6 +649,7 @@ void ShadowModelMesh(u_int *prim)
 
             AppendDmaBuffer(1);
             FlushModel(0);
+#endif
             break;
     }
 }
@@ -599,6 +678,7 @@ void DrawShadowModelPrim(u_int *prim)
                 {
                     CalcVertexBufferShadow(prim);
 
+#if !MIKUPAN_VITA_HARDWARE
                     read_p = (u_int *) getObjWrk();
 
                     read_p[0] = 0;
@@ -608,14 +688,20 @@ void DrawShadowModelPrim(u_int *prim)
 
                     Vu0CopyMatrix(*(sceVu0FMATRIX *) &read_p[4], SgWSMtx);
                     AppendDmaBuffer(5);
+#endif
                 }
                 break;
             case 4:
-                read_p = (u_int *) getObjWrk();
                 if (MikuPan_IsShadowEnabled())
                 {
+#if MIKUPAN_VITA_HARDWARE
+                    MikuPan_FlushShadowSilhouettes();
+#endif
                     MikuPan_SetModelTransformMatrix(lcp[prim[2]].lwmtx);
                 }
+
+#if !MIKUPAN_VITA_HARDWARE
+                read_p = (u_int *) getObjWrk();
 
                 read_p[0] = 0;
                 read_p[1] = 0;
@@ -625,6 +711,7 @@ void DrawShadowModelPrim(u_int *prim)
                 _MulMatrix(*(sceVu0FMATRIX *) &read_p[4], SgWSMtx,
                            lcp[prim[2]].lwmtx);
                 AppendDmaBuffer(5);
+#endif
                 break;
         }
 
@@ -635,6 +722,9 @@ void DrawShadowModelPrim(u_int *prim)
 
 void SetUpShadowModel()
 {
+#if MIKUPAN_VITA_HARDWARE
+    return;
+#else
     u_int *datap;
 
     LoadSgProg(3);
@@ -684,6 +774,7 @@ void SetUpShadowModel()
     ((float *) datap)[7] = 0.0f;
 
     AppendDmaBuffer(2);
+#endif
 }
 
 void DrawShadowModel(void *sgd_top, int pnum)
@@ -710,6 +801,9 @@ void DrawShadowModel(void *sgd_top, int pnum)
 
     SetUpShadowModel();
 
+#if MIKUPAN_VITA_HARDWARE
+    MikuPan_SetShadowSilhouetteBatch(true);
+#endif
     if (pnum < 0)
     {
         //SgSortPreProcess((u_int *) pk[0]);
@@ -731,9 +825,12 @@ void DrawShadowModel(void *sgd_top, int pnum)
         //DrawShadowModelPrim((u_int *) pk[pnum]);
         DrawShadowModelPrim(GetTopProcUnitHeaderPtr(hs, pnum));
     }
+#if MIKUPAN_VITA_HARDWARE
+    MikuPan_SetShadowSilhouetteBatch(false);
+#endif
 }
 
-void ShadowMeshDataVU(u_int *prim)
+static void ShadowMeshNode(u_int *prim, int *remaining)
 {
     int mtype;
     u_int *datap;
@@ -750,10 +847,11 @@ void ShadowMeshDataVU(u_int *prim)
         case 0x32:
             if (MikuPan_IsShadowReceiverPassActive())
             {
-                MikuPan_RenderMeshType0x32((SGDPROCUNITHEADER *)vuvnprim,
-                                           (SGDPROCUNITHEADER *)prim);
+                MikuPan_RenderPresetNode((SGDPROCUNITHEADER *)vuvnprim,
+                                         (SGDPROCUNITHEADER *)prim, remaining);
             }
 
+#if !MIKUPAN_VITA_HARDWARE
             AppendDmaTag((u_int) & ((u_char *) vuvnprim)[16],
                          ((u_char *) vuvnprim)[12]);
             AppendDmaTag((u_int) &prim[8], prim[2]);
@@ -777,10 +875,16 @@ void ShadowMeshDataVU(u_int *prim)
 
             AppendDmaBuffer(1);
             FlushModel(0);
+#endif
     }
 }
 
 
+
+void ShadowMeshDataVU(u_int *prim)
+{
+    ShadowMeshNode(prim, nullptr);
+}
 
 // Very similar to sgcam.c's ClipCheck
 int ClipCheckShadow(sceVu0FMATRIX vec, sceVu0FVECTOR cul)
@@ -985,14 +1089,13 @@ int CheckBoundingBoxShadowTrace(sceVu0FMATRIX lwmtx, sceVu0FVECTOR *tmpv,
     _SetMulMatrix(CullingMatrix, lwmtx);
 
     clip = 0x2a;
-    clip &= ShadowBoundClip(((sceVu0FVECTOR *) &SCRATCHPAD[0x7a0])[0], tmpv[0]);
-    clip &= ShadowBoundClip(((sceVu0FVECTOR *) &SCRATCHPAD[0x7b0])[0], tmpv[1]);
-    clip &= ShadowBoundClip(((sceVu0FVECTOR *) &SCRATCHPAD[0x7c0])[0], tmpv[2]);
-    clip &= ShadowBoundClip(((sceVu0FVECTOR *) &SCRATCHPAD[0x7d0])[0], tmpv[3]);
-    clip &= ShadowBoundClip(((sceVu0FVECTOR *) &SCRATCHPAD[0x7e0])[0], tmpv[4]);
-    clip &= ShadowBoundClip(((sceVu0FVECTOR *) &SCRATCHPAD[0x7f0])[0], tmpv[5]);
-    clip &= ShadowBoundClip(((sceVu0FVECTOR *) &SCRATCHPAD[0x800])[0], tmpv[6]);
-    clip &= ShadowBoundClip(((sceVu0FVECTOR *) &SCRATCHPAD[0x810])[0], tmpv[7]);
+    // The second test rewrites its own corners before the edge tests. Once
+    // the common mask is empty, the remaining first-pass corners are dead.
+    for (i = 0; i < 8 && clip; ++i)
+    {
+        sceVu0FVECTOR corner;
+        clip &= ShadowBoundClip(corner, tmpv[i]);
+    }
 
     if (clip != 0)
     {
@@ -1018,6 +1121,13 @@ int CheckBoundingBoxShadowTrace(sceVu0FMATRIX lwmtx, sceVu0FVECTOR *tmpv,
 
         clip0 = clip0 & clip;
         clip1 = clip1 | clip;
+#if MIKUPAN_VITA_HARDWARE
+        // AND cannot regain a common side and OR cannot lose a side. Once
+        // both are final, neither rejection nor the scratch edge tests below
+        // are possible, even for a large room block with no corner inside.
+        if (clip0 == 0 && clip1 == 0xf)
+            return 1;
+#endif
     }
 
     if (clip0 != 0)
@@ -1043,12 +1153,64 @@ int CheckBoundingBoxShadowTrace(sceVu0FMATRIX lwmtx, sceVu0FVECTOR *tmpv,
     return 1;
 }
 
+#if MIKUPAN_VITA_HARDWARE
+// The deferred map may use an earlier pose. Test the actual orthographic
+// projector from shadow_recv_v, independent of the legacy IPMatrix above.
+static bool ShadowReceiverOutside(const sceVu0FVECTOR *box, const sceVu0FVECTOR *model,
+                                  const float *projector)
+{
+    if (!projector || model[0][3] != 0 || model[1][3] != 0 ||
+        model[2][3] != 0 || model[3][3] != 1 || projector[3] != 0 ||
+        projector[7] != 0 || projector[11] != 0 || projector[15] != 1)
+        return false;
+
+    unsigned common = 0x3f;
+    for (int i = 0; i < 8 && common; ++i)
+    {
+        // The shader supplies local w=1. Fail open on malformed packets.
+        const float *v = box[i];
+        if (!isfinite(v[3]))
+            return false;
+        float world[3];
+        for (int j = 0; j < 3; ++j)
+            world[j] = v[0] * model[0][j] + v[1] * model[1][j] +
+                       v[2] * model[2][j] + model[3][j];
+
+        unsigned outside = 0;
+        for (int j = 0; j < 3; ++j)
+        {
+            const float x = world[0] * projector[j];
+            const float y = world[1] * projector[4 + j];
+            const float z = world[2] * projector[8 + j];
+            const float t = projector[12 + j];
+            const float clip = x + y + z + t;
+            if (!isfinite(clip))
+                return false;
+            // Pad the inclusive clip planes for interpolation and cancellation
+            // of world translations. The Y flip leaves these limits unchanged.
+            const float limit = 1.002f + 0.000004f * (fabsf(x) + fabsf(y) + fabsf(z) + fabsf(t));
+            if (clip < -limit) outside |= 1u << (2 * j);
+            if (clip >  limit) outside |= 2u << (2 * j);
+        }
+        common &= outside;
+    }
+    return common != 0;
+}
+#endif
+
 int CheckBoundingBoxShadow(u_int *prim)
 {
     if (CheckBoundingBoxShadowTrace(lcp[prim[2]].lwmtx,
                                     (sceVu0FVECTOR *) &prim[4], ndirection)
         != 0)
     {
+#if MIKUPAN_VITA_HARDWARE
+        if (MikuPan_IsShadowReceiverPassActive() && !MikuPan_IsShadowInspectEnabled() &&
+            !MikuPan_IsShadowReceiverDebugViewEnabled() &&
+            ShadowReceiverOutside((sceVu0FVECTOR *)&prim[4], lcp[prim[2]].lwmtx,
+                                  MikuPan_GetShadowMatrix()))
+            return 0;
+#endif
         edge_check = lcp[prim[2]].edge_check;
 
         return 1;
@@ -1059,6 +1221,7 @@ int CheckBoundingBoxShadow(u_int *prim)
 
 void AssignShadowPrim(u_int *prim)
 {
+    int remaining = 0;
     int i;
     int cn;
     sceVu0FVECTOR tmpvec = {0};
@@ -1076,7 +1239,7 @@ void AssignShadowPrim(u_int *prim)
                 vuvnprim = prim;
                 break;
             case 1:
-                ShadowMeshDataVU(prim);
+                ShadowMeshNode(prim, &remaining);
                 break;
             case 3:
                 // do nothing
@@ -1093,6 +1256,8 @@ void AssignShadowPrim(u_int *prim)
                     MikuPan_SetModelTransformMatrix(lcp[cn].lwmtx);
                 }
 
+#if !MIKUPAN_VITA_HARDWARE
+                // Only the PS2 VU header consumes these scratch matrices.
                 if (ccahe.cache_on == 1 && ccahe.edge_check == edge_check)
                 {
                     for (i = 0; i < 4; i++)
@@ -1140,6 +1305,7 @@ void AssignShadowPrim(u_int *prim)
 
                     SetVU1HeaderShadow();
                 }
+#endif
                 break;
             case 0xFF:
                 // dummy case
@@ -1258,6 +1424,11 @@ void AssignShadow(void *sgd_top, int except_num)
 
 void SetUpShadow(ShadowHandle *shandle)
 {
+#if MIKUPAN_VITA_HARDWARE
+    // Preserve the SG program transition. GXM sets its own texture, blend
+    // and depth state in MikuPan_BeginShadowReceiverPass.
+    LoadSgProg(3);
+#else
     u_int *datap;
     dword *base;
     static sceDmaTag tag[2][3];
@@ -1343,6 +1514,7 @@ void SetUpShadow(ShadowHandle *shandle)
 
     Vu0CopyVector(*(sceVu0FVECTOR *) shadow_col,
                   *(sceVu0FVECTOR *) &shandle->color);
+#endif
 }
 
 void ClearShadowFrame()
@@ -1617,6 +1789,13 @@ void CalcShadowMatrix(ShadowHandle *shandle, sceVu0FVECTOR center, float ax,
 
     MikuPan_BeginShadowReceiverPass();
 
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+    if (!MikuPan_IsShadowReceiverPassActive())
+    {
+        MikuPan_EndShadowReceiverPass();
+        return;
+    }
+#endif
     for (i = 0; i < shandle->search_num; i++)
     {
         if (shandle->search_model[i] != shandle->source_model)
@@ -1628,36 +1807,22 @@ void CalcShadowMatrix(ShadowHandle *shandle, sceVu0FVECTOR center, float ax,
     MikuPan_EndShadowReceiverPass();
 }
 
-static void _ftoi0(int *out, float *in)
-{
-    out[0] = (int)in[0];
-    out[1] = (int)in[1];
-    out[2] = (int)in[2];
-    out[3] = (int)in[3];
-}
-
 void CalcShadowHeight(sceVu0FVECTOR *bbox)
 {
     int tmp;
     sceVu0FVECTOR tmpvec;
-    sceVu0IVECTOR itmp;
     float scale;
 
     sceVu0SubVector(tmpvec, bbox[0], bbox[7]);
     sceVu0MulVector(tmpvec, tmpvec, tmpvec);
 
     scale = SgSqrtf(tmpvec[0] + tmpvec[1] + tmpvec[2]);
-    tmpvec[0] = scale / shadowtex.fund_scale + 0.5f;
+    // The title room can draw before SetShadowFundamentScale. Use the
+    // minimum tile then, and only convert the dimension we actually need.
+    const float tiles = shadowtex.fund_scale > 0.0f ? scale / shadowtex.fund_scale + 0.5f : 1.0f;
+    tmp = (tiles >= 1.0f && tiles < (float)(INT_MAX / 64)) ? (int)tiles : 1;
 
-    _ftoi0(itmp, tmpvec);
-
-    tmp = itmp[0];
-
-    if (tmp < 1)
-    {
-        tmp = 1;
-    }
-    else if (tmp == 3)
+    if (tmp == 3)
     {
         tmp = 4;
     }
@@ -1820,8 +1985,34 @@ void SetShadowCamera(float *center, sceVu0FVECTOR *bbox, SgCOORDUNIT *cp)
     Vu0CopyMatrix(CullingMatrix, tmpmat);
 }
 
-void DrawShadow(ShadowHandle *shandle, EnvFuncCallback env_func)
+#ifdef __vita__
+// This snapshot describes the contents of the single shadow target. Only a
+// successful player raster may advance it, even when DrawGirl arms a new pose.
+static constexpr unsigned int PLAYER_SHADOW_MAX_BONES = 64;
+static struct
 {
+    int valid;
+    HeaderSection *shadow_model;
+    int msn_no;
+    int room_no;
+    unsigned int blocks;
+    sceVu0FMATRIX lwmtx[PLAYER_SHADOW_MAX_BONES];
+    unsigned int coord_count;
+    sceVu0FVECTOR bbox[8];
+    float ndirection[3];
+    unsigned int raster_seq;
+} player_shadow_cache;
+#endif
+
+static void DrawShadowInternal(ShadowHandle *shandle, EnvFuncCallback env_func,
+                              int use_deferred_caster)
+{
+#ifdef __vita__
+    // DrawGirl already saved the pose. Only the visible tick needs a
+    // projector, a silhouette or a receiver traversal.
+    if (use_deferred_caster && mikupan_hidden_game_tick)
+        return;
+#endif
     SgCOORDUNIT oldcoord;
     sceVu0FMATRIX tmpmat;
     sceVu0FMATRIX quat;
@@ -1843,19 +2034,51 @@ void DrawShadow(ShadowHandle *shandle, EnvFuncCallback env_func)
         shadowtex.width_p, shadowtex.height_p, 1, SCE_GS_MODULATE,
         shadowtex.addr >> 6, SCE_GS_PSMCT32, 0, 0, 1);
 
-    SetShadowEnvironment();
+    int use_precast_caster = 0;
+#ifdef __vita__
+    if (MikuPan_IsShadowEnabled() && use_deferred_caster &&
+        MikuPan_ShadowCasterDeferred() && MikuPan_ShadowCasterTake())
+    {
+        use_precast_caster = 1;
+    }
+#endif
+
+    if (!use_precast_caster)
+    {
+        SetShadowEnvironment();
+    }
 
     if (MikuPan_IsShadowEnabled())
     {
         MikuPan_ApplyShadowStrengthFromPs2Alpha(shandle->color[3]);
 
-        // scamera.wcv is a PS2 GS-space matrix and is not a valid GL clip
-        // transform. Build the projector's world->clip matrix in GL conventions
-        // (cglm ortho * lookat, NDC [-1,1]) from world-space inputs instead.
-        MikuPan_BeginShadowPass(
-            MikuPan_ComputeShadowClipView((float *)center, ndirection, (float *)wbbox));
-        DrawShadowModel(hs, shandle->smodel_num);
-        MikuPan_EndShadowPass();
+        if (use_precast_caster)
+        {
+            /*
+             * Opt-in Vita player shadow. MikuPan_ShadowPlayerCasterPrePass()
+             * already rasterised this caster before the frame's scene pass
+             * existed, and its EndShadowPass() left uShadowMatrix,
+             * uShadowStrength and the silhouette map bound for the receiver
+             * traversal below. Do not rebuild the projector here: the map was
+             * fitted with the previous tick's box, and sampling it with a
+             * different matrix would smear the silhouette.
+             */
+        }
+        else
+        {
+#ifdef __vita__
+            // An inline caster overwrites the same target as the pre-pass.
+            player_shadow_cache.valid = 0;
+            (void) MikuPan_ShadowCasterTake();
+#endif
+            // scamera.wcv is a PS2 GS-space matrix and is not a valid GL clip
+            // transform. Build the projector's world->clip matrix in GL conventions
+            // (cglm ortho * lookat, NDC [-1,1]) from world-space inputs instead.
+            MikuPan_BeginShadowPass(
+                MikuPan_ComputeShadowClipView((float *)center, ndirection, (float *)wbbox));
+            DrawShadowModel(hs, shandle->smodel_num);
+            MikuPan_EndShadowPass();
+        }
     }
 #ifndef __vita__
     else
@@ -1871,6 +2094,337 @@ void DrawShadow(ShadowHandle *shandle, EnvFuncCallback env_func)
     env_func();
 
     CalcShadowMatrix(shandle, center, scamera.ax, scamera.ay);
+}
+
+void DrawShadow(ShadowHandle *shandle, EnvFuncCallback env_func)
+{
+    DrawShadowInternal(shandle, env_func, 0);
+}
+
+void DrawShadowPlayer(ShadowHandle *shandle, EnvFuncCallback env_func)
+{
+    /* The only caller whose caster can already be in the map: Miku's, drawn by
+     * MikuPan_ShadowPlayerCasterPrePass() before the frame's scene pass. */
+    DrawShadowInternal(shandle, env_func, 1);
+}
+
+/*
+ * Opt-in Vita dynamic shadows: the player's caster pass.
+ *
+ * The PS2 engine draws each caster and then immediately re-emits the room as
+ * receiver geometry, which the GXM backend turns into a mid-frame scene split.
+ * At 960x544 RGBA8 + S8D24 that split stores and reloads ~8.4 MB of tiles, so
+ * nine casters per frame cost more than the whole 33 ms frame budget.
+ *
+ * A silhouette only needs one target: the map. The receivers are the room,
+ * which is already on screen. So the caster can run before the frame's scene
+ * pass even exists, and the receiver decals are drawn later, inside the scene,
+ * with no target change at all. That is what this pair does:
+ *
+ *   ShadowRememberPlayerCaster() - DrawGirl hands over what the pass needs.
+ *   MikuPan_ShadowPlayerCasterPrePass() - runs at the start of the visible
+ *     tick, one 16/64 KiB load+store instead of a scene split.
+ *
+ * Use the preceding tick's pose (the hidden tick at 30 FPS or the previous
+ * frame at 60 FPS) and sample with the same matrix that rasterised it.
+ */
+typedef struct
+{
+    int valid;
+    void *shadow_model;
+    int msn_no;
+    int room_no;
+    sceVu0FVECTOR bbox[8];
+    sceVu0FVECTOR direction;
+    int color[4];
+} PlayerShadowCaster;
+
+static PlayerShadowCaster player_caster;
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+static unsigned int hidden_caster_ticks;
+#endif
+
+void ShadowForgetPlayerCaster(void)
+{
+#ifdef __vita__
+    player_shadow_cache.valid = 0;
+#endif
+    player_caster.valid = 0;
+    player_caster.shadow_model = NULL;
+    (void) MikuPan_ShadowCasterTake(); // A reload can also follow the pre-pass.
+}
+
+void ShadowRememberPlayerCaster(void *shadow_model, sceVu0FVECTOR *bbox,
+                                sceVu0FVECTOR direction, const int *color)
+{
+    int i;
+
+    if (!MikuPan_ShadowCasterDeferred() || shadow_model == NULL || bbox == NULL)
+    {
+        player_caster.valid = 0;
+        return;
+    }
+
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+    // gra3dDraw increments disp_frame_counter on both ticks. Only subtract
+    // catch-up ticks that supplied this player pose, never an unexplained gap.
+    if (mikupan_hidden_game_tick) ++hidden_caster_ticks;
+#endif
+    player_caster.shadow_model = shadow_model;
+    player_caster.msn_no = (int) ingame_wrk.msn_no;
+    player_caster.room_no = (int) map_wrk.now_room;
+
+    for (i = 0; i < 8; i++)
+    {
+        Vu0CopyVector(player_caster.bbox[i], bbox[i]);
+    }
+
+    Vu0CopyVector(player_caster.direction, direction);
+
+    for (i = 0; i < 4; i++)
+    {
+        player_caster.color[i] = color != NULL ? color[i] : 0;
+    }
+
+    player_caster.valid = 1;
+}
+
+#ifdef __vita__
+static bool ShadowRootAxisStable(const float *a, const float *b)
+{
+    if (memcmp(a, b, 3 * sizeof(float)) == 0)
+        return isfinite(a[0]) && isfinite(a[1]) && isfinite(a[2]);
+    float dot = 0, aa = 0, bb = 0;
+    for (int k = 0; k < 3; ++k)
+    {
+        dot += a[k] * b[k];
+        aa += a[k] * a[k];
+        bb += b[k] * b[k];
+    }
+    // Player matrices may include a uniform model scale.
+    return isfinite(dot) && dot > 0.995f * sqrtf(aa * bb);
+}
+
+static bool ShadowCanReusePlayerCaster(const HeaderSection *hs, const SgCOORDUNIT *cp,
+                                        unsigned int coord_count, unsigned int prepass_seq)
+{
+    const auto &cache = player_shadow_cache;
+    if (!coord_count || coord_count > PLAYER_SHADOW_MAX_BONES || cache.coord_count != coord_count ||
+        !cache.valid || cache.shadow_model != hs || cache.msn_no != player_caster.msn_no ||
+        cache.room_no != player_caster.room_no || cache.blocks != hs->blocks ||
+        memcmp(cache.bbox, player_caster.bbox, sizeof(cache.bbox)) != 0)
+    {
+        return false;
+    }
+
+    // Exact poses can keep the same map indefinitely in either frame mode.
+    if (memcmp(cache.ndirection, ndirection, sizeof(cache.ndirection)) == 0)
+    {
+        unsigned int i = 0;
+        while (i < coord_count && memcmp(cache.lwmtx[i], cp[i].lwmtx, sizeof(cache.lwmtx[i])) == 0)
+        {
+            ++i;
+        }
+        if (i == coord_count)
+        {
+            return true;
+        }
+    }
+
+    // Allow gentle motion for just one visible pre-pass after rasterization.
+    if (mikupan_configuration.renderer.frame_rate_mode != MIKUPAN_FRAME_ADAPTIVE_60 ||
+        prepass_seq - cache.raster_seq != 1u ||
+        !ShadowRootAxisStable(cp[0].lwmtx[0], cache.lwmtx[0][0]) ||
+        !ShadowRootAxisStable(cp[0].lwmtx[2], cache.lwmtx[0][2]))
+    {
+        return false;
+    }
+    float dot = 0.0f;
+    for (int k = 0; k < 3; ++k)
+    {
+        if (!(fabsf(cp[0].lwmtx[3][k] - cache.lwmtx[0][3][k]) < 15.0f))
+        {
+            return false;
+        }
+        dot += ndirection[k] * cache.ndirection[k];
+    }
+    if (!isfinite(dot) || dot <= 0.995f) return false;
+
+    // A stationary root can hide a sudden animation change. Bound each
+    // changed joint's displacement and basis delta (including scale and
+    // handedness) relative to the pose actually rasterized.
+    for (unsigned int i = 0; i < coord_count; ++i)
+    {
+        const auto &now = cp[i].lwmtx;
+        const auto &old = cache.lwmtx[i];
+        if (!memcmp(now, old, sizeof(old))) continue;
+        for (int k = 0; k < 3; ++k)
+        {
+            if (i && !(fabsf(now[3][k] - old[3][k]) < 15.0f)) return false;
+            float delta = 0, scale = 0;
+            for (int j = 0; j < 3; ++j)
+            {
+                const float d = now[k][j] - old[k][j];
+                delta += d * d;
+                scale += old[k][j] * old[k][j];
+            }
+            if (!(delta <= 0.01f * scale) || !isfinite(scale)) return false;
+        }
+    }
+    return true;
+}
+
+static void ShadowSavePlayerCaster(HeaderSection *hs, const SgCOORDUNIT *cp,
+                                   unsigned int coord_count, unsigned int prepass_seq)
+{
+    auto &cache = player_shadow_cache;
+    cache.valid = 0;
+    if (!coord_count || coord_count > PLAYER_SHADOW_MAX_BONES)
+        return;
+    cache.coord_count = coord_count;
+    cache.shadow_model = hs;
+    cache.msn_no = player_caster.msn_no;
+    cache.room_no = player_caster.room_no;
+    cache.blocks = hs->blocks;
+    for (unsigned int i = 0; i < coord_count; ++i)
+        memcpy(cache.lwmtx[i], cp[i].lwmtx, sizeof(cache.lwmtx[i]));
+    memcpy(cache.bbox, player_caster.bbox, sizeof(cache.bbox));
+    memcpy(cache.ndirection, ndirection, sizeof(cache.ndirection));
+    cache.raster_seq = prepass_seq;
+    cache.valid = 1;
+}
+#endif
+
+int MikuPan_ShadowPlayerCasterPrePass(void)
+{
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+    MikuPan_VitaSectionScope shadow_pre(MIKUPAN_VITA_SECT_SHADOW_PRE);
+#endif
+#ifdef __vita__
+    if (!MikuPan_GetShadowTexture() || !MikuPan_GetShadowMatrix())
+    {
+        player_shadow_cache.valid = 0;
+    }
+#endif
+    HeaderSection *hs;
+    void *saved_sgd_top;
+    SgCOORDUNIT *saved_lcp;
+    int saved_blocksm;
+    PHEAD *saved_lphead;
+    sceVu0FVECTOR center;
+    int i;
+
+    if (!MikuPan_ShadowCasterDeferred() || !player_caster.valid)
+    {
+        (void) MikuPan_ShadowCasterTake();
+        return 0;
+    }
+
+    /* One pass per request: DrawGirl arms this again when it rebuilds the
+     * handle, so a frame that draws no player never repeats the pass. */
+    player_caster.valid = 0;
+
+    /* Guard against room/mission/mode/FMV transitions and hidden ticks so a
+     * stale pgirlshadow pointer from an earlier room or mode is never walked. */
+    if (sys_wrk.game_mode != GAME_MODE_INGAME || ev_wrk.movie_on != 0 ||
+        mikupan_hidden_game_tick || pgirlshadow == NULL ||
+        player_caster.shadow_model != (void *) pgirlshadow ||
+        player_caster.msn_no != (int) ingame_wrk.msn_no ||
+        player_caster.room_no != (int) map_wrk.now_room)
+    {
+        (void) MikuPan_ShadowCasterTake();
+        return 0;
+    }
+
+    hs = (HeaderSection *) player_caster.shadow_model;
+
+    if (hs == NULL)
+    {
+        (void) MikuPan_ShadowCasterTake();
+        return 0;
+    }
+
+    SgCOORDUNIT *cp = GetCoordP(hs);
+    if (!cp || !hs->blocks)
+    {
+        ShadowForgetPlayerCaster();
+        return 0;
+    }
+    _NormalizeVector(ndirection, player_caster.direction);
+    MikuPan_ApplyShadowStrengthFromPs2Alpha(player_caster.color[3]);
+#ifdef __vita__
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // PlayerAccessoryInit and SGDLoadInit redirect coordp to pgirlbase.
+    // SgMapUnit and CalcGirlCoord walk blocks - 1 coordinates (block 0
+    // carries the setup packet). Snapshot the owner, never the proxy length.
+    HeaderSection *owner = (HeaderSection *)pgirlbase;
+    if (!owner || !owner->coordp || owner->blocks <= 1 || GetCoordP(owner) != cp)
+    {
+        ShadowForgetPlayerCaster();
+        return 0;
+    }
+    const unsigned int coord_count = hs->blocks <= owner->blocks &&
+        hs->blocks <= PLAYER_SHADOW_MAX_BONES ? owner->blocks - 1 : 0;
+    const unsigned int prepass_seq = (unsigned int)disp_frame_counter - hidden_caster_ticks;
+#else
+    const unsigned int coord_count = hs->blocks;
+    static unsigned int prepass_seq;
+    ++prepass_seq;
+#endif
+    if (ShadowCanReusePlayerCaster(hs, cp, coord_count, prepass_seq))
+    {
+        MikuPan_ShadowReapplyCachedState();
+        MikuPan_ShadowCasterMarkReady();
+        return 1;
+    }
+    player_shadow_cache.valid = 0;
+#endif
+
+    /*
+     * The world-space caster box and its centre. SetShadowCamera() computes
+     * these too, but it also points nowcamera and the SG matrices at the
+     * projector; this pass runs before the scene exists and must leave both
+     * alone (the old PS2-side scamera/IPMatrix work is not used by the GXM
+     * silhouette or receiver shaders at all).
+     */
+    Vu0LoadMatrix(cp->lwmtx);
+
+    for (i = 0; i < 8; i++)
+    {
+        Vu0ApplyVectorInline(wbbox[i], player_caster.bbox[i]);
+    }
+
+    sceVu0AddVector(center, wbbox[0], wbbox[7]);
+    sceVu0ScaleVector(center, center, 0.5f);
+    center[3] = 1.0f;
+
+    /* Restore the SG coordinate and packet state before the visible tick. */
+    saved_sgd_top = sgd_top_addr;
+    saved_lcp = lcp;
+    saved_blocksm = blocksm;
+    saved_lphead = lphead;
+
+    MikuPan_BeginShadowPass(MikuPan_ComputeShadowClipView((float *) center,
+                                                          ndirection,
+                                                          (float *) wbbox));
+    DrawShadowModel(hs, -1);
+    MikuPan_EndShadowPass();
+
+    sgd_top_addr = saved_sgd_top;
+    lcp = saved_lcp;
+    blocksm = saved_blocksm;
+    lphead = saved_lphead;
+
+    if (MikuPan_GetShadowTexture() != 0 && MikuPan_GetShadowMatrix() != NULL)
+    {
+#ifdef __vita__
+        ShadowSavePlayerCaster(hs, cp, coord_count, prepass_seq);
+#endif
+        MikuPan_ShadowCasterMarkReady();
+        return 1;
+    }
+    (void) MikuPan_ShadowCasterTake();
+    return 0;
 }
 
 MIKUPAN_NAMESPACE_END

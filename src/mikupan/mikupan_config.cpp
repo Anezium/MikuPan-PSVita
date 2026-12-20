@@ -10,6 +10,13 @@
 #define MIKUPAN_CONFIG_MSAA_COUNT 4
 #define MIKUPAN_CONFIG_DEFAULT_MSAA_INDEX 3
 
+/* The 3D Resolution preset a fresh configuration starts with.
+ * CMake sets it for builds whose default should not be native; the
+ * live value stays a runtime setting in renderer.vita_render_res. */
+#ifndef MIKUPAN_VITA_RENDER_RES_DEFAULT
+#define MIKUPAN_VITA_RENDER_RES_DEFAULT MIKUPAN_VITA_RENDER_RES_NATIVE
+#endif
+
 
 MIKUPAN_NAMESPACE_BEGIN
 
@@ -28,7 +35,13 @@ MikuPan_Config mikupan_configuration = {
         0,
         0,
         1,
-        0,
+#ifdef __vita__
+        // Keep simulation at 60 ticks/s with a 30 Hz display target.
+        // An existing renderer.frame_rate_mode in the INI takes precedence.
+        MIKUPAN_FRAME_FULL_30,
+#else
+        MIKUPAN_FRAME_VARIABLE,
+#endif
         0,
         2,
         256,
@@ -54,7 +67,10 @@ MikuPan_Config mikupan_configuration = {
         1,
         MIKUPAN_ASPECT_AUTO,
         16.0f / 9.0f,
-        1
+        1,
+        MIKUPAN_VITA_RENDER_RES_DEFAULT,
+        /* vita_shadows: off until the player opts in. */
+        0
     },
     {
         0,
@@ -168,7 +184,7 @@ static void MikuPan_ConfigurationValidateRenderer(
         MikuPan_ClampInt(renderer->render_scale_percent, 25, 200);
 
 #ifdef __vita__
-    /* The GXM scene is a fixed 672x384, but the pause and enemy screen
+    /* The build fixes the GXM scene size, but pause and enemy screen
      * captures still follow the render resolution: anything above the
      * 960x544 screen only costs video memory and can exhaust it. */
     if (renderer->render_mode == MIKUPAN_RENDER_RESOLUTION_WINDOW_SCALE
@@ -209,7 +225,19 @@ static void MikuPan_ConfigurationValidateRenderer(
     renderer->is_fullscreen =
         (renderer->window_mode != MIKUPAN_WINDOW_WINDOWED);
     renderer->vsync = renderer->vsync ? 1 : 0;
-    renderer->frame_rate_mode = renderer->frame_rate_mode > 0 ? 1 : 0;
+    int mode = renderer->frame_rate_mode;
+#ifdef __vita__
+    if (mode != MIKUPAN_FRAME_ADAPTIVE_60)
+#endif
+    {
+        renderer->frame_rate_mode = mode > 0 ? MIKUPAN_FRAME_FULL_30 : MIKUPAN_FRAME_VARIABLE;
+    }
+
+    /* 3D Resolution (Vita). A value from outside the preset table --
+     * an edited, truncated or foreign mikupan.ini -- falls back to
+     * native so a bad key can never ask GXM for a partial tile. */
+    renderer->vita_render_res =
+        MikuPan_VitaRenderResClamp(renderer->vita_render_res);
 
     if (renderer->lighting_mode < 0 || renderer->lighting_mode > 1)
     {
@@ -286,6 +314,13 @@ static void MikuPan_ConfigurationValidateRenderer(
     }
     renderer->aspect_custom =
         MikuPan_ClampFloat(renderer->aspect_custom, 1.0f, 4.0f);
+
+    /* MIKUPAN_SHADOW_MODE_*: an unknown mode would leave the renderer without a
+     * silhouette size, so anything outside 0..2 is Off. */
+    if (renderer->vita_shadows < 0 || renderer->vita_shadows > 2)
+    {
+        renderer->vita_shadows = 0;
+    }
 }
 
 static void MikuPan_ConfigurationValidateCrt(MikuPan_ConfigCrt* crt)
@@ -449,6 +484,8 @@ void MikuPan_ConfigurationValidate(void)
         mikupan_configuration.title_dither ? 1 : 0;
     mikupan_configuration.text_mods_enabled =
         mikupan_configuration.text_mods_enabled ? 1 : 0;
+    mikupan_configuration.japanese_text_enabled =
+        mikupan_configuration.japanese_text_enabled ? 1 : 0;
     mikupan_configuration.undub_enabled =
         mikupan_configuration.undub_enabled ? 1 : 0;
 }

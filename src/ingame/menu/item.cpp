@@ -21,6 +21,7 @@
 #include "ingame/menu/item_get.h"
 #include "main/glob.h"
 #include "mikupan/mikupan_memory.h"
+#include "mikupan/mikupan_japanese_text.h"
 #include "mikupan/io/mikupan_controller.h"
 #include "mikupan/mikupan_utils.h"
 #include "mikupan/rendering/mikupan_renderer.h"
@@ -96,12 +97,25 @@ static ITM_EFF_WRK iew;
 
 #define PI 3.1415927f
 
+static void ResetItemDisplayWork()
+{
+    for (int room = 0; room < 2; room++)
+    {
+        for (int slot = 0; slot < 16; slot++)
+        {
+            item_dsp_wrk[room][slot] = {};
+            item_dsp_wrk[room][slot].item_no = 0xffff;
+            item_dsp_wrk[room][slot].room_id = 0xff;
+        }
+    }
+}
+
 void NewgameItemInit()
 {
     memset(poss_item, 0, sizeof(poss_item));
     memset(poss_file, 0, sizeof(poss_file));
     memset(flm_exp_flg, 0, sizeof(flm_exp_flg));
-    memset(item_dsp_wrk, 0, sizeof(item_dsp_wrk));
+    ResetItemDisplayWork();
 
     iew = {};
     msg = {};
@@ -119,7 +133,7 @@ void NewgameItemInit2()
         memset(flm_exp_flg, 0, sizeof(flm_exp_flg));
     }
 
-    memset(item_dsp_wrk, 0, sizeof(item_dsp_wrk));
+    ResetItemDisplayWork();
 
     iew = {};
     msg = {};
@@ -155,7 +169,7 @@ void MissionSelectItemInit()
 
 void MenuItemInit()
 {
-    memset(&item_dsp_wrk, 0, sizeof(item_dsp_wrk));
+    ResetItemDisplayWork();
 
     iew = {};
     msg = {};
@@ -165,7 +179,7 @@ void MenuItemInit()
 
 void LoadgameMenuItemInit()
 {
-    memset(&item_dsp_wrk, 0, sizeof(item_dsp_wrk));
+    ResetItemDisplayWork();
 
     iew = {};
     msg = {};
@@ -1821,6 +1835,31 @@ void RGBtoCLR(int rgb, u_char *r, u_char *g, u_char *b)
     *b = rgb >> 0;
 }
 
+// Return the space occupied by the caption, or zero to draw the usual sprite.
+int PutJapaneseCaptionYW(int sprite, int x, int y, int alpha, int pri)
+{
+#ifdef BUILD_EU_VERSION
+    const bool mapLabel = sprite >= MAP_FNT_ZOOM && sprite <= MAP_FNT_PRESENT;
+    if (!mapLabel && (sprite < MNU_GRB_CAP_MENU || sprite > MNU_GRB_CAP_PROTECT)) return 0;
+    const int index = mapLabel ? 8 + sprite - MAP_FNT_ZOOM : sprite - MNU_GRB_CAP_MENU;
+    auto *text = JapaneseText::pack.Caption(index);
+    if (text)
+    {
+        DISP_STR label{};
+        label.str = text;
+        label.pos_x = x;
+        label.pos_y = y + (mapLabel ? 0 : 3); // Button captions are 30 px tall.
+        if (sprite == MAP_FNT_PRESENT) label.x_wide = -2;
+        label.r = label.g = label.b = 0x80;
+        label.alpha = alpha;
+        label.pri = pri;
+        SetMessageV2(&label);
+        return GetStrWidth(text);
+    }
+#endif
+    return 0;
+}
+
 void PutStringYW(u_char msg_knd, u_char msg_no, short int pos_x, short int pos_y, int rgb, u_char alpha, int pri, u_char type)
 {
     DISP_STR ds;
@@ -1934,12 +1973,17 @@ int ChkChrNumUS(u_char msg_knd, u_char msg_no)
 
 char ChkPageYW(const u_char msg_knd, const u_char msg_no)
 {
+#ifdef BUILD_EU_VERSION
+    const auto jp = JapaneseText::pack.Ingame(msg_knd, msg_no);
+    if (jp.data) return static_cast<char>(jp.Pages());
+#endif
     u_char *chk_str;
     u_char *nxt_str;
     char page_now;
 
-    chk_str = (u_char *)GetIngameMSGAddr(msg_knd, msg_no);
-    nxt_str = (u_char *)GetIngameMSGAddr(msg_knd, msg_no + 1);
+    // Both endpoints must belong to the same bank, even at a language fallback.
+    chk_str = (u_char *)GetBaseIngameMSGAddr(msg_knd, msg_no);
+    nxt_str = (u_char *)GetBaseIngameMSGAddr(msg_knd, msg_no + 1);
 
     page_now = 0;
 
@@ -1956,6 +2000,22 @@ char ChkPageYW(const u_char msg_knd, const u_char msg_no)
     return page_now;
 }
 
+static u_char *MessagePageYW(u_char kind, u_char number, u_char page)
+{
+    if (page == 0) return nullptr;
+#ifdef BUILD_EU_VERSION
+    const auto jp = JapaneseText::pack.Ingame(kind, number);
+    if (jp.data) return jp.Page(page);
+#endif
+    auto *text = (u_char *)GetBaseIngameMSGAddr(kind, number);
+    while (--page)
+    {
+        while (*text != 0xff) ++text;
+        ++text;
+    }
+    return text;
+}
+
 void PutPageYW(u_char msg_knd, u_char msg_no, u_char open_page, short int pos_x, short int pos_y, int rgb, u_char alpha, int pri)
 {
     DISP_STR ds;
@@ -1970,27 +2030,12 @@ void PutPageYW(u_char msg_knd, u_char msg_no, u_char open_page, short int pos_x,
         .alpha = 0x80,
         .pri = 0,
     };
-    u_char *chk_str;
-    char page_now;
     u_char r;
     u_char g;
     u_char b;
 
-    chk_str = (u_char *)GetIngameMSGAddr(msg_knd, msg_no);
-
-    page_now = 1;
-
-    while (page_now != open_page)
-    {
-        while (*chk_str != 0xff)
-        {
-            chk_str++;
-        }
-        page_now++;
-        chk_str++;
-    }
-
-    sd.str = chk_str;
+    sd.str = MessagePageYW(msg_knd, msg_no, open_page);
+    if (!sd.str) return;
 
     CopyStrDToStr(&ds, &sd);
 
@@ -2026,27 +2071,12 @@ void PutPage2YW(u_char msg_knd, u_char msg_no, u_char open_page, short int pos_x
         .alpha = 0x80,
         .pri = 0,
     };
-    u_char *chk_str;
-    char page_now;
     u_char r;
     u_char g;
     u_char b;
 
-    chk_str = (u_char *)GetIngameMSGAddr(msg_knd, msg_no);
-
-    page_now = 1;
-
-    while (page_now != open_page)
-    {
-        while (*chk_str != 0xff)
-        {
-            chk_str++;
-        }
-        page_now++;
-        chk_str++;
-    }
-
-    sd.str = chk_str;
+    sd.str = MessagePageYW(msg_knd, msg_no, open_page);
+    if (!sd.str) return;
 
     CopyStrDToStr(&ds, &sd);
 

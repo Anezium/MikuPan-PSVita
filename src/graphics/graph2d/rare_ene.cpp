@@ -1,4 +1,5 @@
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "common.h"
 #include "typedefs.h"
 #include "rare_ene.h"
@@ -100,6 +101,10 @@ void LoadRareEneTex()
 
 void DrawRareEne_Sub(int mno, int dno, sceVu0FVECTOR pos, int tblno, int ani, int al)
 {
+#ifdef __vita__
+    if (MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GHOST))
+        return;
+#endif
     unsigned char alp;
     int a;
     int b;

@@ -57,8 +57,7 @@ u_char mim_nigiri_l_id = 0;
 u_char mim_nigiri_r_id = 0;
 float now_frot_x = 0.0f;
 
-static sceVu0FMATRIX m_start[60] = {0};
-static sceVu0FMATRIX m_end[60] = {0};
+static void motApplyPose(ANI_CTRL *ani_ctrl);
 
 
 #define PI 3.1415927f
@@ -390,8 +389,7 @@ void motSetCoordCamera(ANI_CTRL *ani_ctrl)
 
     if (ani_ctrl->interp_flg == 1)
     {
-        motSetInterpMatrix(ani_ctrl, m_start, m_end);
-        motInterpAnm(ani_ctrl, m_start, m_end);
+        motApplyPose(ani_ctrl);
 
         if (motAddFrame(m_ctrl) != 0)
         {
@@ -439,8 +437,7 @@ u_char motSetCoord(ANI_CTRL *ani_ctrl, u_char work_id)
 
     m_ctrl = &ani_ctrl->mot;
 
-    motSetInterpMatrix(ani_ctrl, m_start, m_end);
-    motInterpAnm(ani_ctrl, m_start, m_end);
+    motApplyPose(ani_ctrl);
 
     ani_end = 0;
 #ifdef BUILD_EU_VERSION
@@ -983,114 +980,35 @@ void motInitInterpAnime(ANI_CTRL *ani_ctrl, int flame)
     motGetFrameData(m_ctrl->rst1, m_ctrl->dat, frame);
 }
 
-static void motSetInterpMatrix(ANI_CTRL *ani_ctrl, sceVu0FMATRIX *start, sceVu0FMATRIX *end)
+struct MotionArc
 {
-    HeaderSection *hs;
-    sceVu0FMATRIX m0;
-    sceVu0FMATRIX m1;
-    MOT_CTRL *m_ctrl;
-    u_int i;
+    sceVu0FVECTOR axis[2];
+    float angle[2];
+};
 
-    m_ctrl = &ani_ctrl->mot;
-
-    hs = (HeaderSection *)ani_ctrl->base_p;
-
-    for (i = 0; i < hs->blocks - 2; i++)
+static void motPrepareArc(MotionArc &arc, sceVu0FMATRIX m0, sceVu0FMATRIX m1)
+{
+    for (int i = 0; i < 2; ++i)
     {
-        sceVu0UnitMatrix(m0);
-        sceVu0UnitMatrix(m1);
-
-        sceRotMatrixXYZ(m0, m0, m_ctrl->rst0[i].rot);
-
-        sceVu0Normalize(m0[0], m0[0]);
-        sceVu0Normalize(m0[1], m0[1]);
-        sceVu0Normalize(m0[2], m0[2]);
-
-        sceRotMatrixXYZ(m1, m1, m_ctrl->rst1[i].rot);
-
-        sceVu0Normalize(m1[0], m1[0]);
-        sceVu0Normalize(m1[1], m1[1]);
-        sceVu0Normalize(m1[2], m1[2]);
-
-        Vu0CopyMatrix(start[i], m0);
-        Vu0CopyMatrix(end[i], m1);
+        sceVu0OuterProduct(arc.axis[i], m0[i], m1[i]);
+        sceVu0Normalize(arc.axis[i], arc.axis[i]);
+        arc.angle[i] = SgACosf(sceVu0InnerProduct(m0[i], m1[i]));
     }
 }
 
-static void motInterpAnm(ANI_CTRL *ani_ctrl, sceVu0FMATRIX *start, sceVu0FMATRIX *end)
+static void motApplyArc(sceVu0FMATRIX interp, sceVu0FMATRIX m0, const MotionArc &arc, float rate)
 {
-    short int i;
-    sceVu0FVECTOR rot;
-    sceVu0FVECTOR trans;
-    sceVu0FVECTOR scale;
-    sceVu0FMATRIX m0;
-    sceVu0FMATRIX m1;
-    sceVu0FMATRIX interp;
-    HeaderSection *hs;
-    SgCOORDUNIT *coord;
-    float rate;
-    MOT_CTRL *m_ctrl;
-
-    m_ctrl = &ani_ctrl->mot;
-
-    hs = (HeaderSection *)ani_ctrl->base_p;
-
-    coord = GetCoordP(hs);
-
-    if (m_ctrl->inp_allcnt != 0)
-    {
-        rate = (float)m_ctrl->inp_cnt / (float)m_ctrl->inp_allcnt;
-    }
-    else
-    {
-        rate = 1.0f;
-    }
-
-    for (i = 0; i < hs->blocks - 1; i++)
-    {
-        coord[i].flg = 0;
-
-        if (i == 0)
-        {
-            sceVu0UnitMatrix(coord[i].matrix);
-        }
-        else
-        {
-            sceVu0UnitMatrix(interp);
-            motInterpMatrix(interp, start[i-1], end[i-1], rate);
-            sceVu0InterVector(trans, m_ctrl->rst1[i-1].trans, m_ctrl->rst0[i-1].trans, rate);
-            sceVu0InterVector(scale, m_ctrl->rst1[i-1].scale, m_ctrl->rst0[i-1].scale, rate);
-
-            sceVu0UnitMatrix(coord[i].matrix);
-
-            coord[i].matrix[0][0] = scale[0];
-            coord[i].matrix[1][1] = scale[1];
-            coord[i].matrix[2][2] = scale[2];
-            coord[i].matrix[3][3] = 1.0f;
-
-            sceVu0MulMatrix(coord[i].matrix, coord[i].matrix, interp);
-            sceVu0TransMatrix(coord[i].matrix, coord[i].matrix, trans);
-        }
-    }
-}
-
-void motInterpMatrix(sceVu0FMATRIX interp, sceVu0FMATRIX m0, sceVu0FMATRIX m1, float rate)
-{
-    short int i;
     sceVu0FMATRIX m;
-    sceVu0FVECTOR v;
-    float r;
     float cos;
     float sin;
     float val;
 
-    for (i = 0; i < 2; i++)
+    // Even at rate zero, the original path normalizes the first two
+    // columns again and reconstructs the third with a cross product.
+    for (int i = 0; i < 2; ++i)
     {
-        sceVu0OuterProduct(v, m0[i], m1[i]);
-        sceVu0Normalize(v, v);
-
-        val = sceVu0InnerProduct(m0[i], m1[i]);
-        r = SgACosf(val) * rate;
+        const float *v = arc.axis[i];
+        const float r = arc.angle[i] * rate;
 
         cos = SgCosf(r);
         sin = SgSinf(r);
@@ -1098,8 +1016,6 @@ void motInterpMatrix(sceVu0FMATRIX interp, sceVu0FMATRIX m0, sceVu0FMATRIX m1, f
         val = 1.0f - cos;
 
         sceVu0UnitMatrix(m);
-
-        //glm_rotate(m, r, v);
 
         m[0][0] = v[0] * v[0] * val + cos;
         m[1][0] = v[0] * v[1] * val - v[2] * sin;
@@ -1117,6 +1033,128 @@ void motInterpMatrix(sceVu0FMATRIX interp, sceVu0FMATRIX m0, sceVu0FMATRIX m1, f
 
     sceVu0OuterProduct(interp[2], interp[0], interp[1]);
     sceVu0Normalize(interp[2], interp[2]);
+}
+
+void motInterpMatrix(sceVu0FMATRIX interp, sceVu0FMATRIX m0, sceVu0FMATRIX m1, float rate)
+{
+    MotionArc arc;
+    motPrepareArc(arc, m0, m1);
+    motApplyArc(interp, m0, arc, rate);
+}
+
+static void motRotation(sceVu0FMATRIX m, sceVu0FVECTOR rotation)
+{
+    sceVu0UnitMatrix(m);
+    sceRotMatrixXYZ(m, m, rotation);
+    for (int i = 0; i < 3; ++i)
+        sceVu0Normalize(m[i], m[i]);
+}
+
+// Keyframes usually span several simulation ticks. Keep the unmodified
+// local transforms separate from the model, where aiming and secondary
+// motion adjust them after this step.
+struct MotionPose
+{
+    static constexpr unsigned capacity = 60;
+    const ANI_CTRL *owner;
+    unsigned count;
+    float rate;
+    RST_DATA from[capacity], to[capacity];
+    sceVu0FMATRIX start[capacity], end[capacity], local[capacity];
+    MotionArc arcs[capacity];
+};
+
+static void motApplyPose(ANI_CTRL *ani_ctrl)
+{
+    auto *hs = (HeaderSection *)ani_ctrl->base_p;
+    if (hs->blocks < 2)
+        return;
+
+    SgCOORDUNIT *coord = GetCoordP(hs);
+    MOT_CTRL &mot = ani_ctrl->mot;
+    const unsigned count = hs->blocks - 2;
+    const float rate = mot.inp_allcnt ? (float)mot.inp_cnt / (float)mot.inp_allcnt : 1.0f;
+    MotionPose *pose = nullptr;
+#ifdef __vita__
+    // As with the old matrix scratch space, animation runs on the game
+    // thread. Addresses select a slot only. The same address can hold a
+    // new actor, a different clip, or edited RST data after a room change.
+    static MotionPose slots[4];
+    static unsigned next;
+    if (count && count <= MotionPose::capacity)
+    {
+        for (auto &slot : slots)
+            if (slot.owner == ani_ctrl)
+            {
+                pose = &slot;
+                break;
+            }
+        if (!pose)
+        {
+            pose = &slots[next++ % 4];
+            pose->owner = ani_ctrl;
+            pose->count = 0;
+        }
+    }
+#endif
+
+    const size_t bytes = count * sizeof(RST_DATA);
+    const bool reuse = pose && pose->count == count;
+    const bool sameStart = reuse && memcmp(pose->from, mot.rst0, bytes) == 0;
+    const bool sameEnd = reuse && memcmp(pose->to, mot.rst1, bytes) == 0;
+    const bool roll = reuse && !sameStart && memcmp(pose->to, mot.rst0, bytes) == 0;
+    const bool samePose = sameStart && sameEnd && memcmp(&pose->rate, &rate, sizeof(rate)) == 0;
+
+    coord[0].flg = 0;
+    sceVu0UnitMatrix(coord[0].matrix);
+    for (unsigned i = 0; i < count; ++i)
+    {
+        auto &bone = coord[i + 1];
+        bone.flg = 0;
+        if (samePose)
+        {
+            memcpy(bone.matrix, pose->local[i], sizeof(bone.matrix));
+            continue;
+        }
+
+        sceVu0FMATRIX temp0, temp1;
+        MotionArc tempArc;
+        auto &start = pose ? pose->start[i] : temp0;
+        auto &end = pose ? pose->end[i] : temp1;
+        auto &arc = pose ? pose->arcs[i] : tempArc;
+        if (roll)
+            memcpy(start, end, sizeof(temp0));
+        else if (!sameStart)
+            motRotation(start, mot.rst0[i].rot);
+        if (!sameEnd)
+            motRotation(end, mot.rst1[i].rot);
+        if (!sameStart || !sameEnd)
+            motPrepareArc(arc, start, end);
+
+        sceVu0FMATRIX interp;
+        sceVu0FVECTOR trans, scale;
+        sceVu0UnitMatrix(interp);
+        motApplyArc(interp, start, arc, rate);
+        sceVu0InterVector(trans, mot.rst1[i].trans, mot.rst0[i].trans, rate);
+        sceVu0InterVector(scale, mot.rst1[i].scale, mot.rst0[i].scale, rate);
+        sceVu0UnitMatrix(bone.matrix);
+        for (int j = 0; j < 3; ++j)
+            bone.matrix[j][j] = scale[j];
+        sceVu0MulMatrix(bone.matrix, bone.matrix, interp);
+        sceVu0TransMatrix(bone.matrix, bone.matrix, trans);
+        if (pose)
+            memcpy(pose->local[i], bone.matrix, sizeof(bone.matrix));
+    }
+
+    if (pose && !samePose)
+    {
+        if (!sameStart)
+            memcpy(pose->from, mot.rst0, bytes);
+        if (!sameEnd)
+            memcpy(pose->to, mot.rst1, bytes);
+        pose->count = count;
+        pose->rate = rate;
+    }
 }
 
 void motMatrix2Quaternion(sceVu0FVECTOR q, sceVu0FMATRIX m)
@@ -1840,8 +1878,7 @@ void motSetCoordFrame(ANI_CTRL *ani_ctrl, u_int frame)
     motGetFrameDataRT(m_ctrl->rst0, m_ctrl->dat, data_no, 1);
     motGetFrameDataRT(m_ctrl->rst1, m_ctrl->dat, data_no + 1, 1);
 
-    motSetInterpMatrix(ani_ctrl, m_start, m_end);
-    motInterpAnm(ani_ctrl, m_start, m_end);
+    motApplyPose(ani_ctrl);
 }
 
 void SceneSetCoordFrame(ANI_CTRL *ani_ctrl, u_int frame, u_int type)

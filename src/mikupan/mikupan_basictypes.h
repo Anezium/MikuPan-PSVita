@@ -75,6 +75,110 @@ typedef struct
     int height;
 } MikuPan_Resolution;
 
+/* Vita 3D render resolution presets. The value is the stored
+ * renderer.vita_render_res setting.
+ *
+ * Only the GXM scene target is allocated at (width x height). The logical
+ * render size, the 2D HUD, the menus and the final 960x544 presentation keep
+ * their own sizes, so a preset changes how many samples the 3D picture gets
+ * and nothing else.
+ *
+ * Every preset is a whole number of GXM 32x32 tiles on both axes. A partial
+ * tile would break the tiled render-target layout and the
+ * MIKUPAN_VITA_GRID_TILE_COPY rectangles, which round their bounds with
+ * & 31. */
+typedef enum
+{
+    /// 960 x 544: one scene pixel per display pixel, the v1.1.1 default and
+    /// the only size that takes the resample-free presentation fast paths.
+    MIKUPAN_VITA_RENDER_RES_NATIVE = 0,
+    /// 768 x 448
+    MIKUPAN_VITA_RENDER_RES_BALANCED = 1,
+    /// 672 x 384
+    MIKUPAN_VITA_RENDER_RES_PERFORMANCE = 2,
+    /// 576 x 320
+    MIKUPAN_VITA_RENDER_RES_COMPACT = 3,
+    MIKUPAN_VITA_RENDER_RES_COUNT = 4
+} MikuPan_VitaRenderResolution;
+
+#define MIKUPAN_VITA_RENDER_RES_TILE 32
+
+#define MIKUPAN_VITA_RENDER_RES_SIZES                                          \
+    {                                                                          \
+        {960, 544}, {768, 448}, {672, 384}, {576, 320}                         \
+    }
+
+/* Out-of-range values (an edited, truncated or foreign mikupan.ini) fall
+ * back to the native default rather than to an arbitrary preset. */
+static inline int MikuPan_VitaRenderResClamp(int preset)
+{
+    return (preset >= 0 && preset < MIKUPAN_VITA_RENDER_RES_COUNT)
+               ? preset
+               : MIKUPAN_VITA_RENDER_RES_NATIVE;
+}
+
+static inline void MikuPan_VitaRenderResSize(int preset, int *width, int *height)
+{
+    static const int sizes[MIKUPAN_VITA_RENDER_RES_COUNT][2] =
+        MIKUPAN_VITA_RENDER_RES_SIZES;
+    const int index = MikuPan_VitaRenderResClamp(preset);
+    if (width != 0)
+    {
+        *width = sizes[index][0];
+    }
+    if (height != 0)
+    {
+        *height = sizes[index][1];
+    }
+}
+
+static inline int MikuPan_VitaRenderResWidth(int preset)
+{
+    int width = 0;
+    int height = 0;
+    MikuPan_VitaRenderResSize(preset, &width, &height);
+    return width;
+}
+
+static inline int MikuPan_VitaRenderResHeight(int preset)
+{
+    int width = 0;
+    int height = 0;
+    MikuPan_VitaRenderResSize(preset, &width, &height);
+    return height;
+}
+
+/* English msgids for the Options row; mikupan_rml_options.cpp feeds these
+ * through MikuPan_Translate(), and resources/lang keeps the other four
+ * languages in step. */
+static inline const char *MikuPan_VitaRenderResLabel(int preset)
+{
+    static const char *const labels[MIKUPAN_VITA_RENDER_RES_COUNT] = {
+        "Native (960 x 544)",
+        "Balanced (768 x 448)",
+        "Performance (672 x 384)",
+        "Compact (576 x 320)",
+    };
+    return labels[MikuPan_VitaRenderResClamp(preset)];
+}
+
+/* The GXM render target and the partial tile copies need complete tiles on
+ * both axes. */
+static inline int MikuPan_VitaRenderResIsTileAligned(int width, int height)
+{
+    return width > 0 && height > 0 &&
+           (width % MIKUPAN_VITA_RENDER_RES_TILE) == 0 &&
+           (height % MIKUPAN_VITA_RENDER_RES_TILE) == 0;
+}
+
+/* Numeric values are also the stored renderer.frame_rate_mode setting. */
+typedef enum
+{
+    MIKUPAN_FRAME_VARIABLE = 0,
+    MIKUPAN_FRAME_FULL_30 = 1,
+    MIKUPAN_FRAME_ADAPTIVE_60 = 2,
+} MikuPan_FrameRateMode;
+
 typedef struct
 {
     MikuPan_Resolution window;
@@ -86,7 +190,7 @@ typedef struct
     int is_fullscreen;        /* legacy; kept in sync with window_mode != windowed */
     int window_mode;          /* 0 = windowed, 2 = borderless fullscreen */
     int vsync;
-    int frame_rate_mode;      /* 0 = variable speed, 1 = full-speed 30 FPS */
+    int frame_rate_mode;      /* MikuPan_FrameRateMode */
     int lighting_mode;
     int msaa_index;
     int shadow_resolution;
@@ -108,6 +212,14 @@ typedef struct
     int aspect_mode;     /* MikuPan_AspectMode */
     float aspect_custom; /* width / height, used when aspect_mode is CUSTOM */
     int smooth_2d;
+    /* Vita only: MikuPan_VitaRenderResolution preset for the GXM scene
+     * target. Native (0) is the default, so a configuration without the key
+     * renders exactly as it did before the setting existed. Always read it
+     * through MikuPan_VitaRenderResClamp(). */
+    int vita_render_res;
+    /* Opt-in Vita dynamic shadows, MIKUPAN_SHADOW_MODE_* (mikupan.ini
+     * `[renderer] vita_shadows`). */
+    int vita_shadows;
 } MikuPan_ConfigRenderer;
 
 /* Apply a window display mode to the SDL window.
@@ -297,6 +409,10 @@ typedef struct
     /// with the Japanese disc image, or IMG_HD.BIN of a folder of its files.
     int undub_enabled;
     char undub_disc_path[512];
+#ifdef MIKUPAN_VITA_UPDATER
+    int vita_updates_disabled;
+#endif
+    int japanese_text_enabled;
 } MikuPan_Config;
 
 enum MikuPan_PipelineType

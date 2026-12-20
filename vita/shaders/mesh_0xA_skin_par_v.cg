@@ -1,0 +1,188 @@
+/* mesh_0xA_skin_par_v.cg -- 2-bone linear-blend skinning in the GXM vertex
+ * stage with the parallel-only ("short") lighting tail.
+ *
+ * Program body identical to mesh_0xA_skin_v.cg except for the light model: the
+ * point-light block is compiled out, matching mesh_0xA_par_v.cg. The boot code
+ * selects this variant only when uPointCount == 0 (see FastMeshVertex), which
+ * is the common case in the battle, title and save-room lighting sets.
+ *
+ * Reproduces calc_skinned_data() from libsg.c and, bit-for-bit, the desktop
+ * GPU path in resources/shaders/hlsl/mesh_0xA_skinned.vert.hlsl:
+ *
+ *   position:  aPos.xyz  = P0(b0, aBonePos0.xyz) * w0 + P1(b1, aBonePos1.xyz) * w1
+ *              where w0 = aBonePos0.w, w1 = 1 - w0 and
+ *              Px(b, p) = p.x*row0.xyz + p.y*row1.xyz + p.z*row2.xyz + row3.xyz
+ *
+ *   normal:    nw0 = weightedNormal ? aBoneNorm0.w : w0        <- asymmetric:
+ *              nw1 = 1 - aBoneNorm0.w                          <- nw1 never uses
+ *              n   = (N(nb0, aBoneNorm0.xyz) * nw0            <- aBonePos1.w
+ *                     + N(nb1, aBoneNorm1.xyz) * nw1)
+ *                    * uBoneRows[nb0*4 + 3].w                  <- bone-0 m[3][3]
+ *              N(b, n)  = n.x*row0.xyz + n.y*row1.xyz + n.z*row2.xyz
+ *
+ * Bone index pair: the CPU stores SkinPackBonePair(b0,b1) = b0 | (b1 << 8) as
+ * a float in aBonePos1.w / aBoneNorm1.w. Cg on Vita has no reliable uint
+ * bitwise ops, so the pair is unposPair with exact float arithmetic
+ * (floor / multiply by 1/256); see DESIGN.md "Index unpack".
+ *
+ * A negative aBoneNorm1.w selects the weighted-list normal path and carries
+ * the pair as -(pair + 1), which keeps -0.0f == "unweighted, pair 0".
+ *
+ * The bone palette already holds world-space matrices (lcp[].lwmtx), so this
+ * program consumes the SAME uniform set as mesh_0xA_v.cg (uMvp = view*proj,
+ * uView = view) and is used for both mesh type 0x2 and 0xA.
+ */
+float3 CalcPS2NonSpotLights(
+    float3 N,
+    float3 viewPos,
+    float3 vertexColor,
+    float4 uAmbient,
+    float4 uLightCounts,
+    float4 uParDir[3],
+    float4 uParDiffuse[3],
+    float4 uParSpecular[3],
+    float4 uParHalfway[3])
+{
+    float3 vc = vertexColor + uAmbient.rgb;
+
+    if (uLightCounts.x > 0.5f)
+    {
+        float NdotL = max(dot(N, uParDir[0].xyz), 0.0f);
+        float NdotH = max(dot(N, uParHalfway[0].xyz), 0.0f);
+        float s = NdotH * NdotH;
+        vc += uParDiffuse[0].rgb * NdotL + uParSpecular[0].rgb * (s * s);
+        if (uLightCounts.x > 1.5f)
+        {
+            NdotL = max(dot(N, uParDir[1].xyz), 0.0f);
+            NdotH = max(dot(N, uParHalfway[1].xyz), 0.0f);
+            s = NdotH * NdotH;
+            vc += uParDiffuse[1].rgb * NdotL + uParSpecular[1].rgb * (s * s);
+            if (uLightCounts.x > 2.5f)
+            {
+                NdotL = max(dot(N, uParDir[2].xyz), 0.0f);
+                NdotH = max(dot(N, uParHalfway[2].xyz), 0.0f);
+                s = NdotH * NdotH;
+                vc += uParDiffuse[2].rgb * NdotL + uParSpecular[2].rgb * (s * s);
+            }
+        }
+    }
+
+    return vc;
+}
+
+void main(
+    float4 aBonePos0  : TEXCOORD0,
+    float4 aBonePos1  : TEXCOORD1,
+    float4 aBoneNorm0 : TEXCOORD2,
+    float4 aBoneNorm1 : TEXCOORD3,
+    float2 aUV        : TEXCOORD4,
+    uniform float4x4 uMvp,
+    uniform float4x4 uView,
+    uniform float4 uFog,
+    uniform float4 uAmbient,
+    uniform float4 uLightCounts,
+    uniform float4 uParDir[3],
+    uniform float4 uParDiffuse[3],
+    uniform float4 uParSpecular[3],
+    uniform float4 uParHalfway[3],
+    uniform float4 uBoneRows[256],
+    uniform float4 uSkinParams,
+    float4 out vPos : POSITION,
+    float2 out vUV : TEXCOORD0,
+    half4 out vLitColor : TEXCOORD1,
+    half3 out vNormalVS : TEXCOORD4,
+    float3 out vViewPos : TEXCOORD5)
+{
+    /* ---- position bone pair: exact float unpack of b0 | (b1 << 8) ---- */
+    float posPair = floor(aBonePos1.w + 0.5f);
+    float hi = floor(posPair * 0.00390625f);          /* packed / 256, exact */
+    float b0 = posPair - hi * 256.0f;
+    float b1 = hi;
+
+    /* ---- normal bone pair: negative encodes the weighted-list form ---- */
+    float npackRaw = aBoneNorm1.w;
+    bool weightedNormal = npackRaw < 0.0f;
+    float npackDecoded = weightedNormal ? (-npackRaw - 1.0f) : npackRaw;
+    float nposPair = floor(npackDecoded + 0.5f);
+    float nhi = floor(nposPair * 0.00390625f);
+    float nb0 = nposPair - nhi * 256.0f;
+    float nb1 = nhi;
+
+    /* Keep every dynamic read inside the declared palette. uSkinParams.x holds
+     * 4*(bones-1), i.e. the last legal uBoneRows row. The comparisons bound the
+     * row base at BOTH ends and map NaN to 0, so even a corrupt vertex record
+     * cannot index outside uBoneRows. Valid packets already land in range, so
+     * the clamp never changes a correct result. */
+    float rowHigh = uSkinParams.x;
+
+    float rb0 = b0 * 4.0f;
+    rb0 = (rb0 > 0.0f) ? rb0 : 0.0f;
+    rb0 = (rb0 < rowHigh) ? rb0 : rowHigh;
+
+    float rb1 = b1 * 4.0f;
+    rb1 = (rb1 > 0.0f) ? rb1 : 0.0f;
+    rb1 = (rb1 < rowHigh) ? rb1 : rowHigh;
+
+    float rnb0 = nb0 * 4.0f;
+    rnb0 = (rnb0 > 0.0f) ? rnb0 : 0.0f;
+    rnb0 = (rnb0 < rowHigh) ? rnb0 : rowHigh;
+
+    float rnb1 = nb1 * 4.0f;
+    rnb1 = (rnb1 > 0.0f) ? rnb1 : 0.0f;
+    rnb1 = (rnb1 < rowHigh) ? rnb1 : rowHigh;
+
+    int ib0 = (int) rb0;
+    int ib1 = (int) rb1;
+    int inb0 = (int) rnb0;
+    int inb1 = (int) rnb1;
+
+    float w0 = aBonePos0.w;
+    float w1 = 1.0f - w0;
+
+    float3 sk0 = aBonePos0.x * uBoneRows[ib0].xyz +
+                 aBonePos0.y * uBoneRows[ib0 + 1].xyz +
+                 aBonePos0.z * uBoneRows[ib0 + 2].xyz +
+                 uBoneRows[ib0 + 3].xyz;
+    float3 sk1 = aBonePos1.x * uBoneRows[ib1].xyz +
+                 aBonePos1.y * uBoneRows[ib1 + 1].xyz +
+                 aBonePos1.z * uBoneRows[ib1 + 2].xyz +
+                 uBoneRows[ib1 + 3].xyz;
+
+    float4 aPos = float4(sk0 * w0 + sk1 * w1, 1.0f);
+
+    /* The two normal terms carry DIFFERENT weights, and bone 0's weight is the
+     * position blend weight on the unweighted lists: see sg_skin_inline.h
+     * SgSkinCalcData / SgSkinCalcList. */
+    float nw0 = weightedNormal ? aBoneNorm0.w : w0;
+    float nw1 = 1.0f - aBoneNorm0.w;
+
+    float3 nn0 = aBoneNorm0.x * uBoneRows[inb0].xyz +
+                 aBoneNorm0.y * uBoneRows[inb0 + 1].xyz +
+                 aBoneNorm0.z * uBoneRows[inb0 + 2].xyz;
+    float3 nn1 = aBoneNorm1.x * uBoneRows[inb1].xyz +
+                 aBoneNorm1.y * uBoneRows[inb1 + 1].xyz +
+                 aBoneNorm1.z * uBoneRows[inb1 + 2].xyz;
+
+    float normScale = uBoneRows[inb0 + 3].w;
+    float3 worldNormal = (nn0 * nw0 + nn1 * nw1) * normScale;
+
+    float4 clip = mul(aPos, uMvp);
+    clip.z = clip.z * 0.5f + clip.w * 0.5f;
+    vPos = clip;
+    vUV = aUV;
+
+    float4 viewPos = mul(aPos, uView);
+    float3 nRaw = mul(float4(worldNormal, 0.0f), uView).xyz;
+    float nLen2 = dot(nRaw, nRaw);
+    float3 N = (nLen2 > 1e-12f) ? (nRaw * rsqrt(nLen2)) : float3(0.0f, 0.0f, 1.0f);
+
+    float3 lit = CalcPS2NonSpotLights(
+        N, viewPos.xyz, float3(0.0f, 0.0f, 0.0f),
+        uAmbient, uLightCounts,
+        uParDir, uParDiffuse, uParSpecular, uParHalfway);
+
+    float fogRaw = uFog.w / max(-viewPos.z, 1e-4f) + uFog.z;
+    vLitColor = (half4)float4(lit, clamp(fogRaw, -4.0f, 4.0f));
+    vNormalVS = (half3)N;
+    vViewPos = viewPos.xyz;
+}

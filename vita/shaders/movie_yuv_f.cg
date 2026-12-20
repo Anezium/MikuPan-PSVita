@@ -1,0 +1,61 @@
+/* GPU YUV420p -> RGB for the .pss MPEG-2 FMV path on PS Vita (sceGxm).
+ *
+ * Planes are uploaded as three U8_R textures instead of one RGBA8 texture:
+ *   uTexture     slot 0  Y  (W     x H    )
+ *   uAuxTexture  slot 1  U  (W/2   x H/2  )
+ *   uAuxTexture2 slot 2  V  (W/2   x H/2  )
+ *
+ * MPEG-2 4:2:0 uses centre chroma siting: sampling the half-resolution
+ * chroma planes linearly at luma texel centres produces a symmetric 75/25
+ * blend across each even/odd luma pair. The pair average is exact, with mild
+ * symmetric quarter-chroma-texel softening; see
+ * tools/opt_tests/test_fmv_yuv.cpp.
+ *
+ * Colourimetry arrives as two uniforms, so BT.601 and BT.709, limited (MPEG)
+ * and full (JPEG) range all work without a shader variant:
+ *
+ *   uMovieYuv     = (yscale, ybias, cscale, cbias)
+ *        limited  (255/219, -16/219, 255/224, -128/224)
+ *        full     (1, 0, 1, -128/255)
+ *   uMovieYuvCoef = (cr_r, cb_g, cr_g, cb_b)
+ *        BT.601   (1.402, 0.344136, 0.714136, 1.772)
+ *        BT.709   (1.5748, 0.187324, 0.468124, 1.8556)
+ *
+ * Y  = Y8  * yscale + ybias      in [0, 1]
+ * Cb = U8  * cscale + cbias      in [-0.5, 0.5]
+ * Cr = V8  * cscale + cbias      in [-0.5, 0.5]
+ * R  = Y + cr_r * Cr
+ * G  = Y - cb_g * Cb - cr_g * Cr
+ * B  = Y + cb_b * Cb
+ *
+ * Saturate covers the illegal (Y, Cb, Cr) corners a decoder can emit; a legal
+ * BT.601 triple never needs it. The FP16 evaluation error against
+ * double-precision BT.601 is measured in test_fmv_yuv.cpp: 0.64/255 worst case
+ * over 342,080 triples (0.17/255 mean), i.e. inside one 8-bit output code.
+ *
+ * OPAQUE_MUST_NOT_DISCARD: the FMV quad covers the frame and every fragment
+ * survives, so a discard would only cost the GXM fast-path and shrink the
+ * shader's usable pipeline set. vColor carries the existing fade-in ramp
+ * (sprite_v.cg TEXCOORD1 -> TEXCOORD2) exactly as sprite_fast_f applies it;
+ * alpha stays 1.0 with normal blending, so the movie remains fully opaque.
+ */
+half4 main(
+    float2 vUV : TEXCOORD0,
+    half4 vColor : TEXCOORD2,
+    uniform sampler2D uTexture,
+    uniform sampler2D uAuxTexture,
+    uniform sampler2D uAuxTexture2,
+    uniform half4 uMovieYuv,
+    uniform half4 uMovieYuvCoef)
+{
+    half y = (half) tex2D(uTexture, vUV).x * uMovieYuv.x + uMovieYuv.y;
+    half cb = (half) tex2D(uAuxTexture, vUV).x * uMovieYuv.z + uMovieYuv.w;
+    half cr = (half) tex2D(uAuxTexture2, vUV).x * uMovieYuv.z + uMovieYuv.w;
+
+    half3 rgb;
+    rgb.r = y + uMovieYuvCoef.x * cr;
+    rgb.g = y - uMovieYuvCoef.y * cb - uMovieYuvCoef.z * cr;
+    rgb.b = y + uMovieYuvCoef.w * cb;
+
+    return half4(saturate(rgb) * vColor.rgb, vColor.a);
+}

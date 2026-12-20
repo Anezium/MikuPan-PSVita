@@ -1,0 +1,14 @@
+/* EF_NEGA over the composed scene, with no photo, feedback or grading.
+ * Keep the sample, strength, saturation and alpha of postprocess_f. */
+float4 main(
+    float2 vUV : TEXCOORD0,
+    float4 vColor : TEXCOORD2,
+    uniform sampler2D uTexture,
+    uniform float4 uScreenNegative)
+{
+    float4 source = tex2D(uTexture, vUV) * vColor;
+    float strength = saturate(uScreenNegative.a);
+    float3 neg = saturate(uScreenNegative.rgb - source.rgb);
+    float3 color = lerp(source.rgb, neg, strength);
+    return float4(saturate(color), source.a);
+}

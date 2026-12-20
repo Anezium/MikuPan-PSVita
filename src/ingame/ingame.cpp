@@ -44,6 +44,9 @@
 #include "main/gamemain.h"
 #include "map/item_ctl.h"
 #include "map/map_area.h"
+#ifdef __vita__
+#include "mikupan/rendering/mikupan_renderer.h"
+#endif
 #include "menu/gameover.h"
 #include "menu/ig_spd_menu.h"
 #include "menu/item.h"
@@ -439,19 +442,32 @@ void InGameMain()
         
         tmp_room_no = room_wrk.disp_no[1];
         
-        if (ChkNextRoomIsInsite() == 0xff)
+        const bool hide_next_room = ChkNextRoomIsInsite() == 0xff && tmp_room_no != 0xff;
+        if (hide_next_room)
         {
             room_wrk.disp_no[1] = 0xff;
+            SetItemDispData(1);
         }
         
         NakasuHazeSet();
         gra3dDraw();
-        FallenObjectsDraw();
+#ifdef __vita__
+        /* The fallen-leaf simulation rewinds and refills the vertex buffer
+         * every tick, so the hidden tick's flush is never seen. */
+        if (!mikupan_hidden_game_tick)
+#endif
+        {
+            FallenObjectsDraw();
+        }
         MikuPan_VitaSectionBeginExclusive(MIKUPAN_VITA_SECT_FX_IG2);
         gra2dDraw(GRA2D_CALL_IG2);
         MikuPan_VitaSectionEndExclusive(MIKUPAN_VITA_SECT_FX_IG2);
         
         room_wrk.disp_no[1] = tmp_room_no;
+        if (hide_next_room)
+        {
+            SetItemDispData(1);
+        }
     }
     
     /* vita_sections "logic": everything between the IG2 and IG3 effect passes. */

@@ -72,6 +72,18 @@ void CalcShadowMatrix(ShadowHandle *shandle, sceVu0FVECTOR center, float ax, flo
 void CalcShadowHeight(sceVu0FVECTOR *bbox);
 void SetShadowCamera(float *center, sceVu0FVECTOR *bbox, SgCOORDUNIT *cp);
 void DrawShadow(ShadowHandle *shandle, EnvFuncCallback env_func);
+/// Same as DrawShadow() for a caster whose silhouette map the pre-scene pass
+/// may already hold. Only DrawGirl() uses this: the album scene viewer and the
+/// room projector casters must always rasterise their own map.
+void DrawShadowPlayer(ShadowHandle *shandle, EnvFuncCallback env_func);
+
+/// Opt-in Vita dynamic shadows. Remembers the player caster DrawGirl just built
+/// so MikuPan_ShadowPlayerCasterPrePass() can rasterise it on the next visible tick,
+/// before the scene pass opens. A no-op unless a player-only shadow mode is on.
+void ShadowRememberPlayerCaster(void *shadow_model, sceVu0FVECTOR *bbox,
+                                sceVu0FVECTOR direction, const int *color);
+/// Drops the remembered pose and any ready silhouette on mode or model changes.
+void ShadowForgetPlayerCaster(void);
 
 
 MIKUPAN_NAMESPACE_END

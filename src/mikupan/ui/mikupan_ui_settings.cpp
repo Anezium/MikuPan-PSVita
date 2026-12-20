@@ -338,6 +338,47 @@ static void MikuPan_AspectRatioStr(int w, int h, char* buf, int buf_size)
     snprintf(buf, buf_size, "%d:%d", w / a, h / a);
 }
 
+#ifdef __vita__
+// RmlUi, legacy input and presentation query the same window between
+// event pumps. Keep logical pixels separate from physical pixels.
+struct FrameWindowSize
+{
+    SDL_Window *window;
+    int width, height;
+};
+static FrameWindowSize logical_size, pixel_size;
+
+void MikuPan_InvalidateFrameWindowSize(void)
+{
+    logical_size.window = pixel_size.window = nullptr;
+}
+
+template<bool pixels>
+static void QueryFrameSize(FrameWindowSize &cached, SDL_Window *window, int *w, int *h)
+{
+    if (window && cached.window == window)
+    {
+        *w = cached.width;
+        *h = cached.height;
+        return;
+    }
+    const bool ok = pixels ? SDL_GetWindowSizeInPixels(window, w, h)
+                           : SDL_GetWindowSize(window, w, h);
+    if (ok && *w > 0 && *h > 0)
+        cached = {window, *w, *h};
+}
+
+void MikuPan_GetFrameWindowSize(SDL_Window *window, int *w, int *h)
+{
+    QueryFrameSize<false>(logical_size, window, w, h);
+}
+
+void MikuPan_GetFrameWindowSizeInPixels(SDL_Window *window, int *w, int *h)
+{
+    QueryFrameSize<true>(pixel_size, window, w, h);
+}
+#endif
+
 static void MikuPan_GetWindowPixelSize(int* out_width, int* out_height)
 {
     int width = 0;
@@ -347,10 +388,10 @@ static void MikuPan_GetWindowPixelSize(int* out_width, int* out_height)
     SDL_Window* window = MikuPan_GetUiWindow();
     if (window != NULL)
     {
-        SDL_GetWindowSizeInPixels(window, &width, &height);
+        MikuPan_GetFrameWindowSizeInPixels(window, &width, &height);
         if (width <= 0 || height <= 0)
         {
-            SDL_GetWindowSize(window, &width, &height);
+            MikuPan_GetFrameWindowSize(window, &width, &height);
         }
     }
 #endif
@@ -1047,6 +1088,11 @@ void MikuPan_UiSettingsInit(void)
     MikuPan_PopulateGpuDriverList();
 
     MikuPan_SetShadowResolution(mikupan_configuration.renderer.shadow_resolution);
+    /* Opt-in dynamic shadows: the mode owns the silhouette size, so it is
+     * applied after the stored shadow_resolution and overrides it. */
+#ifdef __vita__
+    MikuPan_SetShadowMode(mikupan_configuration.renderer.vita_shadows);
+#endif
     MikuPan_ApplyThirdPersonCameraConfiguration();
     MikuPan_ApplyFirstPersonCameraConfiguration();
     MikuPan_ControllerSetPreferredGamepadIndex(mikupan_configuration.input.selected_gamepad_index);
@@ -1642,7 +1688,7 @@ static void MikuPan_GetPictureSize(int* out_width, int* out_height)
     *out_height = height > 0 ? height : 1;
 }
 
-static void MikuPan_GetRenderResolutionSize(int* out_width, int* out_height)
+void MikuPan_GetRenderResolutionSize(int* out_width, int* out_height)
 {
     const int mode = mikupan_configuration.renderer.render_mode;
     int width = 0;
@@ -1822,7 +1868,7 @@ int MikuPan_SelectRenderResolutionOption(int index)
 
 int MikuPan_GetMSAA(void)
 {
-    if (MikuPan_IsSuperSamplingEnabledInternal())
+    if (msaa_samples == 0 || MikuPan_IsSuperSamplingEnabledInternal())
     {
         return 0;
     }

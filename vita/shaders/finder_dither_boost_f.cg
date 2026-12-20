@@ -1,0 +1,9 @@
+half4 main(float2 vUV : TEXCOORD0,
+           half4 vColor : TEXCOORD2,
+           uniform sampler2D uTexture)
+{
+    // The destination boost preserves destination alpha and adds zero if this
+    // sample is transparent. There is no depth write, so discard is redundant.
+    half a = (half)tex2D(uTexture, vUV).a * vColor.a;
+    return half4(a, a, a, a);
+}

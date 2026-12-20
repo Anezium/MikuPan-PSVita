@@ -26,6 +26,11 @@
 #include "outgame/btl_mode/btl_mode.h"
 #include "outgame/mode_slct.h"
 #include "mikupan/mikupan_memory.h"
+#ifdef MIKUPAN_USE_GXM_BACKEND
+#include "graphics/graph3d/gra3d.h"
+#include "mikupan/rendering/mikupan_baked_texture.h"
+#include "mikupan/rendering/mikupan_renderer.h"
+#endif
 
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -75,6 +80,9 @@ void BattleModeStageInit()
 
     poss_item[5] = stage_dat[btl_wrk.stage_no].reiseki;
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    MikuPan_BakedTexture_ResetPreload();
+#endif
     for (i = 0; i < 3; i++)
     {
         sdp = &stage_dat[btl_wrk.stage_no];
@@ -89,6 +97,17 @@ void BattleModeStageInit()
         ene_wrk[i].move_box.pos[0] = sdp->epos[i][0];
         ene_wrk[i].move_box.pos[1] = sdp->epos[i][1];
         ene_wrk[i].move_box.pos[2] = sdp->epos[i][2];
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        // StageGhostLoadAfter has mapped the model. Only enqueue the active
+        // roster's baked PK2s. SetEneVram still runs on entry as usual.
+        const unsigned int model = jene_dat[sdp->map_no][sdp->ene_no[i]].mdl_no;
+        if (model < sizeof(pmanpk2) / sizeof(pmanpk2[0]))
+        {
+            const u_int *pak = pmanpk2[model];
+            if (pak && !pak[0] && pak[-3] == 6 && pak[-4] >= 16)
+                MikuPan_BakedTexture_QueueModel(pak + 4, pak[-4] - 16, 0);
+        }
+#endif
     }
 }
 
@@ -99,8 +118,15 @@ void BattleModeStageMain()
     switch(btl_wrk.mode)
     {
     case BTL_MODE_READY:
+    {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        const bool showing_intro = (ingame_wrk.stts & INGAME_STTS_DSP3D_OFF) != 0;
+#endif
         if (CallReadyGo() != 0)
         {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+            MikuPan_BakedTexture_ResetPreload();
+#endif
             btl_wrk.mode = BTL_MODE_GAME;
             btl_wrk.time = stage_dat[btl_wrk.stage_no].time;
 
@@ -114,6 +140,13 @@ void BattleModeStageMain()
 
             btl_mode_bgm_init = 1;
         }
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        else if (showing_intro && !mikupan_hidden_game_tick)
+        {
+            MikuPan_BakedTexture_StepPreload();
+        }
+#endif
+    }
     break;
     case BTL_MODE_GAME:
         if (btl_mode_bgm_init != 0)

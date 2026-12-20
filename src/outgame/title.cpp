@@ -2,6 +2,10 @@
 #include "common.h"
 #include "title.h"
 
+#ifdef MIKUPAN_VITA_UPDATER
+extern "C" void VitaUpdaterTitleFrame();
+#endif
+
 #include "btl_mode/btl_menu.h"
 MIKUPAN_NAMESPACE_BEGIN
 #include "data/load_door_num.h"
@@ -570,6 +574,10 @@ void TitleCtrl()
         if (!exit_prompt_open)
         {
             title_cnt++;
+#ifdef MIKUPAN_VITA_UPDATER
+            if (title_cnt >= 10)
+                VitaUpdaterTitleFrame();
+#endif
         }
 
         MikuPan_TitleBackgroundDrawRoom();
@@ -679,6 +687,10 @@ void TitleCtrl()
         title_wrk.csr = TitleRmlScreenActive() != 0 ? 0 : 1;
         title_wrk.mode = TITLE_TITLE_SEL;
     case TITLE_TITLE_SEL:
+#ifdef MIKUPAN_VITA_UPDATER
+        if (!exit_prompt_open)
+            VitaUpdaterTitleFrame();
+#endif
         if (L1_PRESSED() >= 1 && R1_PRESSED()  >= 1)
         {
             ttl_dsp.mode = 0;

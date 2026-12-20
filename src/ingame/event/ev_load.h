@@ -209,6 +209,7 @@ extern MSN_TITLE_WRK mttl_wrk;
 extern EVENT_LOAD_WRK ev_load_wrk;
 
 void LoadUncoverBegin(void);
+int LoadUncoverPending(void);
 void LoadUncoverCtrl(void);
 
 void MissionTitleInit(int msn_no);

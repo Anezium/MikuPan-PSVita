@@ -1,4 +1,7 @@
 #include "mikupan/mikupan_region.h"
+#ifdef MIKUPAN_USE_GXM_BACKEND
+#include <SDL3/SDL_thread.h>
+#endif
 #include "pht_make.h"
 #include "common.h"
 #include "enums.h"
@@ -279,54 +282,109 @@ void DrawPhotoBuffer(u_int pri, int addr, int szfl, int x, int y, int szw,
     DrawAll2D();
 }
 
+namespace
+{
+constexpr int kAlbumSlotBytes = 0xd350;
+// Derive the last useful LZSS payload from the game's original float test.
+constexpr float kPhotoLimit = 0.549f;
+constexpr u_int kSlideBytes = (u_int)(PHT_MAKE_BUFFER_SIZE * kPhotoLimit);
+static_assert((float)kSlideBytes / PHT_MAKE_BUFFER_SIZE <= kPhotoLimit &&
+              (float)(kSlideBytes + 1) / PHT_MAKE_BUFFER_SIZE > kPhotoLimit);
+static_assert(kSlideBytes + 16 <= kAlbumSlotBytes);
+
+// Return exactly the portion of the work area the encoder overwrote. In
+// particular LZSS leaves the bytes after the last block as it found them.
+static u_int EncodePhoto(u_char *raw, u_char *packed)
+{
+    if (SlideEncode(raw, packed, PHT_MAKE_BUFFER_SIZE, kSlideBytes) <= kPhotoLimit)
+        return 16 + ((u_int *)packed)[0];
+
+    for (char quality = 1; quality <= 4; ++quality)
+    {
+        memset(packed, 0xff, PHT_MAKE_BUFFER_SIZE);
+        if (CompressFile((u_short *)raw, (char *)packed, PHT_MAKE_BUFFER_SIZE, quality) < kPhotoLimit)
+            return PHT_MAKE_BUFFER_SIZE;
+    }
+    ((u_int *)packed)[1] = 2;
+    return PHT_MAKE_BUFFER_SIZE;
+}
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+// The original encoder's LZSS dictionary has a single owner. Every new
+// request, synchronous fallback and shutdown joins the previous encode.
+// The decoder uses its own dictionary and DCT state.
+struct PhotoJob
+{
+    alignas(16) u_char input[PHT_MAKE_BUFFER_SIZE];
+    alignas(16) u_char result[PHT_MAKE_BUFFER_SIZE];
+    u_int written;
+    SDL_Thread *thread;
+};
+static PhotoJob photo_job;
+
+static int SDLCALL EncodePhotoInBackground(void *arg)
+{
+    auto &job = *(PhotoJob *)arg;
+    job.written = EncodePhoto(job.input, job.result);
+    return 0;
+}
+
+static bool UsePreparedPhoto(const u_char *raw, u_char *packed)
+{
+    if (!photo_job.thread)
+        return false;
+    MikuPan_FinishPhotoCompression();
+
+    // Replacements (notably hidden furniture), the twelve reserved header
+    // bytes and absolute DCT alignment must all match at the real save tick.
+    if (!photo_job.written || photo_job.written > PHT_MAKE_BUFFER_SIZE ||
+        ((uintptr_t)packed & 15u) ||
+        memcmp(photo_job.input, raw, sizeof(photo_job.input)) != 0)
+        return false;
+    memcpy(packed, photo_job.result, photo_job.written);
+    return true;
+}
+#endif
+} // namespace
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+void MikuPan_FinishPhotoCompression()
+{
+    if (photo_job.thread)
+    {
+        SDL_WaitThread(photo_job.thread, nullptr);
+        photo_job.thread = nullptr;
+    }
+}
+
+void MikuPan_PreparePhotoCompression(const u_short *pixels, unsigned int bytes)
+{
+    MikuPan_FinishPhotoCompression();
+    if (!pixels || bytes != PHT_MAKE_BUFFER_SIZE - 16)
+        return;
+
+    // Unused header words are part of the LZSS input, even when zero.
+    const auto *event = (const u_char *)MikuPan_GetHostAddress(EVENT_ADDRESS);
+    memcpy(photo_job.input, event, 16);
+    *(u_int *)photo_job.input = bytes;
+    memcpy(photo_job.input + 16, pixels, bytes);
+    photo_job.written = 0;
+    photo_job.thread = SDL_CreateThread(EncodePhotoInBackground, "photo-codec", &photo_job);
+}
+#endif
+
 void CompressData(int addri, int addro, int n)
 {
-    int one_size;
-    u_int quality;
-    u_int *addr;
-    float value;
+    auto *raw = (u_char *)MikuPan_GetHostAddress(addri);
+    auto *packed = (u_char *)MikuPan_GetHostAddress(addri + PHT_MAKE_BUFFER_SIZE);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    if (!UsePreparedPhoto(raw, packed))
+#endif
+        EncodePhoto(raw, packed);
 
-    one_size = 0xd350;
-
-    value = SlideEncode((u_char*) MikuPan_GetHostAddress(addri),
-        (u_char*) MikuPan_GetHostAddress(addri + PHT_MAKE_BUFFER_SIZE),
-        PHT_MAKE_BUFFER_SIZE);
-
-    if (value > 0.549f)
-    {
-        quality = 1;
-
-        while (1)
-        {
-            memset((void*) MikuPan_GetHostAddress(addri + PHT_MAKE_BUFFER_SIZE),
-                   0xff, PHT_MAKE_BUFFER_SIZE);
-
-            value = CompressFile(
-                (u_short*) MikuPan_GetHostAddress(addri),
-                (char*) MikuPan_GetHostAddress(addri + PHT_MAKE_BUFFER_SIZE),
-                PHT_MAKE_BUFFER_SIZE, quality);
-
-            quality++;
-
-            if (value < 0.549f)
-            {
-                break;
-            }
-
-            if (quality >= 5)
-            {
-                addr = (u_int*) MikuPan_GetHostAddress(addri + PHT_MAKE_BUFFER_SIZE);
-                addr[1] = 2;
-
-                break;
-            }
-        }
-    }
-
-    memcpy((void*) MikuPan_GetHostAddress(addro + one_size * n),
-           (void*) MikuPan_GetHostAddress(addri + PHT_MAKE_BUFFER_SIZE),
-           one_size);
+    memcpy((void *)MikuPan_GetHostAddress(addro + kAlbumSlotBytes * n), packed, kAlbumSlotBytes);
 }
+
 
 void UncompressData(int addri, int n, int addro)
 {
@@ -1112,6 +1170,10 @@ void DispPhotoFrame0()
     }
 }
 
+// This draw continues after the preview overlay has been reset. The renderer
+// owns the fixed-size texture, not the live review page or the pause screen.
+static const MikuPan_TextureInfo *photo_fade;
+
 void DispPhotoFrame00(int flag)
 {
     static u_char cnt;
@@ -1143,14 +1205,21 @@ void DispPhotoFrame00(int flag)
         case 0:
             cnt = 0;
 
-            LocalCopyLtoB2(0, (sys_wrk.count & 1) * 0x8c0);
+            if (!photo_fade)
+                LocalCopyLtoB2(0, (sys_wrk.count & 1) * 0x8c0);
 
             flow++;
         /* case fall-through */
         case 1:
             a = 0x80 - ((cnt * 128) / 0x14);
 
-            LocalCopyBtoL(0, 0x1a40);
+            if (photo_fade)
+            {
+                MikuPan_ClearPauseScreenCapture(0x1a40);
+                EffectSubForgetLiveFramebufferCopy(0x1a40);
+            }
+            else
+                LocalCopyBtoL(0, 0x1a40);
 
             CopySprDToSpr(&ds, &sd);
 
@@ -1181,7 +1250,10 @@ void DispPhotoFrame00(int flag)
             ds.g = 0x80;
             ds.b = 0x80;
 
-            DispSprD(&ds);
+            if (photo_fade)
+                DispSprDTextureInfo(&ds, photo_fade);
+            else
+                DispSprD(&ds);
 
             if (cnt >= 20)
             {
@@ -1195,6 +1267,10 @@ void DispPhotoFrame00(int flag)
     }
 }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+static bool UseLivePhotoReviewPage();
+#endif
+
 int DispPhotoFrame1(int fl)
 {
     static int time1 = 100;
@@ -1203,6 +1279,9 @@ int DispPhotoFrame1(int fl)
     static u_char alp2 = 0;
     static int flash_fr = 0;
     static int fl_cnt = 0;
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    const bool settled = fl == 1 && fl_cnt == 0;
+#endif
     u_char a;
     int i;
     int j;
@@ -1332,6 +1411,10 @@ int DispPhotoFrame1(int fl)
 
             dq.alpha = 0x80;
 
+#ifdef __vita__
+            if ((fl == 1 || fl == 2) && hint_3d == 0 && MikuPan_UsePhotoFrameOverlay())
+                MikuPan_BeginPhotoReviewBackground();
+#endif
             DispSqrD(&dq);
 
             if (hint_3d != 0)
@@ -1355,6 +1438,9 @@ int DispPhotoFrame1(int fl)
 
                 fl_cnt--;
             }
+#ifdef __vita__
+            MikuPan_EndPhotoReviewBackground();
+#endif
         }
     }
 
@@ -1535,6 +1621,13 @@ int DispPhotoFrame1(int fl)
             }
 
             MikuPan_RenderPhotoPreviewInFrame();
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+            // Prefetch only after the flash and blur have finished. The
+            // renderer verifies the actual draws again at the commit tick.
+            if (settled && UseLivePhotoReviewPage() && EffectSubHasDeferredLiveCopy(0x2d00))
+                MikuPan_CapturePhotoFade(nullptr);
+#endif
 
             if (!MikuPan_UsePhotoFrameOverlay())
             {
@@ -2350,6 +2443,16 @@ void SetNegaFilter(int type)
     MikuPan_RenderPhotoNegativeInFrame();
 }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+static bool UseLivePhotoReviewPage()
+{
+    // DispPhotoFrame1 samples the live scene when it draws the review
+    // background. Only the fallback sprites consume the raw GS page.
+    // Keep hint transitions and their extra framebuffer copies unchanged.
+    return !hint_2d && !hint_3d && !hint_rea && MikuPan_UsePhotoFrameOverlay();
+}
+#endif
+
 void PhotoMake()
 {
     int num2;
@@ -2394,9 +2497,7 @@ void PhotoMake()
                     {
                         stop_effects = pic_save_flag;
 
-                        LocalCopyLtoB2(0, ((sys_wrk.count + 1) & 1) * 0x8c0);
-                        LocalCopyLtoL(((sys_wrk.count + 1) & 1) * 0x8c0,
-                                      (sys_wrk.count & 1) * 0x8c0);
+                        LocalCopyEffectFrame();
 
                         FModeScreenEffect();
 
@@ -2429,7 +2530,12 @@ void PhotoMake()
                         MikuPan_ActivatePhotoFrameOverlays();
                     }
                     DispPhotoFrame0();
-                    LocalCopyLtoL((sys_wrk.count & 1) * 0x8c0, 0x2d00);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+                    if (UseLivePhotoReviewPage())
+                        EffectSubDeferLiveCopy(0x2d00);
+                    else
+#endif
+                        LocalCopyLtoL((sys_wrk.count & 1) * 0x8c0, 0x2d00);
                     DispPhotoFrame1(0);
                     DispPhotoFrame1(1);
 
@@ -2592,7 +2698,21 @@ void PhotoMake()
             DrawPhotoHinttex2(1, 0x470, hint_2d_num);
             break;
         case 8:
-            LocalCopyLtoL((sys_wrk.count & 1) * 0x8c0, 0x1a40);
+        {
+            // The CPU album and thumbnail encoders leave the scene untouched.
+            // On a confirmed opaque black clear the restore would just draw
+            // black over black. Keep 0x2d00 live through its final draw. If
+            // the alias moves, the normal path MUST materialize it first:
+            // the raw page can still contain an earlier hint photograph.
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+            const bool live = UseLivePhotoReviewPage() && MikuPan_ResolvePhotoCapture() &&
+                              EffectSubHasDeferredLiveCopy(0x2d00) &&
+                              MikuPan_CanReuseBlackPhotoBackground();
+#else
+            const bool live = false;
+#endif
+            if (!live)
+                LocalCopyLtoL((sys_wrk.count & 1) * 0x8c0, 0x1a40);
             MikuPan_TakePhotoFromResolvedScreen();
             MikuPan_ActivatePhotoFrameOverlays();
             CompPhotoFromWorkArea(photo_wrk.adr_no);
@@ -2600,15 +2720,27 @@ void PhotoMake()
             WaitFrameTop(1);
             MakeSPhotoFromWorkArea(photo_wrk.adr_no);
             WaitFrameTop(0);
-            LocalCopyLtoL(0x1a40, ((sys_wrk.count + 1) & 1) * 0x8c0);
-            EffectSubClearDeferredLiveCopy();
+            if (!live)
+            {
+                LocalCopyLtoL(0x1a40, ((sys_wrk.count + 1) & 1) * 0x8c0);
+                EffectSubClearDeferredLiveCopy();
+            }
             DrawAll2D();
             DispPhotoFrame1(2);
+            if (live)
+                EffectSubForgetLiveFramebufferCopy(0x2d00);
             DrawAll2D();
             SetBlurOff();
 
             ingame_wrk.stts &= ~0x20;
 
+            photo_fade = nullptr;
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+            // Only this sequence starts opaque and keeps alpha opaque.
+            // GS expansion (min(255, 2 * alpha)) is then an identity.
+            if (live && UseLivePhotoReviewPage())
+                photo_fade = MikuPan_CapturePhotoFade((u_char *)MikuPan_GetHostPointer(EFFECT_ADDRESS));
+#endif
             DispPhotoFrame00(1);
 
             if (hint_rea != 0)
@@ -2621,6 +2753,7 @@ void PhotoMake()
             DrawAll2D();
             MikuPan_QueueResolvedPhotoPreview();
             break;
+        }
         case 9:
             MikuPan_ResetPhotoFrameOverlay();
             break;
@@ -2771,6 +2904,10 @@ void PhotoMake_EneDead()
 
 void PhotoMakeSaveInit()
 {
+    // A soft reset can leave the finder before the normal commit and fade.
+    photo_wrk.mode = PHOTO_MODE_NO_REQ;
+    EffectSubForgetLiveFramebufferCopy(0x2d00);
+    photo_fade = nullptr;
     pic_save_flag = 0;
     MikuPan_ResetPhotoFrameOverlay();
 }

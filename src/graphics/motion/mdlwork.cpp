@@ -11,6 +11,7 @@ MIKUPAN_NAMESPACE_END
 #include "graphics/graph3d/sglight.h"
 #include "graphics/graph3d/sgsu.h"
 #include "graphics/graph3d/sgsup.h"
+#include "graphics/graph3d/shadow.h"
 #include "graphics/motion/accessory.h"
 #include "graphics/motion/mdlact.h"
 #include "graphics/motion/motion.h"
@@ -40,13 +41,21 @@ void ManmdlSetAlpha(void *sgd_top, u_char alpha)
     matp = GetMaterialPtr(hs, 0);
     phead = GetPHead(hs);
 
+    int changed = 0;
     while (matp < (SgMaterial *)phead)
     {
-        matp->Diffuse[3] = alpha;
+        if (matp->Diffuse[3] != alpha)
+        {
+            matp->Diffuse[3] = alpha;
+            changed = 1;
+        }
         matp++;
     }
 
-    ++MikuPan_SgLightEpoch;
+    if (changed)
+    {
+        ++MikuPan_SgLightEpoch;
+    }
 }
 
 char motCheckTrRateMdl(u_int mdl_no)
@@ -725,6 +734,8 @@ char MsnInitPlyr()
 
         plyr_init_ctrl.step = 2;
     case 2:
+        // Costume loads reuse the same storage, even within a single room.
+        ShadowForgetPlayerCaster();
         init_load_id = LoadReq(plyr_file_id[pk2_id].pk2, PLYR_FILE_ADDRESS);
         plyr_init_ctrl.step = 3;
         break;
@@ -734,7 +745,13 @@ char MsnInitPlyr()
             break;
         }
 
-        SetManmdlTm2((u_int*)MikuPan_GetHostAddress(PLYR_FILE_ADDRESS), 0, 1);
+        {
+            u_int *pak = (u_int *)MikuPan_GetHostAddress(PLYR_FILE_ADDRESS);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+            if (pak[0] || !MikuPan_BakedTexture_QueuePlayer(pak + 4, plyr_file_id[pk2_id].pk2))
+#endif
+                SetManmdlTm2(pak, 0, 1);
+        }
         plyr_init_ctrl.step = 4;
         sync_flg = 2;
         break;
@@ -993,9 +1010,13 @@ void motEneTexAnm(ANI_CTRL *ani_ctrl, u_int work_id)
 {
     u_int *pk2_p;
     u_int i;
-    u_int offset;
     static u_int cnt = 0;
     int num; // this does not get added to STAB
+
+    if (!ani_ctrl || !ani_ctrl->mdl_p || !ani_ctrl->tanm_p)
+    {
+        return;
+    }
 
     if (sys_wrk.count % 2)
     {
@@ -1009,22 +1030,24 @@ void motEneTexAnm(ANI_CTRL *ani_ctrl, u_int work_id)
         num = 7 - num;
     }
 
-    pk2_p = (u_int*)GetFileInPak(ani_ctrl->tanm_p, num);
-
     for (i = 0; i < 4; i++)
     {
         if (ene_vram_ctrl[i].mdl_p == ani_ctrl->mdl_p)
         {
-            offset = ene_vram_ctrl[i].offset;
-        }
-
-        if (i == 3)
-        {
-            return;
+            break;
         }
     }
 
-    SetManmdlTm2(pk2_p, offset, 0);
+    if (i == 4 || (u_int)num >= ani_ctrl->tanm_p[0])
+    {
+        return;
+    }
+
+    pk2_p = (u_int *)GetFileInPak(ani_ctrl->tanm_p, num);
+    if (pk2_p)
+    {
+        SetManmdlTm2(pk2_p, ene_vram_ctrl[i].offset, 0);
+    }
 }
 
 void motInitEneKuttuki()

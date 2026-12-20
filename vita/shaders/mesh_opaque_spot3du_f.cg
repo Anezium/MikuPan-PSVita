@@ -1,0 +1,60 @@
+/* Three active spotlights, diffuse only, no grayscale, no branch.
+ *
+ * Selected only when PackActiveSpots packed exactly three lights, all of them
+ * inside the colour-spot contract (CanUseColorSpots): 0 <= cut <= 1, gain > 0,
+ * 0 < power <= 65504, |dir| normalised, finite small diffuse. Those
+ * preconditions are what make the three simplifications below exact, not
+ * approximate, against mesh_opaque_spot_f.cg:
+ *   - uSpotCount.x is always 3, so the third light is never branched out;
+ *   - max(gain, 0) is gain because every packed gain is > 0;
+ *   - the uFlags3.x / uFlags2.x grayscale lerps are lifted because the caller
+ *     only takes this program when both flags are 0.
+ * uSpotInt[i].xyz carries (cut, gain, power), the same packing that
+ * mesh_opaque_spot2du_f.cg uses, so no uSpotPow array is needed.
+ * uSpotSpec is absent: the caller only takes this program when every active
+ * spot has zero specular colour, which makes the dropped terms exactly 0.
+ * Same alpha as mesh_opaque_f without fixed alpha, so this program is also
+ * correct when the draw keeps GS blending enabled. */
+half4 main(
+    float2 vUV : TEXCOORD0,
+    half4 vLitColor : TEXCOORD1,
+    half3 vNormalVS : TEXCOORD4,
+    float3 vViewPos : TEXCOORD5,
+    uniform sampler2D uTexture,
+    uniform float4 uFog,
+    uniform half4 uFogColor,
+    uniform half4 uBwAlpha,
+    uniform float4 uSpotPos[3],
+    uniform half4 uSpotDir[3],
+    uniform half4 uSpotDiff[3],
+    uniform float4 uSpotInt[3])
+{
+    half4 texel = (half4)tex2D(uTexture, vUV);
+    half3 tex = texel.rgb;
+
+    float3 src0 = uSpotPos[0].xyz - vViewPos;
+    float3 src1 = uSpotPos[1].xyz - vViewPos;
+    float3 src2 = uSpotPos[2].xyz - vViewPos;
+    float3 dist2 = float3(dot(src0, src0), dot(src1, src1), dot(src2, src2));
+    float3 inv = rsqrt(max(dist2, 1e-6f));
+    half3 L0 = (half3)(src0 * inv.x);
+    half3 L1 = (half3)(src1 * inv.y);
+    half3 L2 = (half3)(src2 * inv.z);
+    half3 cd = max(half3(dot(L0, uSpotDir[0].xyz), dot(L1, uSpotDir[1].xyz),
+                         dot(L2, uSpotDir[2].xyz)), 0.0h);
+    half3 cut = (half3)float3(uSpotInt[0].x, uSpotInt[1].x, uSpotInt[2].x);
+    half3 gain = (half3)float3(uSpotInt[0].y, uSpotInt[1].y, uSpotInt[2].y);
+    float3 power = float3(uSpotInt[0].z, uSpotInt[1].z, uSpotInt[2].z);
+    half3 gate = saturate((cd * cd - cut) * gain);
+    half3 f = max(half3(dot(vNormalVS, L0), dot(vNormalVS, L1),
+                        dot(vNormalVS, L2)), 0.0h);
+    half3 strength = min((half3)(f * power * inv), 1.0h);
+    half3 lightCol = vLitColor.rgb + (uSpotDiff[0].rgb * strength.x) * gate.x;
+    lightCol += (uSpotDiff[1].rgb * strength.y) * gate.y;
+    lightCol += (uSpotDiff[2].rgb * strength.z) * gate.z;
+
+    half3 col = saturate(saturate(lightCol) * tex * 1.9921875h);
+    half fogFactor = clamp(vLitColor.w, (half)uFog.x, (half)uFog.y);
+    col = lerp(uFogColor.rgb, col, fogFactor);
+    return half4(col, texel.a * saturate(uBwAlpha.z));
+}

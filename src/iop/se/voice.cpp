@@ -10,6 +10,13 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__vita__) || defined(MIKUPAN_VITA_AUDIO)
+#define MIKUPAN_BATCH_VOICES 1
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#define MIKUPAN_VOICE_NEON 1
+#endif
+#endif
 
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -30,6 +37,10 @@ static u_int voice_audio_revision;
 /* One SPU buffer half (128 blocks) per fill keeps at most one IRQA crossing
    per call, so the streamer's IRQ -> upload -> re-arm handshake stays ordered. */
 #define VOICE_MAX_BLOCKS_PER_FILL 128
+static constexpr int kVoiceBatchLimit = 8;
+static constexpr u_int kLastBlockStart = sizeof(spuRam) / sizeof(spuRam[0]) - ADPCM_BLOCK_WORDS;
+static_assert(kVoiceBatchLimit * ADPCM_BLOCK_SAMPLES * 2 * sizeof(s16) <= VOICE_BUFFER_BYTES);
+static_assert(VOICE_TARGET_QUEUE_BYTES <= VOICE_BUFFER_BYTES);
 #define ADSR_LEVEL_BITS 15
 #define ADSR_LEVEL_MAX ((1 << ADSR_LEVEL_BITS) - 1)
 
@@ -65,6 +76,49 @@ void VoiceUnlock(void)
 {
     UnlockVoices();
 }
+
+static SDL_AudioStream *CreatePlaybackStream()
+{
+    SDL_AudioSpec spec{SDL_AUDIO_S16, 2, 48000};
+    return SDL_CreateAudioStream(&spec, &spec);
+}
+
+#if defined(__vita__) || defined(MIKUPAN_VITA_AUDIO)
+// SeGetFreeVoice takes the lowest free SE slot first. Binding a new stream
+// during KEY ON can wait a full audio period for the physical device. Bind
+// the common voices together before the IOP threads start. Leave allocation
+// failures and less common slots to the normal lazy path.
+static void PrepareEffectStreams()
+{
+    if (!audio_dev)
+        return;
+
+    constexpr int first = 24;
+    constexpr int count = 8;
+    static_assert(first + count <= VOICE_NUM);
+    SDL_AudioStream *streams[count];
+    int made = 0;
+    for (; made < count; ++made)
+    {
+        streams[made] = CreatePlaybackStream();
+        if (!streams[made])
+            break;
+    }
+    if (!made)
+        return;
+    if (!SDL_BindAudioStreams(audio_dev, streams, made))
+    {
+        for (int i = 0; i < made; ++i)
+            SDL_DestroyAudioStream(streams[i]);
+        return;
+    }
+    for (int i = 0; i < made; ++i)
+    {
+        voices[first + i].stream = streams[i];
+        ApplyVoiceStreamGain(&voices[first + i]);
+    }
+}
+#endif
 
 void VoicesInit()
 {
@@ -114,6 +168,9 @@ void VoicesInit()
         }
     }
     memset(iop_stat.sev_stat, 0, sizeof(iop_stat.sev_stat));
+#if defined(__vita__) || defined(MIKUPAN_VITA_AUDIO)
+    PrepareEffectStreams();
+#endif
 }
 
 static void ApplyVoiceStreamGain(VOICE *v)
@@ -158,13 +215,7 @@ static bool EnsureVoiceStream(VOICE *v)
         return false;
     }
 
-    SDL_AudioSpec spec;
-    SDL_zero(spec);
-    spec.channels = 2;
-    spec.format = SDL_AUDIO_S16;
-    spec.freq = 48000;
-
-    v->stream = SDL_CreateAudioStream(&spec, &spec);
+    v->stream = CreatePlaybackStream();
     if (v->stream == NULL)
     {
         info_log("Failed to create audio stream: %s", SDL_GetError());
@@ -317,18 +368,18 @@ static s16 ClampS32ToS16(s32 value)
 
     return (s16)value;
 }
-static bool DecodeVoiceBlock(int vNo, s16 *out)
+static bool DecodeVoiceBlock(int vNo, s16 *out, const s16 *saved = nullptr)
 {
     VOICE *v = &voices[vNo];
 
-    if (v->nax + ADPCM_BLOCK_WORDS > sizeof(spuRam) / sizeof(spuRam[0]))
+    if (v->nax > kLastBlockStart)
     {
         info_log("Voice %d decode exceeded SPU RAM", vNo);
         StopVoicePlayback(vNo);
         return false;
     }
 
-    s16 *src = (s16 *) &spuRam[v->nax];
+    const s16 *src = saved ? saved : &spuRam[v->nax];
 
     MikuPan_DecodeAdpcmBlock(out, src, v->histL, v->histR);
     v->nax += ADPCM_BLOCK_WORDS;
@@ -398,6 +449,77 @@ static bool EnsureResampler(VOICE *v, int channels)
     }
     return true;
 }
+#ifdef MIKUPAN_VOICE_NEON
+// For a constant sustain, only the sample clock changes. The scalar path
+// still handles every phase transition and every counter rollover.
+static bool VoicePlateau(const VOICE *v, int frames, s32 &level, u_int &counter)
+{
+    counter = v->adsr_counter;
+    level = ADSR_LEVEL_MAX;
+    if (!VoiceAdsrConfigured(v))
+        return true;
+    if (v->adsr_phase != VOICE_ADSR_SUSTAIN || v->adsr_level <= 0)
+        return false;
+    level = v->adsr_level;
+    const unsigned shift = (v->adsr2 >> 8) & 31;
+    unsigned inc = 0x8000u >> (shift > 11 ? shift - 11 : 0);
+    if ((v->adsr2 & 0xc000) == 0x8000 && level > 0x6000)
+        inc >>= 2;
+    counter += (inc ? inc : 1u) * frames;
+    return counter < 0x8000u;
+}
+
+static bool MixVoicePlateau(int frames, VOICE *left, VOICE *right,
+                            s32 ll, s32 lr, s32 rl, s32 rr)
+{
+    u_int lc, rc = 0;
+    s32 le, re = 0;
+    if (frames < 8 || !VoicePlateau(left, frames, le, lc) ||
+        (right && !VoicePlateau(right, frames, re, rc)))
+        return false;
+    ll = ApplyEnvelopeToVolume(ll, le);
+    lr = ApplyEnvelopeToVolume(lr, le);
+    rl = ApplyEnvelopeToVolume(rl, re);
+    rr = ApplyEnvelopeToVolume(rr, re);
+    // VQDMULH is the signed Q15 product except for -32768 * -32768.
+    // Preserve ApplyVolume's narrowing before the final saturating mix.
+    if (ll < -32767 || ll > 32767 || lr < -32767 || lr > 32767 ||
+        rl < -32767 || rl > 32767 || rr < -32767 || rr > 32767)
+        return false;
+    left->adsr_counter = lc;
+    if (right)
+        right->adsr_counter = rc;
+    s16 *pcm = left->buffer;
+    // Mono samples already occupy the upper half of the scratch buffer.
+    int i = 0;
+    for (; i + 8 <= frames; i += 8)
+    {
+        int16x8x2_t out;
+        if (right)
+        {
+            const int16x8x2_t in = vld2q_s16(pcm + 2 * i);
+            out.val[0] = vqaddq_s16(vqdmulhq_n_s16(in.val[0], ll), vqdmulhq_n_s16(in.val[1], rl));
+            out.val[1] = vqaddq_s16(vqdmulhq_n_s16(in.val[0], lr), vqdmulhq_n_s16(in.val[1], rr));
+        }
+        else
+        {
+            const int16x8_t in = vld1q_s16(pcm + frames + i);
+            out.val[0] = vqdmulhq_n_s16(in, ll);
+            out.val[1] = vqdmulhq_n_s16(in, lr);
+        }
+        vst2q_s16(pcm + 2 * i, out);
+    }
+    for (; i < frames; ++i)
+    {
+        const s16 l = right ? pcm[2 * i] : pcm[frames + i];
+        const s16 r = right ? pcm[2 * i + 1] : 0;
+        pcm[2 * i] = ClampS32ToS16(ApplyVolume(l, ll) + ApplyVolume(r, rl));
+        pcm[2 * i + 1] = ClampS32ToS16(ApplyVolume(l, lr) + ApplyVolume(r, rr));
+    }
+    return true;
+}
+#endif
+
 static void MixOutput(int frames, VOICE *left, VOICE *right)
 {
     s16 *pcm = left->buffer;
@@ -405,6 +527,10 @@ static void MixOutput(int frames, VOICE *left, VOICE *right)
     const s32 rl = right ? GetVoiceLeftVolume(right) : 0;
     const s32 rr = right ? GetVoiceRightVolume(right) : 0;
     if (!right) memmove(pcm + frames, pcm, frames * sizeof(s16));
+#ifdef MIKUPAN_VOICE_NEON
+    if (MixVoicePlateau(frames, left, right, ll, lr, rl, rr))
+        return;
+#endif
     for (int i = 0; i < frames; ++i)
     {
         const s16 l = right ? pcm[i * 2] : pcm[frames + i];
@@ -417,6 +543,46 @@ static void MixOutput(int frames, VOICE *left, VOICE *right)
             + ApplyVolume(r, ApplyEnvelopeToVolume(rr, re)));
     }
 }
+#ifdef MIKUPAN_BATCH_VOICES
+// Decoding advances NAX and may raise IRQA. Never decode past an envelope
+// that could stop a voice before the next block would have been requested.
+static bool CanBatchVoice(const VOICE *v, int frames)
+{
+    if (!VoiceAdsrConfigured(v))
+        return true;
+    if (v->adsr_phase != VOICE_ADSR_SUSTAIN || v->adsr_level <= 0)
+        return false;
+    if (!(v->adsr2 & 0x4000))
+        return true;
+    const unsigned shift = (v->adsr2 >> 8) & 31;
+    const unsigned inc = 0x8000u >> (shift > 11 ? shift - 11 : 0);
+    return v->adsr_counter + (inc ? inc : 1u) * frames < 0x8000u;
+}
+
+static int VoiceBatchSize(const VOICE *left, const VOICE *right, int room, int remaining)
+{
+    // Keep the first submission prompt. Finish tiny writes one block at a time.
+    if (room > VOICE_TARGET_QUEUE_BYTES / 4 - 128 || room < 64 ||
+        remaining < 2 || !CanBatchVoice(left, room) ||
+        (right && !CanBatchVoice(right, room)))
+        return 1;
+    // The resampler is drained here, but may be retaining input for its
+    // filter. Count all pending source frames against this conservative
+    // bound. One pitch unit exceeds the SDL integer-Hz truncation error.
+    const int pitch = left->pitch ? left->pitch : 0x1000;
+    const int pending = SDL_GetAudioStreamQueued(left->resampler);
+    if (pending < 0)
+        return 1;
+    const int budget = ((room - 1) * (pitch - 1) >> 12) - pending / (right ? 4 : 2);
+    int count = budget / ADPCM_BLOCK_SAMPLES;
+    if (count < 2)
+        return 1;
+    if (count > remaining)
+        count = remaining;
+    return count < kVoiceBatchLimit ? count : kVoiceBatchLimit;
+}
+#endif
+
 static void FillOutput(int leftNo, int rightNo)
 {
     VOICE *left = &voices[leftNo];
@@ -430,11 +596,14 @@ static void FillOutput(int leftNo, int rightNo)
     }
     int blocks = 0;
     bool failed = false;
-    while (SDL_GetAudioStreamQueued(left->stream) < VOICE_TARGET_QUEUE_BYTES)
+    while (true)
     {
+        const int queued = SDL_GetAudioStreamQueued(left->stream);
+        if (queued < 0) { failed = true; break; }
+        if (queued >= VOICE_TARGET_QUEUE_BYTES) break;
         const int available = SDL_GetAudioStreamAvailable(left->resampler);
         if (available < 0) { failed = true; break; }
-        const int room = (VOICE_TARGET_QUEUE_BYTES - SDL_GetAudioStreamQueued(left->stream)) / 4;
+        const int room = (VOICE_TARGET_QUEUE_BYTES - queued) / 4;
         const int frames = available / (channels * int(sizeof(s16))) < room
             ? available / (channels * int(sizeof(s16))) : room;
         if (frames > 0)
@@ -461,18 +630,49 @@ static void FillOutput(int leftNo, int rightNo)
             break;
         }
         if (blocks >= VOICE_MAX_BLOCKS_PER_FILL) break;
-        s16 a[ADPCM_BLOCK_SAMPLES], b[ADPCM_BLOCK_SAMPLES], interleaved[ADPCM_BLOCK_SAMPLES * 2];
-        if (!DecodeVoiceBlock(leftNo, a) || (right && !DecodeVoiceBlock(rightNo, b)))
-        { failed = true; break; }
-        for (int i = 0; i < ADPCM_BLOCK_SAMPLES; ++i)
+        int batch = 1;
+#ifdef MIKUPAN_BATCH_VOICES
+        batch = VoiceBatchSize(left, right, room, VOICE_MAX_BLOCKS_PER_FILL - blocks);
+        // The stereo stream alternates 2 KiB halves. Submit prior blocks to
+        // SDL before the last block raises IRQA, and submit that block alone.
+        if (right && batch > 1)
         {
-            interleaved[i * 2] = a[i];
-            interleaved[i * 2 + 1] = right ? b[i] : 0;
+            constexpr unsigned half = 2048 / (ADPCM_BLOCK_WORDS * sizeof(s16));
+            const unsigned index = (left->nax - left->ssa) / ADPCM_BLOCK_WORDS;
+            const int prior = int(half - 1 - index % half);
+            if (batch > prior) batch = prior ? prior : 1;
         }
-        if (!SDL_PutAudioStreamData(left->resampler, right ? interleaved : a,
-                                    ADPCM_BLOCK_SAMPLES * channels * int(sizeof(s16))))
+#endif
+        // SDL copies the input before returning. Reuse the voice's scratch
+        // buffer and keep the original per-block order of both channels.
+        int count = 0;
+        do
+        {
+            s16 *dst = left->buffer + count * ADPCM_BLOCK_SAMPLES * channels;
+            s16 a[ADPCM_BLOCK_SAMPLES], b[ADPCM_BLOCK_SAMPLES];
+            // The left address notification can wake the streamer, which
+            // refills both halves without taking voice_mutex. Capture the
+            // matching right block before that notification can recycle it.
+            s16 saved[ADPCM_BLOCK_WORDS];
+            if (right && right->nax <= kLastBlockStart)
+                memcpy(saved, &spuRam[right->nax], sizeof(saved));
+            if (!DecodeVoiceBlock(leftNo, right ? a : dst) ||
+                (right && !DecodeVoiceBlock(rightNo, b, saved)))
+            { failed = true; break; }
+            if (right)
+                for (int i = 0; i < ADPCM_BLOCK_SAMPLES; ++i)
+                {
+                    dst[i * 2] = a[i];
+                    dst[i * 2 + 1] = b[i];
+                }
+            ++count;
+            ++blocks;
+        } while (count < batch && left->isPlaying && (!right || right->isPlaying) &&
+                 !(left->header & 0x100) && (!right || !(right->header & 0x100)) &&
+                 left->nax < kLastBlockStart && (!right || right->nax < kLastBlockStart));
+        if (failed || !SDL_PutAudioStreamData(left->resampler, left->buffer,
+                                             count * ADPCM_BLOCK_SAMPLES * channels * int(sizeof(s16))))
         { failed = true; break; }
-        ++blocks;
     }
     if (failed)
     {
@@ -492,6 +692,9 @@ static void FillOutput(int leftNo, int rightNo)
 void VoiceRun()
 {
     LockVoices();
+#ifdef MIKUPAN_BATCH_VOICES
+    MikuPan_SdLatchVoiceControls();
+#endif
     RefreshVoiceStreamGains();
     for (int i = 0; i < VOICE_NUM; ++i)
     {
@@ -596,9 +799,8 @@ void Key_Off(int vNo)
     UnlockVoices();
 }
 
-void VoiceSetKeySwitch(int core, u_int value, int key_on)
+void VoiceSetKeySwitchLocked(int core, u_int value, int key_on)
 {
-    LockVoices();
     for (int voice = 0; voice < 24; voice++)
     {
         if ((value & (1u << voice)) == 0)
@@ -621,7 +823,6 @@ void VoiceSetKeySwitch(int core, u_int value, int key_on)
             KeyOffUnlocked(voice_index);
         }
     }
-    UnlockVoices();
 }
 
 static void CloseVoiceUnlocked(int vNo)

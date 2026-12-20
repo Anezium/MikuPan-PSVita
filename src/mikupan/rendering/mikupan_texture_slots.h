@@ -96,6 +96,14 @@ void MikuPan_TexSlots_ReleaseTextures(void);
 
 /// Releases every texture the slots created and forgets every upload.
 void MikuPan_TexSlots_Shutdown(void);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+/// Visit every 2D cache GPU texture that can be recreated losslessly on demand.
+void MikuPan_TexSlots_CollectEvictable(
+    void (*callback)(uint32_t key, unsigned int gpu_id, void *userdata),
+    void *userdata);
+/// Release one 2D cache GPU texture identified by a key from CollectEvictable.
+int MikuPan_TexSlots_EvictKey(uint32_t key);
+#endif
 
 #ifdef __cplusplus
 }

@@ -15,13 +15,36 @@
 #include "graphics/motion/motion.h"
 #include "ingame/map/furn_dat.h"
 #include "main/glob.h"
+#ifdef __vita__
+#include "ingame/event/ev_load.h"
+#include "mikupan/rendering/mikupan_renderer.h"
+#endif
 #include "os/eeiop/eese.h"
 #include "os/pad.h"
 
 #include <string.h>
+#if defined(__vita__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 
 MIKUPAN_NAMESPACE_BEGIN
+
+#if defined(__GNUC__)
+void MikuPan_SgBumpRigidPoseEpoch(void) __attribute__((weak));
+#else
+void MikuPan_SgBumpRigidPoseEpoch(void);
+#endif
+
+static inline void mimBumpRigidPoseEpoch(void)
+{
+#if defined(__GNUC__)
+    if (MikuPan_SgBumpRigidPoseEpoch != NULL)
+#endif
+    {
+        MikuPan_SgBumpRigidPoseEpoch();
+    }
+}
 
 typedef struct {
     u_char file_id[4];
@@ -318,27 +341,30 @@ void mimSetReso(MIME_CTRL *m_ctrl, u_char reso)
 
 void mimClearVertex(MIME_CTRL *m_ctrl)
 {
-    u_int i;
-    u_int vtx_num;
-    sceVu0FVECTOR *pkt;
-    sceVu0FVECTOR *vtx;
-    MIME_DAT *mdat;
-
-    mdat = m_ctrl->mdat;
-
-    vtx_num = mdat->vtx_num;
-
-    vtx = mdat->vtx;
-    pkt = mdat->pkt;
-
-    for (i = 0; i < vtx_num; i++)
+    MIME_DAT *mdat = m_ctrl->mdat;
+    if (mdat->vtx_num)
     {
-        Vu0CopyVector(*pkt, *vtx);
+        // The original vertices live in the separate snapshot from mimSetMimeDat.
+        memcpy(mdat->pkt, mdat->vtx, mdat->vtx_num * sizeof(sceVu0FVECTOR));
+    }
+    mimBumpRigidPoseEpoch();
+}
 
-        pkt++;
-        vtx++;
+#if defined(__vita__) && defined(__ARM_NEON)
+static inline void mimBlendBlock(sceVu0FVECTOR *pkt, const sceVu0FVECTOR *key,
+                                 u_int count, float weight)
+{
+    // Four floats per vertex. Preserve the packet's fourth word verbatim.
+    // Explicit vector operations keep the scalar multiply/add order on A9.
+    const uint32x4_t xyz = {~0u, ~0u, ~0u, 0u};
+    for (u_int k = 0; k < count; ++k)
+    {
+        const float32x4_t base = vld1q_f32(pkt[k]);
+        const float32x4_t result = vmlaq_n_f32(base, vld1q_f32(key[k]), weight);
+        vst1q_f32(pkt[k], vbslq_f32(xyz, result, base));
     }
 }
+#endif
 
 void mimCalcVertex(MIME_CTRL *m_ctrl, WMIM_CTRL *wmim, u_char clear_vtx_flg)
 {
@@ -361,6 +387,9 @@ void mimCalcVertex(MIME_CTRL *m_ctrl, WMIM_CTRL *wmim, u_char clear_vtx_flg)
     mdat = m_ctrl->mdat;
 
     key_num = mimGetKeymdlNum(mdat->dat);
+#if defined(__vita__) && defined(__ARM_NEON)
+    const bool use_neon = MikuPan_VertexNeonMatchesScalar();
+#endif
 
     if (clear_vtx_flg != 0)
     {
@@ -428,15 +457,20 @@ void mimCalcVertex(MIME_CTRL *m_ctrl, WMIM_CTRL *wmim, u_char clear_vtx_flg)
 
         ko_top = (u_int *)&key_top[1];
 
-        /// Had to swap it it was causing random crashes
-        pkt = &mdat->pkt[ko_top[1]];
-
         for (j = 0; j < koblock_num; j++)
         {
             vtx_num = ko_top[0];
             pkt = &mdat->pkt[ko_top[1]];
             key = (sceVu0FVECTOR *)(&ko_top[4]);
 
+#if defined(__vita__) && defined(__ARM_NEON)
+            if (use_neon)
+            {
+                mimBlendBlock(pkt, key, vtx_num, weight);
+                ko_top = (u_int *)(key + vtx_num);
+                continue;
+            }
+#endif
             for (k = 0; k < vtx_num; k++)
             {
                 sceVu0ScaleVectorXYZ(vec, *key, weight);
@@ -451,6 +485,7 @@ void mimCalcVertex(MIME_CTRL *m_ctrl, WMIM_CTRL *wmim, u_char clear_vtx_flg)
 
             ko_top = (u_int *)key;
         }
+        mimBumpRigidPoseEpoch();
     }
 }
 
@@ -519,18 +554,86 @@ void mimSetOriVertex(MIME_DAT *mdat)
     }
 }
 
+#ifdef __vita__
+/* Mirrors mimAddFrame() one tick ahead: a non-looping control whose frame
+ * counter wraps this tick stops, and stat != 2 then freezes whatever vertices
+ * were last computed. That final computation must not be skipped, or the
+ * frozen pose is an intermediate frame instead of the last one. Weighted and
+ * looping controls are always recomputed on the next visible tick, and bgmim
+ * controls ignore stat entirely, so only the main list matters here. */
+static int mimCtrlEndsThisTick(MIME_CTRL *m_ctrl, u_int *dat)
+{
+    int frame;
+    u_int step;
+
+    if ((m_ctrl->flg & 0x1) != 0 || m_ctrl->loop != 0 || m_ctrl->reso == 0)
+    {
+        return 0;
+    }
+
+    if (m_ctrl->cnt + 1 < m_ctrl->reso)
+    {
+        return 0;
+    }
+
+    step = (m_ctrl->cnt + 1) / m_ctrl->reso;
+    frame = m_ctrl->rev == 0 ? m_ctrl->frame + (int)step : m_ctrl->frame - (int)step;
+
+    if (m_ctrl->rev == 0)
+    {
+        /* Deliberately the same unsigned-flavoured comparison as
+         * mimAddFrame() so the prediction agrees with it bit for bit. */
+        return frame >= (int)mimGetFrameNum(dat) || (u_int)frame >= mimGetFrameNum(dat);
+    }
+
+    return frame <= -1;
+}
+
+static int mimAnyCtrlEndsThisTick(ANI_CTRL *ani_ctrl)
+{
+    u_int i;
+
+    if (ani_ctrl->mim == NULL)
+    {
+        return 0;
+    }
+
+    for (i = 0; i < ani_ctrl->mim_num; i++)
+    {
+        MIME_CTRL *m_ctrl = &ani_ctrl->mim[i];
+
+        if (m_ctrl->stat == 2 && mimCtrlEndsThisTick(m_ctrl, m_ctrl->mdat->dat))
+        {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+#endif
+
 void mimSetVertex(ANI_CTRL *ani_ctrl)
 {
     MIME_DAT *mdat;
     u_int stat;
     u_int i;
     u_char flg[30];
+#ifdef __vita__
+    int skip_calc;
+#endif
 
     u_int mim_num; // not from the debugging symbols
     u_int bg_num; // not from the debugging symbols
 
     mim_num = ani_ctrl->mim_num;
     bg_num = ani_ctrl->bg_num;
+
+#ifdef __vita__
+    /* The blended vertices only feed mesh building. Nothing reads them on a
+     * hidden tick — except while the uncover mesh cache is settling — so the
+     * blending is skipped and only the frame/weight state advances. */
+    skip_calc = mikupan_hidden_game_tick && !LoadUncoverPending() && !mimAnyCtrlEndsThisTick(ani_ctrl);
+#endif
 
     for (i = 0; i < 30; i++)
     {
@@ -559,13 +662,18 @@ void mimSetVertex(ANI_CTRL *ani_ctrl)
 
         if (stat == 2)
         {
-            if (ani_ctrl->wmim == NULL)
+#ifdef __vita__
+            if (!skip_calc)
+#endif
             {
-                mimCalcVertex(m_ctrl, NULL, flg[m_ctrl->parts_id]);
-            }
-            else
-            {
-                mimCalcVertex(m_ctrl, &ani_ctrl->wmim[m_ctrl->weight_id], flg[m_ctrl->parts_id]);
+                if (ani_ctrl->wmim == NULL)
+                {
+                    mimCalcVertex(m_ctrl, NULL, flg[m_ctrl->parts_id]);
+                }
+                else
+                {
+                    mimCalcVertex(m_ctrl, &ani_ctrl->wmim[m_ctrl->weight_id], flg[m_ctrl->parts_id]);
+                }
             }
 
             if ((m_ctrl->flg & 0x1) == 0)
@@ -592,7 +700,12 @@ void mimSetVertex(ANI_CTRL *ani_ctrl)
 
         if (flg[m_ctrl->parts_id] == 1)
         {
-            mimCalcVertex(m_ctrl, NULL, flg[m_ctrl->parts_id]);
+#ifdef __vita__
+            if (!skip_calc)
+#endif
+            {
+                mimCalcVertex(m_ctrl, NULL, flg[m_ctrl->parts_id]);
+            }
 
             mimAddFrame(m_ctrl, mdat->dat);
 
@@ -928,7 +1041,12 @@ void mimDispChodo(MIME_CTRL *m_ctrl, u_int *mdl_p)
         }
     }
 
-    SgSortUnit(mdl_p, -1);
+#ifdef __vita__
+    if (!(mikupan_hidden_game_tick && !LoadUncoverPending()))
+#endif
+    {
+        SgSortUnit(mdl_p, -1);
+    }
 
     if (m_ctrl->stat != 2)
     {

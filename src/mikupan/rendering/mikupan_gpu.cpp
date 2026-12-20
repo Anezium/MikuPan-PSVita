@@ -1826,6 +1826,20 @@ int MikuPan_GPUGetSceneMSAA(void)
     return g_scene_msaa;
 }
 
+/* The scene size is an init-time decision on the SDL GPU backend (the render
+ * resolution presets are Vita only), so the requested size is always the one
+ * that was created. Declared for mikupan_renderer.cpp, which polls both to
+ * notice a 3D Resolution change. */
+unsigned int MikuPan_GPUGetRequestedSceneWidth(void)
+{
+    return (unsigned int) g_scene_width;
+}
+
+unsigned int MikuPan_GPUGetRequestedSceneHeight(void)
+{
+    return (unsigned int) g_scene_height;
+}
+
 unsigned int MikuPan_GPUCreateBuffer(unsigned int size,
                                      MikuPan_GPUBufferKind kind)
 {
@@ -1976,6 +1990,14 @@ void MikuPan_GPUUpdateUniformCPUBuffer(unsigned int id, unsigned int size,
         memcpy(&g_material_data, data, size);
         g_material_uniform_dirty = 1;
     }
+}
+
+void MikuPan_GPUSetSkinPalette(const void *palette, int bones, unsigned long long hash)
+{
+    /* SDL_GPU reads the palette from the vertex storage buffer. */
+    (void)palette;
+    (void)bones;
+    (void)hash;
 }
 
 void MikuPan_GPUSetVertexStorageBuffer(unsigned int buffer_id)

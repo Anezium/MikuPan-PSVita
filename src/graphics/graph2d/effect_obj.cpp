@@ -1,4 +1,5 @@
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "common.h"
 #include "typedefs.h"
 #include "effect_obj.h"
@@ -26,6 +27,14 @@
 #include "mikupan/ui/mikupan_ui_debug.h"
 
 #include <math.h>
+#include <string.h>
+#ifdef __vita__
+#include "cglm/call/mat4.h"
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#define PARTS_GRID_NEON 1
+#endif
+#endif
 
 /*
  * VU0 register emulation for SubPartsDeform1 / MakePartsDeformPacket.
@@ -154,6 +163,19 @@ static inline void dummy2(sceVu0FVECTOR *v0)
     Vu0CopyVector(g_vu0_stq_params[2], v0[2]);
 }
 
+static inline void PartsDeformCopyLtoLDraw(int addr1, int addr2)
+{
+#ifdef __vita__
+    /* LocalCopyLtoLDraw's only live side effect on Vita is this cache
+     * invalidation. Its GIF packet is never sent (sceDmaSend is empty) and
+     * no Vita renderer reads pbuf, so don't build the full-screen packet. */
+    (void)addr1;
+    EffectSubForgetLiveFramebufferCopy(addr2);
+#else
+    LocalCopyLtoLDraw(addr1, addr2);
+#endif
+}
+
 /* Inline finite test: the out-of-line MikuPan_IsFiniteFloat was called up to
  * six times per grid vertex per pass. */
 static inline int PartsDeformIsFinite(float value)
@@ -161,21 +183,153 @@ static inline int PartsDeformIsFinite(float value)
     return isfinite(value);
 }
 
+#if PARTS_GRID_NEON
+// Positive binary32 values are ordered by their unsigned bits.
+// A finite maximum below infinity rejects NaN in any component too.
+static inline uint32_t PartsBits(float f)
+{
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof(bits));
+    return bits;
+}
+
+static inline uint32_t PartsMaxAbs(const sceVu0FVECTOR clip)
+{
+    const uint32x4_t abs_bits = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(clip)),
+                                         vdupq_n_u32(0x7fffffffu));
+    const uint32x2_t pairs = vmax_u32(vget_low_u32(abs_bits), vget_high_u32(abs_bits));
+    return vget_lane_u32(vpmax_u32(pairs, pairs), 0);
+}
+
+typedef struct PartsMat4Neon
+{
+    float32x4_t column[4];
+} PartsMat4Neon;
+
+static inline void PartsMat4NeonLoad(PartsMat4Neon *out, const sceVu0FMATRIX m)
+{
+    out->column[0] = vld1q_f32(m[0]);
+    out->column[1] = vld1q_f32(m[1]);
+    out->column[2] = vld1q_f32(m[2]);
+    out->column[3] = vld1q_f32(m[3]);
+}
+
+static inline void PartsMat4NeonMulV(const PartsMat4Neon *m,
+                                     const sceVu0FVECTOR in,
+                                     sceVu0FVECTOR out)
+{
+    float32x4_t r = vmulq_n_f32(m->column[0], in[0]);
+
+    r = vaddq_f32(r, vmulq_n_f32(m->column[1], in[1]));
+    r = vaddq_f32(r, vmulq_n_f32(m->column[2], in[2]));
+    r = vaddq_f32(r, vmulq_n_f32(m->column[3], in[3]));
+    vst1q_f32(out, r);
+}
+
+/* Four lane-for-lane copies of SgSinf's range reduction and polynomial.
+ * Cortex-A9 NEON has no scalar/vector divide inside this helper: the degree
+ * to radian conversion stays scalar at the call site, while the much larger
+ * reduction/polynomial tail runs four lanes at a time. Inputs outside the
+ * integer trunc range (including NaN and infinities) use the scalar function
+ * bit-for-bit. */
+static inline void PartsSinRad4Neon(const float in[4], float out[4])
+{
+    const float sg_pi = 3.1415925f;
+    const float sg_pi2 = sg_pi * 2.0f;
+    int lane;
+
+    // One unsigned maximum rejects out-of-range values and all nonfinite
+    // lanes before the conversion, without eight scalar VFP branches.
+#if PARTS_GRID_NEON
+    if (PartsMaxAbs(in) >= 0x44800000u) // 1024.0f
+#else
+    if (!(fabsf(in[0]) < 1024.0f && fabsf(in[1]) < 1024.0f &&
+          fabsf(in[2]) < 1024.0f && fabsf(in[3]) < 1024.0f))
+#endif
+    {
+        for (lane = 0; lane < 4; ++lane)
+        {
+            out[lane] = SgSinf(in[lane]);
+        }
+        return;
+    }
+
+    const float32x4_t pi2 = vdupq_n_f32(sg_pi2);
+    float32x4_t rad = vld1q_f32(in);
+    const int32x4_t trunc_i = vcvtq_s32_f32(
+        vmulq_f32(rad, vdupq_n_f32(1.0f / (sg_pi * 2.0f))));
+    const float32x4_t trunc_f = vcvtq_f32_s32(trunc_i);
+
+    rad = vaddq_f32(rad, vmulq_f32(trunc_f, vdupq_n_f32(-2.0f * sg_pi)));
+
+    const uint32x4_t negative = vcltq_f32(rad, vdupq_n_f32(0.0f));
+    rad = vbslq_f32(negative, vaddq_f32(rad, pi2), rad);
+
+    const uint32x4_t high = vcltq_f32(vdupq_n_f32((sg_pi * 3.0f) / 2.0f), rad);
+    const uint32x4_t mirror = vcltq_f32(vdupq_n_f32(sg_pi / 2.0f), rad);
+    const float32x4_t high_rad = vsubq_f32(rad, pi2);
+    const float32x4_t mirror_rad = vsubq_f32(vdupq_n_f32(sg_pi), rad);
+    rad = vbslq_f32(high, high_rad, vbslq_f32(mirror, mirror_rad, rad));
+
+    const float32x4_t z = vmulq_f32(rad, rad);
+    float32x4_t t = rad;
+    float32x4_t ret = t;
+
+    t = vmulq_f32(t, z);
+    ret = vaddq_f32(ret, vmulq_f32(t, vdupq_n_f32(-1.0f / 6.0f)));
+    t = vmulq_f32(t, z);
+    ret = vaddq_f32(ret, vmulq_f32(t, vdupq_n_f32(1.0f / 120.0f)));
+    t = vmulq_f32(t, z);
+    ret = vaddq_f32(ret, vmulq_f32(t, vdupq_n_f32(-1.0f / 5040.0f)));
+    t = vmulq_f32(t, z);
+    ret = vaddq_f32(ret, vmulq_f32(t, vdupq_n_f32(1.0f / 362880.0f)));
+
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t minus_one = vdupq_n_f32(-1.0f);
+    ret = vbslq_f32(vcltq_f32(one, ret), one, ret);
+    ret = vbslq_f32(vcltq_f32(ret, minus_one), minus_one, ret);
+
+    vst1q_f32(out, ret);
+}
+
+// Also used by the fullscreen radial warps. Keep the range reduction
+// and polynomial identical to the localized effects.
+void MikuPan_EffectSinGrid(float *angles, int count)
+{
+    int i = 0;
+    for (; i + 4 <= count; i += 4)
+        PartsSinRad4Neon(angles + i, angles + i);
+    for (; i < count; ++i)
+        angles[i] = SgSinf(angles[i]);
+}
+#endif
+
 static int PartsDeformClipHasUsableW(const sceVu0FVECTOR clip)
 {
     const float min_w = 0.00001f;
 
+#if PARTS_GRID_NEON
+    return PartsMaxAbs(clip) < 0x7f800000u && clip[3] > min_w;
+#else
     return PartsDeformIsFinite(clip[0]) &&
            PartsDeformIsFinite(clip[1]) &&
            PartsDeformIsFinite(clip[2]) &&
            PartsDeformIsFinite(clip[3]) &&
            clip[3] > min_w;
+#endif
 }
 
 static int PartsDeformClipToNDC(float *ndc, const sceVu0FVECTOR clip)
 {
     float inv_w;
 
+#if PARTS_GRID_NEON
+    // Include w in the maximum. All coordinates must be finite and
+    // abs(x/y/z) <= w, so a valid positive w attains it exactly.
+    const uint32_t w = PartsBits(clip[3]);
+    if (w <= PartsBits(0.00001f) || w >= 0x7f800000u || PartsMaxAbs(clip) != w)
+        return 0;
+#else
     if (!PartsDeformClipHasUsableW(clip))
     {
         return 0;
@@ -188,33 +342,205 @@ static int PartsDeformClipToNDC(float *ndc, const sceVu0FVECTOR clip)
         return 0;
     }
 
+#endif
     inv_w = 1.0f / clip[3];
     ndc[0] = clip[0] * inv_w;
     ndc[1] = clip[1] * inv_w;
     ndc[2] = clip[2] * inv_w;
 
+#if PARTS_GRID_NEON
+    // With w > 1e-5 and abs(x/y/z) <= w, no component can overflow.
+    return 1;
+#else
     return PartsDeformIsFinite(ndc[0]) &&
            PartsDeformIsFinite(ndc[1]) &&
            PartsDeformIsFinite(ndc[2]);
+#endif
 }
 
-static void CalcPartsDeformSourceUV(float (*src_uv)[2], int total, sceVu0FVECTOR *vt, sceVu0FMATRIX wlm, float trate)
+#ifdef __vita__
+// Consecutive ghost effects often sample the same undeformed grid.
+// Match all projection inputs byte-for-byte, including the GS Q row.
+// Only vertex data is shared. Each layer still copies the current scene.
+struct PartsGridSource
 {
-    int i;
     sceVu0FMATRIX fslm;
+    sceVu0FMATRIX gs;
+    float scale[4];
+    sceVu0FVECTOR vt[289];
+    sceVu0FVECTOR stq[289];
+    float uv[289][2];
+    sceVu0FVECTOR clip[289];
+    float step[2];
+    bool initialized, valid, all_q_valid;
+};
+static PartsGridSource s_parts_source;
 
-    sceVu0MulMatrix(fslm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
+// Both parts effects start from this same lattice, including the repeated
+// adds (multiplying by the column index changes the low bits).
+static void PartsGridBase(sceVu0FVECTOR *vt, float dx, float dy)
+{
+    auto &cache = s_parts_source;
+    const float step[] = {dx, dy};
+    if (!cache.initialized || memcmp(cache.step, step, sizeof(step)))
+    {
+        cache.valid = false;
+        cache.initialized = true;
+        memcpy(cache.step, step, sizeof(step));
+        float y = -8.0f * dy;
+        for (int j = 0; j < 17; ++j, y += dy)
+        {
+            float x = -8.0f * dx;
+            for (int i = 0; i < 17; ++i, x += dx)
+            {
+                auto &v = cache.vt[j * 17 + i];
+                v[0] = x;
+                v[1] = y;
+                v[2] = 0.0f;
+                v[3] = 1.0f;
+            }
+        }
+    }
+    memcpy(vt, cache.vt, sizeof(cache.vt));
+}
 
-    for (i = 0; i < total; i++)
+#if PARTS_GRID_NEON
+// Bound each clip component in the same multiply/add order as the vertex
+// shader input. Only reject when every possible point fails the CPU clip.
+static bool PartsGridOutside(const sceVu0FVECTOR *vt, const sceVu0FMATRIX matrix)
+{
+    PartsMat4Neon m;
+    PartsMat4NeonLoad(&m, matrix);
+    sceVu0FVECTOR center;
+    PartsMat4NeonMulV(&m, vt[144], center);
+    if (center[3] > 0.00001f && PartsMaxAbs(center) == PartsBits(center[3]))
+        return false;
+
+    float32x4_t lo = vld1q_f32(vt[0]), hi = lo;
+    for (int i = 1; i < 289; ++i)
+    {
+        const auto v = vld1q_f32(vt[i]);
+        lo = vminq_f32(lo, v);
+        hi = vmaxq_f32(hi, v);
+    }
+    sceVu0FVECTOR low, high;
+    vst1q_f32(low, lo);
+    vst1q_f32(high, hi);
+    for (int axis = 0; axis < 4; ++axis)
+    {
+        const auto a = vmulq_n_f32(m.column[axis], low[axis]);
+        const auto b = vmulq_n_f32(m.column[axis], high[axis]);
+        const auto mn = vminq_f32(a, b), mx = vmaxq_f32(a, b);
+        lo = axis ? vaddq_f32(lo, mn) : mn;
+        hi = axis ? vaddq_f32(hi, mx) : mx;
+    }
+    vst1q_f32(low, lo);
+    vst1q_f32(high, hi);
+    const float w = high[3];
+    return w <= 0.00001f || low[0] > w || high[0] < -w ||
+           low[1] > w || high[1] < -w || low[2] > w || high[2] < -w;
+}
+
+// Only PartsGridBase's undeformed 17x17 lattice has this property. Each
+// component of clip and GS W is monotone in x and y separately, including
+// the rounded adds. If Q is finite and positive at all four corners, GS W
+// cannot cross zero and the smallest Q is also at a corner. The packet
+// builder needs only that predicate, never the numerical Q.
+static bool PartsGridProjectSource(PartsGridSource &cache, const PartsMat4Neon &m, float rate)
+{
+    const int corners[] = {0, 16, 272, 288};
+    for (int index : corners)
+    {
+        sceVu0FVECTOR q, src, clip;
+        auto &v = cache.vt[index];
+        PartsDeformGridSTQ(q, v);
+        if (!PartsDeformIsFinite(q[2]) || q[2] <= 0.00000001f)
+            return false;
+        memcpy(src, v, sizeof(src));
+        src[0] *= rate;
+        src[1] *= rate;
+        PartsMat4NeonMulV(&m, src, clip);
+        // Bound |clip| / W below FLT_MAX even for the smallest usable W.
+        if (PartsMaxAbs(clip) > PartsBits(1.0e30f) || clip[3] <= 0.00001f)
+            return false;
+    }
+
+    // Keep x + y + z + w in the original order, including the signed zero
+    // from z. Reuse 17 products on each axis instead of doing 289 of each.
+    float32x4_t x[17];
+    for (int col = 0; col < 17; ++col)
+        x[col] = vmulq_n_f32(m.column[0], cache.vt[col][0] * rate);
+    const auto z = vmulq_n_f32(m.column[2], 0.0f);
+    for (int row = 0; row < 289; row += 17)
+    {
+        const auto y = vmulq_n_f32(m.column[1], cache.vt[row][1] * rate);
+        for (int col = 0; col < 17; ++col)
+        {
+            const int i = row + col;
+            auto &clip = cache.clip[i];
+            const auto xy = vaddq_f32(x[col], y);
+            vst1q_f32(clip, vaddq_f32(vaddq_f32(xy, z), m.column[3]));
+            const float inv_w = 1.0f / clip[3];
+            cache.uv[i][0] = clip[0] * inv_w * 0.5f + 0.5f;
+            cache.uv[i][1] = 0.5f - clip[1] * inv_w * 0.5f;
+        }
+    }
+    return true;
+}
+#endif
+#endif
+
+static void CalcPartsDeformSourceUV(float (*src_uv)[2], sceVu0FVECTOR *stq, int total,
+                                    sceVu0FVECTOR *vt, sceVu0FMATRIX fslm, float trate)
+{
+    int i = 0;
+#ifdef __vita__
+    PartsGridSource &cache = s_parts_source;
+    const float scale[] = {trate, g_vu0_stq_params[0][2], g_vu0_stq_params[2][2],
+                           g_vu0_stq_params[2][3]};
+    const bool reusable = total == 289 && stq == cache.stq && src_uv == cache.uv;
+    if (reusable && cache.valid &&
+        memcmp(cache.fslm, fslm, sizeof(cache.fslm)) == 0 &&
+        memcmp(cache.gs, g_vu0_stq_matrix, sizeof(cache.gs)) == 0 &&
+        memcmp(cache.scale, scale, sizeof(scale)) == 0 && vt == cache.vt)
+    {
+        return;
+    }
+    cache.valid = false;
+    cache.all_q_valid = false;
+#endif
+#if PARTS_GRID_NEON
+    PartsMat4Neon neon_fslm;
+    PartsMat4NeonLoad(&neon_fslm, fslm);
+    if (reusable && vt == cache.vt && cache.initialized &&
+        PartsGridProjectSource(cache, neon_fslm, trate))
+    {
+        cache.all_q_valid = true;
+        i = total;
+    }
+#endif
+
+    for (; i < total; i++)
     {
         sceVu0FVECTOR src;
         sceVu0FVECTOR clip;
 
-        Vu0CopyVector(src, vt[i]);
+        PartsDeformGridSTQ(stq[i], vt[i]);
+        memcpy(src, vt[i], sizeof(src));
         src[0] *= trate;
         src[1] *= trate;
 
+#ifdef __vita__
+#if PARTS_GRID_NEON
+        PartsMat4NeonMulV(&neon_fslm, src, clip);
+#else
+        glm_mat4_mulv(fslm, src, clip);
+#endif
+        if (reusable)
+            memcpy(cache.clip[i], clip, sizeof(clip));
+#else
         sceVu0ApplyMatrix(clip, fslm, src);
+#endif
 
         if (PartsDeformClipHasUsableW(clip))
         {
@@ -235,6 +561,15 @@ static void CalcPartsDeformSourceUV(float (*src_uv)[2], int total, sceVu0FVECTOR
             src_uv[i][1] = 0.0f;
         }
     }
+#ifdef __vita__
+    if (reusable)
+    {
+        memcpy(cache.fslm, fslm, sizeof(cache.fslm));
+        memcpy(cache.gs, g_vu0_stq_matrix, sizeof(cache.gs));
+        memcpy(cache.scale, scale, sizeof(scale));
+        cache.valid = vt == cache.vt;
+    }
+#endif
 }
 
 typedef struct {
@@ -385,6 +720,11 @@ void* CallPartsDeform5(int type, float sclx, float scly, void *pos, float *vol)
 
 void SetPartsDeform(EFFECT_CONT *ec)
 {
+#ifdef __vita__
+    // Type 21 is the rare ghost's distortion overlay.
+    if (ec->dat.uc8[2] == 21 && MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GHOST))
+        return;
+#endif
     if (MikuPan_DisablePartsDeformEnabled())
     {
         ResetEffects(ec);
@@ -581,6 +921,65 @@ int CalcPartsDeformXYZ(sceVu0IVECTOR vi, sceVu0FVECTOR vf)
     return ret;
 }
 
+#ifdef __vita__
+// First-use numbering of the uncut 17x17 grid. The first strip alternates
+// the first two rows, then each new strip only introduces its bottom row.
+struct PartsGridIndices
+{
+    uint16_t indices[16 * 16 * 6];
+
+    static constexpr int slot(int i)
+    {
+        return i < 17 ? i * 2 : i < 34 ? (i - 17) * 2 + 1 : i;
+    }
+
+    constexpr PartsGridIndices() : indices{}
+    {
+        int n = 0;
+        for (int y = 0; y < 16; ++y)
+            for (int x = 0; x < 16; ++x)
+            {
+                const int i = y * 17 + x;
+                indices[n++] = slot(i);
+                indices[n++] = slot(i + 17);
+                indices[n++] = slot(i + 1);
+                indices[n++] = slot(i + 17);
+                indices[n++] = slot(i + 1);
+                indices[n++] = slot(i + 18);
+            }
+    }
+};
+#endif
+
+static inline void WritePartsVertex(float *v, const float *uv, const float *ndc, float alpha)
+{
+    v[0] = uv[0];
+    v[1] = uv[1];
+    v[2] = v[3] = 0.0f;
+    v[4] = v[5] = v[6] = 1.0f;
+    v[7] = alpha;
+    v[8] = ndc[0];
+    v[9] = ndc[1];
+    v[10] = ndc[2];
+    v[11] = 1.0f;
+}
+
+static inline bool PartsDeformNeedsProjection(float aprate)
+{
+#ifdef __vita__
+    // A hidden draw has no consumer. A fully transparent grid blends
+    // normally without writing depth, so it leaves the target unchanged.
+    return !mikupan_hidden_game_tick && aprate != 0.0f;
+#else
+    (void)aprate;
+    return true;
+#endif
+}
+
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+void Ig2NotePartsGrid();
+#endif
+
 void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRIX wlm, sceVu0FVECTOR *stq, float (*src_uv)[2], u_char *use_alpha, float aprate, u_long tex0)
 {
     int i;
@@ -599,6 +998,11 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
 
     /* Also fills the shared work_matrix_0/1, so it stays on every target. */
     _SetMulMatrixBB(SgWSMtx, SgCMtx, wlm);
+
+    if (!PartsDeformNeedsProjection(aprate))
+    {
+        return;
+    }
 
     m = pnumh * (pnumw + 1);
 
@@ -797,24 +1201,84 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
         int total = (pnumw + 1) * (pnumh + 1);
         static float gl_ndc[289][3];   /* NDC (x,y,z) after perspective div */
         static int gl_clip[289];
+#ifdef __vita__
+        // The two internal callers have already simulated the displacement.
+        // Defer all source UV/Q work until the final grid might be visible.
+        auto &cache = s_parts_source;
+        const bool source_grid = total == 289 && stq == cache.stq && src_uv == cache.uv;
+        if (source_grid)
+        {
+#if PARTS_GRID_NEON
+            if (PartsGridOutside(vt, fslm))
+                return;
+#endif
+            CalcPartsDeformSourceUV(src_uv, stq, total, cache.vt, fslm, g_vu0_stq_params[0][2]);
+        }
+
+        // A unit-scaled, undisplaced grid can reuse its source clip vectors.
+        const bool same_grid = total == 289 && cache.valid && cache.scale[0] == 1.0f &&
+            memcmp(cache.fslm, fslm, sizeof(fslm)) == 0 &&
+            memcmp(cache.vt, vt, sizeof(cache.vt)) == 0;
+        bool full = pnumw == 16 && pnumh == 16;
+        const bool all_q_valid = source_grid && cache.all_q_valid;
+#else
+        constexpr bool all_q_valid = false;
+#endif
+#if PARTS_GRID_NEON
+        PartsMat4Neon neon_fslm;
+        if (!same_grid)
+            PartsMat4NeonLoad(&neon_fslm, fslm);
+#endif
 
         for (i = 0; i < total; i++)
         {
             sceVu0FVECTOR clip;
+#ifdef __vita__
+            if (same_grid)
+                memcpy(clip, cache.clip[i], sizeof(clip));
+#if PARTS_GRID_NEON
+            else
+                PartsMat4NeonMulV(&neon_fslm, vt[i], clip);
+#else
+            else
+                glm_mat4_mulv(fslm, vt[i], clip);
+#endif
+#else
             sceVu0ApplyMatrix(clip, fslm, vt[i]);
+#endif
 
             gl_clip[i] = 0;
 
             if (PartsDeformClipToNDC(gl_ndc[i], clip) &&
-                PartsDeformIsFinite(stq[i][2]) &&
-                stq[i][2] > 0.00000001f)
+                (all_q_valid || (PartsDeformIsFinite(stq[i][2]) && stq[i][2] > 0.00000001f)))
             {
                 continue;
             }
 
             gl_clip[i] = 1;
+#ifdef __vita__
+            full = false;
+#endif
             gl_ndc[i][0] = gl_ndc[i][1] = gl_ndc[i][2] = 0.0f;
         }
+
+#ifdef __vita__
+        if (full)
+        {
+            static constexpr PartsGridIndices grid;
+            for (i = 0; i < 289; ++i)
+                WritePartsVertex(render_buffer[PartsGridIndices::slot(i)], src_uv[i],
+                                 gl_ndc[i], ((float)use_alpha[i] * aprate) / 128.0f);
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+            Ig2NotePartsGrid();
+#endif
+            MikuPan_RenderScreenCopyTriangles3DSTQIndexed(
+                (sceGsTex0 *)&tex0, &render_buffer[0][0], 289, grid.indices,
+                16 * 16 * 6, MIKUPAN_DEPTH_LEQUAL,
+                MIKUPAN_SCREEN_COPY_REASON_PARTS_DEFORM);
+            return;
+        }
+#endif
 
         for (i = 0; i < total; i++)
         {
@@ -835,50 +1299,35 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
         _s = out_verts++;                                                 \
         vert_slot[(idx)] = _s;                                            \
         render_indices[out++] = (uint16_t)_s;                             \
-        float *_v = render_buffer[_s];                                    \
-        float _a  = vert_alpha[(idx)];                                    \
-        _v[0]  = src_uv[(idx)][0];      /* source screen U */             \
-        _v[1]  = src_uv[(idx)][1];      /* source screen V */             \
-        _v[2]  = 0.0f;                                                       \
-        _v[3]  = 0.0f;                                                       \
-        _v[4]  = 1.0f;                  /* 0x80 RGB -> full source copy */ \
-        _v[5]  = 1.0f;                                                       \
-        _v[6]  = 1.0f;                                                       \
-        _v[7]  = _a;                    /* alpha mask */                  \
-        _v[8]  = gl_ndc[(idx)][0];      /* x */                           \
-        _v[9]  = gl_ndc[(idx)][1];      /* y */                           \
-        _v[10] = gl_ndc[(idx)][2];      /* z */                           \
-        _v[11] = 1.0f;                  /* w */                           \
+        WritePartsVertex(render_buffer[_s], src_uv[(idx)], gl_ndc[(idx)],  \
+                         vert_alpha[(idx)]);                               \
     } while(0)
 
-        for (i = 0; i < m; i++)
+        // Start at column one of each strip. Width is a runtime parameter
+        // here, so testing i % (pnumw + 1) used a division helper per pair.
+        for (int row = 0; row < m && out + 6 <= PARTS_DEFORM_MAX_TRI_VERTS; row += pnumw + 1)
         {
-            j = i + pnumw + 1;
-
-            /* Strip restart column — no triangle on the first vertex of each column */
-            if (i % (pnumw + 1) == 0)
-                continue;
-
-            k = gl_clip[i - 1] + gl_clip[i + pnumw] + gl_clip[i]; /* TL + BL + TR */
-            l = gl_clip[i + pnumw] + gl_clip[i] + gl_clip[j];     /* BL + TR + BR */
-
-            if (out + 6 > PARTS_DEFORM_MAX_TRI_VERTS)
-                break;
-
-            /* Triangle k: TL (i-1), BL (i+pnumw), TR (i) */
-            if (k == 0)
+            for (i = row + 1; i <= row + pnumw && out + 6 <= PARTS_DEFORM_MAX_TRI_VERTS; ++i)
             {
-                WRITE_VERT(i - 1);
-                WRITE_VERT(i + pnumw);
-                WRITE_VERT(i);
-            }
+                j = i + pnumw + 1;
+                k = gl_clip[i - 1] + gl_clip[i + pnumw] + gl_clip[i]; /* TL + BL + TR */
+                l = gl_clip[i + pnumw] + gl_clip[i] + gl_clip[j];     /* BL + TR + BR */
 
-            /* Triangle l: BL (i+pnumw), TR (i), BR (j) */
-            if (l == 0)
-            {
-                WRITE_VERT(i + pnumw);
-                WRITE_VERT(i);
-                WRITE_VERT(j);
+                /* Triangle k: TL (i-1), BL (i+pnumw), TR (i) */
+                if (k == 0)
+                {
+                    WRITE_VERT(i - 1);
+                    WRITE_VERT(i + pnumw);
+                    WRITE_VERT(i);
+                }
+
+                /* Triangle l: BL (i+pnumw), TR (i), BR (j) */
+                if (l == 0)
+                {
+                    WRITE_VERT(i + pnumw);
+                    WRITE_VERT(i);
+                    WRITE_VERT(j);
+                }
             }
         }
 
@@ -886,6 +1335,9 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
 
         if (out > 0)
         {
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+            Ig2NotePartsGrid();
+#endif
             MikuPan_RenderScreenCopyTriangles3DSTQIndexed(
                 (sceGsTex0 *)&tex0,
                 &render_buffer[0][0],
@@ -939,9 +1391,16 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     u_int clpz2;
     sceVu0FVECTOR stqparam[3];
     u_long tex0;
-    sceVu0FVECTOR stq[289];
     sceVu0FVECTOR vt[289];
+#ifdef __vita__
+    // Used synchronously up to MakePartsDeformPacket. Keep projection
+    // output in the cache rather than copying 6,936 bytes on each draw.
+    auto &stq = s_parts_source.stq;
+    auto &src_uv = s_parts_source.uv;
+#else
+    sceVu0FVECTOR stq[289];
     float src_uv[289][2];
+#endif
     sceVu0IVECTOR ivec;
     sceVu0FVECTOR vpos;
     sceVu0FVECTOR pos = { 25000.0f, -800.0f, 6500.0f, 1.0f };
@@ -1014,24 +1473,26 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         break;
         case 4:
         case 5:
-            for (i = 0; i < vnumw*vnumh; i++)
+            for (wiy = 0, i = 0; wiy < vnumh; wiy++)
             {
-                wix = i % vnumw;
-                wiy = i / vnumw;
-
-                wfw = (float)wix * sclx2 - cntw;
-                wfh = (float)wiy * scly2 - cnth;
-
-                lw = SgSqrtf(wfw * wfw + wfh * wfh);
-
-                if (i == 0)
+                for (wix = 0; wix < vnumw; wix++, i++)
                 {
-                    ml = lw;
+
+                    wfw = (float)wix * sclx2 - cntw;
+                    wfh = (float)wiy * scly2 - cnth;
+
+                    lw = SgSqrtf(wfw * wfw + wfh * wfh);
+
+                    if (i == 0)
+                    {
+                        ml = lw;
+                    }
+
+                    l = (ml - lw);
+
+                    pefi->ep[i].lng = (l * l) * 0.006f * rate;
+
                 }
-
-                l = (ml - lw);
-
-                pefi->ep[i].lng = (l * l) * 0.006f * rate;
             }
         break;
         }
@@ -1097,7 +1558,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
     if (page == 0)
     {
-        LocalCopyLtoLDraw((sys_wrk.count & 1) * 0x8c0, 0x1a40);
+        PartsDeformCopyLtoLDraw((sys_wrk.count & 1) * 0x8c0, 0x1a40);
         tex0 = SCE_GS_SET_TEX0_1(0x1a40, 10, SCE_GS_PSMCT32, 10, 8, 0, SCE_GS_MODULATE, 0, SCE_GS_PSMCT32, 0, 0, 1);
     }
     else
@@ -1108,7 +1569,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         }
         else
         {
-            LocalCopyLtoLDraw((sys_wrk.count & 1) * 0x8c0, 0x1a40);
+            PartsDeformCopyLtoLDraw((sys_wrk.count & 1) * 0x8c0, 0x1a40);
             tex0 = SCE_GS_SET_TEX0_1(0x1a40, 10, SCE_GS_PSMCT32, 10, 8, 0, SCE_GS_MODULATE, 0, SCE_GS_PSMCT32, 0, 0, 1);
         }
     }
@@ -1133,11 +1594,19 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     dummy1(slm);
     dummy2(stqparam);
 
+    // Type 1 only uses the grid for drawing. Keep the one-time setup
+    // above, phase/renz updates below and the shared VU matrices on both ticks.
+    const int grid_rows = PartsDeformNeedsProjection(aprate) ? vnumh : 0;
+    const int grid_vertices = vnumw * grid_rows;
     k = 0;
 
+#ifdef __vita__
+    if (grid_vertices > 0)
+        PartsGridBase(vt, sclx2, scly2);
+#else
     yy = -f4;
 
-    for (j = 0; j < vnumh; j++)
+    for (j = 0; j < grid_rows; j++)
     {
         xx = -f3;
 
@@ -1154,12 +1623,13 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         yy += scly2;
     }
 
-    for (i = 0; i < vnumh*vnumw; i++)
+    if (grid_vertices > 0)
     {
-        PartsDeformGridSTQ(stq[i], vt[i]);
+        sceVu0FMATRIX fslm;
+        sceVu0MulMatrix(fslm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
+        CalcPartsDeformSourceUV(src_uv, stq, grid_vertices, vt, fslm, trate);
     }
-
-    CalcPartsDeformSourceUV(src_uv, vnumh * vnumw, vt, wlm, trate);
+#endif
 
     if (ec->dat.uc8[1] & 1)
     {
@@ -1181,9 +1651,11 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
         add = spd * 2;
 
-        for (i = 0; i < vnumw*vnumh; i++)
+        for (j = 0; j < grid_rows; ++j)
         {
-            vt[i][1] += SgSinfd(r + (float)((int)(i / vnumw) * 30)) * vtrate;
+            const float dy = SgSinfd(r + (float)(j * 30)) * vtrate;
+            for (i = 0; i < vnumw; ++i)
+                vt[j * vnumw + i][1] += dy;
         }
 
         if (stop_effects == 0 && n != 0)
@@ -1198,24 +1670,26 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         add = spd * 4.0f;
         vtrate = rate * 3.0f;
 
-        for (i = 0; i < vnumw*vnumh; i++)
+        for (wiy = 0, i = 0; wiy < grid_rows; wiy++)
         {
-            wix = i % vnumw;
-            wiy = i / vnumw;
-
-            wfw = (float)wix * sclx2 - cntw;
-            wfh = (float)wiy * scly2 - cnth;
-
-            lw = SgSqrtf(wfw * wfw + wfh * wfh);
-
-            if (i == 0)
+            for (wix = 0; wix < vnumw; wix++, i++)
             {
-                ml = lw;
+
+                wfw = (float)wix * sclx2 - cntw;
+                wfh = (float)wiy * scly2 - cnth;
+
+                lw = SgSqrtf(wfw * wfw + wfh * wfh);
+
+                if (i == 0)
+                {
+                    ml = lw;
+                }
+
+                l = (lw * 30.0f);
+
+                vt[i][2] = SgSinfd(r + l) * (1.0f - lw / ml) * vtrate;
+
             }
-
-            l = (lw * 30.0f);
-
-            vt[i][2] = SgSinfd(r + l) * (1.0f - lw / ml) * vtrate;
         }
 
         if (stop_effects == 0 && n != 0)
@@ -1229,26 +1703,28 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
         add = spd * 0.2f;
 
-        for (i = 0; i < vnumw*vnumh; i++)
+        for (wiy = 0, i = 0; wiy < grid_rows; wiy++)
         {
-            wix = i % vnumw;
-            wiy = i / vnumw;
-
-            wfw = (float)wix * sclx2 - cntw;
-            wfh = (float)wiy * scly2 - cnth;
-
-            lw = SgSqrtf(wfw * wfw + wfh * wfh);
-
-            if (i == 0)
+            for (wix = 0; wix < vnumw; wix++, i++)
             {
-                ml = lw;
+
+                wfw = (float)wix * sclx2 - cntw;
+                wfh = (float)wiy * scly2 - cnth;
+
+                lw = SgSqrtf(wfw * wfw + wfh * wfh);
+
+                if (i == 0)
+                {
+                    ml = lw;
+                }
+
+                l = (lw * 10.0f);
+
+                ss = SgSinfd(rr * l) * (1.0f - lw / ml) * rate;
+
+                vt[i][2] = ss;
+
             }
-
-            l = (lw * 10.0f);
-
-            ss = SgSinfd(rr * l) * (1.0f - lw / ml) * rate;
-
-            vt[i][2] = ss;
         }
 
         if (stop_effects == 0 && n != 0)
@@ -1257,50 +1733,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
             r = 360.0f < r ? r - 360.0f : r;
         }
     } break;
-    case 4: {
-        float rr = SgSinfd(r) * 60.0f;
-
-        add = spd * 2.0f;
-
-        f1 = sclx2 * 8.0f;
-        f2 = scly2 * 8.0f;
-
-        for (i = 0; i < vnumw*vnumh; i++)
-        {
-            wix = i % vnumw;
-            wiy = i / vnumw;
-
-            f3 = (float)wix * sclx2;
-            f4 = (float)wiy * scly2;
-
-            wfw = f3 - cntw;
-            wfh = f4 - cnth;
-
-            l = pefi->ep[i].lng;
-
-            if (wix != 0 && wix != pnumw && wiy != 0 && wiy != pnumh)
-            {
-                rad = ((rr * l) * PI) / 180.0f;
-
-                ss = SgSinf(rad);
-                cc = SgCosf(rad);
-
-                vt[i][0] = (wfw * cc - wfh * ss + cntw) - f1;
-                vt[i][1] = (wfw * ss + wfh * cc + cnth) - f2;
-            }
-            else
-            {
-                vt[i][0] = f3 - f1;
-                vt[i][1] = f4 - f2;
-            }
-        }
-
-        if (stop_effects == 0 && n != 0)
-        {
-            r += add;
-            r = 180.0f < r ? r - 360.0f: r;
-        }
-    } break;
+    case 4:
     case 5: {
         float rr = SgSinfd(r) * 60.0f;
 
@@ -1308,34 +1741,56 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
         f1 = sclx2 * 8.0f;
         f2 = scly2 * 8.0f;
-
-        for (i = 0; i < vnumw*vnumh; i++)
-        {
-            wix = i % vnumw;
-            wiy = i / vnumw;
-
-            f3 = (float)wix * sclx2;
-            f4 = (float)wiy * scly2;
-
-            wfw = f3 - cntw;
-            wfh = f4 - cnth;
-
-            l = pefi->ep[i].lng;
-
-            if (wix != 0 && wix != pnumw && wiy != 0 && wiy != pnumh)
+#if PARTS_GRID_NEON
+        // Only the interior twists. SgCosf uses sglib's pi constant,
+        // which differs from the one used here to convert the angle.
+        alignas(16) float waves[15 * 15 * 2];
+        int wave = 0;
+        for (int y = 1; y + 1 < grid_rows; ++y)
+            for (int x = 1; x < 16; ++x)
             {
-                rad = ((rr * l) * PI) / 180.0f;
-
-                ss = SgSinf(rad);
-                cc = SgCosf(rad);
-
-                vt[i][0] = (wfw * cc - wfh * ss + cntw) - f1;
-                vt[i][1] = (wfw * ss + wfh * cc + cnth) - f2;
+                const float a = ((rr * pefi->ep[y * 17 + x].lng) * PI) / 180.0f;
+                waves[wave++] = a;
+                waves[wave++] = a + 3.1415925f / 2.0f;
             }
-            else
+        MikuPan_EffectSinGrid(waves, wave);
+        wave = 0;
+#endif
+
+        for (wiy = 0, i = 0; wiy < grid_rows; wiy++)
+        {
+            for (wix = 0; wix < vnumw; wix++, i++)
             {
-                vt[i][0] = f3 - f1;
-                vt[i][1] = f4 - f2;
+
+                f3 = (float)wix * sclx2;
+                f4 = (float)wiy * scly2;
+
+                wfw = f3 - cntw;
+                wfh = f4 - cnth;
+
+                l = pefi->ep[i].lng;
+
+                if (wix != 0 && wix != pnumw && wiy != 0 && wiy != pnumh)
+                {
+#if PARTS_GRID_NEON
+                    ss = waves[wave++];
+                    cc = waves[wave++];
+#else
+                    rad = ((rr * l) * PI) / 180.0f;
+
+                    ss = SgSinf(rad);
+                    cc = SgCosf(rad);
+#endif
+
+                    vt[i][0] = (wfw * cc - wfh * ss + cntw) - f1;
+                    vt[i][1] = (wfw * ss + wfh * cc + cnth) - f2;
+                }
+                else
+                {
+                    vt[i][0] = f3 - f1;
+                    vt[i][1] = f4 - f2;
+                }
+
             }
         }
 
@@ -1346,28 +1801,29 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         }
     } break;
     case 6:
-        for (i = 0; i < vnumw*vnumh; i++)
+        fw = SgCosfd(r) * renz;
+        for (wiy = 0, i = 0; wiy < grid_rows; wiy++)
         {
-            wix = i % vnumw;
-            wiy = i / vnumw;
-
-            f1 = (float)wix * sclx2;
-            f4 = (float)wiy * scly2;
-
-            wfw = f1 - cntw;
-            wfh = f4 - cnth;
-
-            lw = SgSqrtf((wfw * wfw) + (wfh * wfh));
-
-            if (i == 0)
+            for (wix = 0; wix < vnumw; wix++, i++)
             {
-                ml = lw;
+
+                f1 = (float)wix * sclx2;
+                f4 = (float)wiy * scly2;
+
+                wfw = f1 - cntw;
+                wfh = f4 - cnth;
+
+                lw = SgSqrtf((wfw * wfw) + (wfh * wfh));
+
+                if (i == 0)
+                {
+                    ml = lw;
+                }
+
+                vt[i][0] = ((((1.0f - (lw / ml)) * fw) * wfw) + f1) - (sclx2 * 8.0f);
+                vt[i][1] = ((((1.0f - (lw / ml)) * fw) * wfh) + f4) - (scly2 * 8.0f);
+
             }
-
-            fw = SgCosfd(r) * renz;
-
-            vt[i][0] = ((((1.0f - (lw / ml)) * fw) * wfw) + f1) - (sclx2 * 8.0f);
-            vt[i][1] = ((((1.0f - (lw / ml)) * fw) * wfh) + f4) - (scly2 * 8.0f);
         }
 
         fw = SgCosf((r * PI) / 180.0f) * renz;
@@ -1393,43 +1849,47 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         }
     break;
     case 7:
-        for (i = 0; i < vnumw*vnumh; i++)
+        for (wiy = 0, i = 0; wiy < grid_rows; wiy++)
         {
-            wix = i % vnumw;
-            wiy = i / vnumw;
-
-            wfw = (wix * sclx2) - cntw;
-            wfh = (wiy * scly2) - cnth;
-
-            lw = SgSqrtf(wfw * wfw + wfh * wfh);
-
-            if (i == 0)
+            for (wix = 0; wix < vnumw; wix++, i++)
             {
-                ml = lw;
-            }
 
-            vt[i][0] = ((((1.0f - (lw / ml)) * wfw) * renz) + cntw) - (sclx2 * 8.0f);
-            vt[i][1] = ((((1.0f - (lw / ml)) * wfh) * renz) + cnth) - (scly2 * 8.0f);
+                wfw = (wix * sclx2) - cntw;
+                wfh = (wiy * scly2) - cnth;
+
+                lw = SgSqrtf(wfw * wfw + wfh * wfh);
+
+                if (i == 0)
+                {
+                    ml = lw;
+                }
+
+                vt[i][0] = ((((1.0f - (lw / ml)) * wfw) * renz) + cntw) - (sclx2 * 8.0f);
+                vt[i][1] = ((((1.0f - (lw / ml)) * wfh) * renz) + cnth) - (scly2 * 8.0f);
+
+            }
         }
     break;
     case 8:
-        for (i = 0; i < vnumw*vnumh; i++)
+        for (wiy = 0, i = 0; wiy < grid_rows; wiy++)
         {
-            wix = i % vnumw;
-            wiy = i / vnumw;
-
-            wfw = (wix * sclx2) - cntw;
-            wfh = (wiy * scly2) - cnth;
-
-            lw = SgSqrtf(wfw * wfw + wfh * wfh);
-
-            if (i == 0)
+            for (wix = 0; wix < vnumw; wix++, i++)
             {
-                ml = lw;
-            }
 
-            vt[i][0] = (((1.0f - ((lw / ml) * renz)) * wfw) + cntw) - (sclx2 * 8.0f);
-            vt[i][1] = (((1.0f - ((lw / ml) * renz)) * wfh) + cnth) - (scly2 * 8.0f);
+                wfw = (wix * sclx2) - cntw;
+                wfh = (wiy * scly2) - cnth;
+
+                lw = SgSqrtf(wfw * wfw + wfh * wfh);
+
+                if (i == 0)
+                {
+                    ml = lw;
+                }
+
+                vt[i][0] = (((1.0f - ((lw / ml) * renz)) * wfw) + cntw) - (sclx2 * 8.0f);
+                vt[i][1] = (((1.0f - ((lw / ml) * renz)) * wfh) + cnth) - (scly2 * 8.0f);
+
+            }
         }
     break;
     }
@@ -1445,7 +1905,11 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         ec->fw[0] = r;
     }
 
+    /* Vita renders the grid directly; no DMA consumer exists for this
+     * priority reservation or the packet it used to describe. */
+#ifndef __vita__
     Reserve2DPacket(0x1000);
+#endif
 
     if (page != 0)
     {
@@ -1501,9 +1965,16 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     u_int clpy2;
     u_int clpz2;
     sceVu0FVECTOR stqparam[3];
-    sceVu0FVECTOR stq[289];
     sceVu0FVECTOR vt[289];
+#ifdef __vita__
+    // Used synchronously up to MakePartsDeformPacket. Keep projection
+    // output in the cache rather than copying 6,936 bytes on each draw.
+    auto &stq = s_parts_source.stq;
+    auto &src_uv = s_parts_source.uv;
+#else
+    sceVu0FVECTOR stq[289];
     float src_uv[289][2];
+#endif
     sceVu0IVECTOR ivec;
     sceVu0FVECTOR vpos;
     sceVu0FVECTOR pos = { 25000.0f, -800.0f, 6500.0f, 1.0f };
@@ -1557,49 +2028,53 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
                 }
             break;
             case 1:
-                for (i = 0; i < vnumw*vnumh; i++)
+                for (wiy = 0, i = 0; wiy < vnumh; wiy++)
                 {
-                    wix = i % vnumw;
-                    wiy = i / vnumw;
-
-                    wfw = wix * sclx2 - cntw;
-                    wfh = wiy * scly2 - cnth;
-
-                    lw = SgSqrtf(wfw * wfw + wfh * wfh);
-
-                    if (i == 0)
+                    for (wix = 0; wix < vnumw; wix++, i++)
                     {
-                        ml = lw;
-                    }
 
-                    pefi->ep[i].lng = lw * 150.0f;
-                    pefi->ep[i].r = vu0Rand() * 360.0f;
-                    pefi->ep[i].h = vu0Rand() * 4.0f;
-                    pefi->ep[i].add = vu0Rand() * 3.0f;
+                        wfw = wix * sclx2 - cntw;
+                        wfh = wiy * scly2 - cnth;
+
+                        lw = SgSqrtf(wfw * wfw + wfh * wfh);
+
+                        if (i == 0)
+                        {
+                            ml = lw;
+                        }
+
+                        pefi->ep[i].lng = lw * 150.0f;
+                        pefi->ep[i].r = vu0Rand() * 360.0f;
+                        pefi->ep[i].h = vu0Rand() * 4.0f;
+                        pefi->ep[i].add = vu0Rand() * 3.0f;
+
+                    }
                 }
             break;
             case 2:
-                for (i = 0; i < vnumw*vnumh; i++)
+                for (wiy = 0, i = 0; wiy < vnumh; wiy++)
                 {
-                    wix = i % vnumw;
-                    wiy = i / vnumw;
+                    for (wix = 0; wix < vnumw; wix++, i++)
+                    {
 
-                    if (wix == 0)
-                    {
-                        pefi->ep[i].h = pr11 * vu0Rand() + pr12;
-                    }
-                    else
-                    {
-                        pefi->ep[i].h = (pefi->ep[i-1].h + pr21 * vu0Rand()) - pr22;
-                    }
+                        if (wix == 0)
+                        {
+                            pefi->ep[i].h = pr11 * vu0Rand() + pr12;
+                        }
+                        else
+                        {
+                            pefi->ep[i].h = (pefi->ep[i-1].h + pr21 * vu0Rand()) - pr22;
+                        }
 
-                    if (wiy == 0)
-                    {
-                        pefi->ep[i].r = pr11 * vu0Rand() + pr12;
-                    }
-                    else
-                    {
-                        pefi->ep[i].r = (pefi->ep[i-vnumh].r + pr21 * vu0Rand()) - pr22;
+                        if (wiy == 0)
+                        {
+                            pefi->ep[i].r = pr11 * vu0Rand() + pr12;
+                        }
+                        else
+                        {
+                            pefi->ep[i].r = (pefi->ep[i-vnumh].r + pr21 * vu0Rand()) - pr22;
+                        }
+
                     }
                 }
             break;
@@ -1655,49 +2130,53 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
                 }
             break;
             case 2:
-                for (i = 0; i < vnumw*vnumh; i++)
+                for (wiy = 0, i = 0; wiy < vnumh; wiy++)
                 {
-                    wix = i % vnumw;
-                    wiy = i / vnumw;
-
-                    wfw = wix * sclx2 - cntw;
-                    wfh = wiy * scly2 - cnth;
-
-                    lw = SgSqrtf(wfw * wfw + wfh * wfh);
-
-                    if (i == 0)
+                    for (wix = 0; wix < vnumw; wix++, i++)
                     {
-                        ml = lw;
-                    }
 
-                    pefi->ep[i].lng = lw * 150.0f;
-                    pefi->ep[i].r = vu0Rand() * 360.0f;
-                    pefi->ep[i].h = vu0Rand() * 4.0f + 1.0f;
-                    pefi->ep[i].add = (vu0Rand() * 3.0f + 2.0f) * spd;
+                        wfw = wix * sclx2 - cntw;
+                        wfh = wiy * scly2 - cnth;
+
+                        lw = SgSqrtf(wfw * wfw + wfh * wfh);
+
+                        if (i == 0)
+                        {
+                            ml = lw;
+                        }
+
+                        pefi->ep[i].lng = lw * 150.0f;
+                        pefi->ep[i].r = vu0Rand() * 360.0f;
+                        pefi->ep[i].h = vu0Rand() * 4.0f + 1.0f;
+                        pefi->ep[i].add = (vu0Rand() * 3.0f + 2.0f) * spd;
+
+                    }
                 }
             break;
             case 3:
-                for (i = 0; i < vnumw*vnumh; i++)
+                for (wiy = 0, i = 0; wiy < vnumh; wiy++)
                 {
-                    wix = i % vnumw;
-                    wiy = i / vnumw;
+                    for (wix = 0; wix < vnumw; wix++, i++)
+                    {
 
-                    if (wix == 0)
-                    {
-                        pefi->ep[i].h = pr11 * vu0Rand() + pr12;
-                    }
-                    else
-                    {
-                        pefi->ep[i].h = (pefi->ep[i-1].h + pr21 * vu0Rand()) - pr22;
-                    }
+                        if (wix == 0)
+                        {
+                            pefi->ep[i].h = pr11 * vu0Rand() + pr12;
+                        }
+                        else
+                        {
+                            pefi->ep[i].h = (pefi->ep[i-1].h + pr21 * vu0Rand()) - pr22;
+                        }
 
-                    if (wiy == 0)
-                    {
-                        pefi->ep[i].r = pr11 * vu0Rand() + pr12;
-                    }
-                    else
-                    {
-                        pefi->ep[i].r = (pefi->ep[i-vnumw].r + pr21 * vu0Rand()) - pr22;
+                        if (wiy == 0)
+                        {
+                            pefi->ep[i].r = pr11 * vu0Rand() + pr12;
+                        }
+                        else
+                        {
+                            pefi->ep[i].r = (pefi->ep[i-vnumw].r + pr21 * vu0Rand()) - pr22;
+                        }
+
                     }
                 }
             break;
@@ -1763,7 +2242,7 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         return retnum;
     }
 
-    LocalCopyLtoLDraw((sys_wrk.count & 1) * 0x8c0, 0x1a40);
+    PartsDeformCopyLtoLDraw((sys_wrk.count & 1) * 0x8c0, 0x1a40);
 
     stqparam[0][0] = 1726.5f;
     stqparam[0][1] = 1936.0f - GetYOffsetf();
@@ -1784,6 +2263,21 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
     k = 0;
 
+    // Type 2 uses vertex crossings to advance particles and consume RNG.
+    // Always simulate them, even when neither Q nor source UVs will be read.
+    const bool project = PartsDeformNeedsProjection(aprate);
+#ifdef __vita__
+    if (project)
+        PartsGridBase(vt, sclx2, scly2);
+    else if (sbj == 1)
+    {
+        // Only case 1 reads a base coordinate to detect a crossing.
+        float x = -8.0f * sclx2;
+        for (i = 0; i < 17; ++i, x += sclx2)
+            for (j = 0; j < 17; ++j)
+                vt[j * 17 + i][0] = x;
+    }
+#else
     yy = scly2 * -8.0f;
     for (j = 0; j < vnumh; j++)
     {
@@ -1795,141 +2289,292 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
             vt[k][2] = 0.0f;
             vt[k][3] = 1.0f;
 
-            PartsDeformGridSTQ(stq[k], vt[k]);
-
             xx += sclx2;
             k++;
         }
         yy += scly2;
     }
 
-    CalcPartsDeformSourceUV(src_uv, vnumh * vnumw, vt, wlm, stqparam[0][2]);
+    sceVu0FMATRIX fslm;
+    sceVu0MulMatrix(fslm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
+    CalcPartsDeformSourceUV(src_uv, stq, vnumh * vnumw, vt, fslm, stqparam[0][2]);
+#endif
 
     switch (sbj)
     {
     case 0:
         return retnum;
     break;
-    case 1:
-        for (i = 0; i < vnumw*vnumh; i++)
+    case 1: {
+        int wave_count = 0;
+#if PARTS_GRID_NEON
+        const int batch_sines = vnumw == 17 && vnumh == 17;
+        float wave_y[225];
+        float wave_x[225];
+
+        if (batch_sines)
         {
-            pefp = &pefi->ep[i];
+            float angle_y[225];
+            float angle_x[225];
 
-            wix = i % vnumw;
-            wiy = i / vnumw;
-
-            // if (wix != 0 && wix != pnumw && wiy != 0 && wiy != pnumh)
-            // if (wix != 0 && wix != 0x10 && wiy != 0 && wiy != 0x10)
-            if (wix != 0 && wix != vnumw-1 && wiy != 0 && wiy != vnumw-1)
+            for (wiy = 1; wiy < 16; ++wiy)
             {
-                l = SgSinf(((pefp->r + wiy * 50.0f) * PI) / 180.0f);
-                l = l * pefp->h * comp * rate;
-                vt[i][0] += l;
-
-                l = SgSinf(((pefp->r + wix * 50.0f) * PI) / 180.0f);
-                l = l * pefp->h * comp * rate;
-                vt[i][1] += l;
-
-                if (stop_effects == 0)
+                for (wix = 1; wix < 16; ++wix, ++wave_count)
                 {
-                    if (vt[i][0] >= 0.0f && pefp->ox < 0.0f)
-                    {
-                        pefp->h = vu0Rand() * 0.4f + 0.1f;
-                        pefp->add = vu0Rand() * 1.5f * spd + spd;
-                    }
+                    const float wr = pefi->ep[wiy * vnumw + wix].r;
+                    angle_y[wave_count] = ((wr + wiy * 50.0f) * PI) / 180.0f;
+                    if (project)
+                        angle_x[wave_count] = ((wr + wix * 50.0f) * PI) / 180.0f;
                 }
             }
 
-            if (stop_effects == 0)
+            int base = 0;
+            for (; base + 4 <= wave_count; base += 4)
             {
-                pefp->r = pefp->r - pefp->add < -360.0f ? (pefp->r + 360.0f) - pefp->add : pefp->r - pefp->add;
-                pefp->ox = vt[i][0];
+                PartsSinRad4Neon(angle_y + base, wave_y + base);
+                if (project)
+                    PartsSinRad4Neon(angle_x + base, wave_x + base);
+            }
+            if (base < wave_count)
+            {
+                float in_y[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                float in_x[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                float out_y[4];
+                float out_x[4];
+                const int lanes = wave_count - base;
+                for (int lane = 0; lane < lanes; ++lane)
+                {
+                    in_y[lane] = angle_y[base + lane];
+                    if (project)
+                        in_x[lane] = angle_x[base + lane];
+                }
+                PartsSinRad4Neon(in_y, out_y);
+                if (project)
+                    PartsSinRad4Neon(in_x, out_x);
+                for (int lane = 0; lane < lanes; ++lane)
+                {
+                    wave_y[base + lane] = out_y[lane];
+                    if (project)
+                        wave_x[base + lane] = out_x[lane];
+                }
             }
         }
-    break;
-    case 2:
-        for (i = 0; i < vnumw*vnumh; i++)
+#endif
+        wave_count = 0;
+
+        for (wiy = 0, i = 0; wiy < vnumh; wiy++)
         {
-            wix = i % vnumw;
-            wiy = i / vnumw;
-
-            pefp = &pefi->ep[i];
-
-            l = pefi->ep[i].lng;
-
-            if (i == 0)
+            for (wix = 0; wix < vnumw; wix++, i++)
             {
-                ml = l;
-            }
+                pefp = &pefi->ep[i];
 
-            // if (wix != 0 && wix != pnumw && wiy != 0 && wiy != pnumh)
-            // if (wix != 0 && wix != 0x10 && wiy != 0 && wiy != 0x10)
-            if (wix != 0 && wix != vnumw-1 && wiy != 0 && wiy != vnumw-1)
-            {
-                vt[i][2] = SgSinf(((pefp->r + l) * PI) / 180.0f) * (1.0f - l / ml) * pefp->h * comp * rate;
+
+                // if (wix != 0 && wix != pnumw && wiy != 0 && wiy != pnumh)
+                // if (wix != 0 && wix != 0x10 && wiy != 0 && wiy != 0x10)
+                if (wix != 0 && wix != vnumw-1 && wiy != 0 && wiy != vnumw-1)
+                {
+#if PARTS_GRID_NEON
+                    if (batch_sines)
+                    {
+                        l = wave_y[wave_count];
+                        l = l * pefp->h * comp * rate;
+                        vt[i][0] += l;
+
+                        if (project)
+                        {
+                            l = wave_x[wave_count];
+                            l = l * pefp->h * comp * rate;
+                            vt[i][1] += l;
+                        }
+                        ++wave_count;
+                    }
+                    else
+#endif
+                    {
+                        l = SgSinf(((pefp->r + wiy * 50.0f) * PI) / 180.0f);
+                        l = l * pefp->h * comp * rate;
+                        vt[i][0] += l;
+
+                        if (project)
+                        {
+                            l = SgSinf(((pefp->r + wix * 50.0f) * PI) / 180.0f);
+                            l = l * pefp->h * comp * rate;
+                            vt[i][1] += l;
+                        }
+                    }
+
+                    if (stop_effects == 0)
+                    {
+                        if (vt[i][0] >= 0.0f && pefp->ox < 0.0f)
+                        {
+                            pefp->h = vu0Rand() * 0.4f + 0.1f;
+                            pefp->add = vu0Rand() * 1.5f * spd + spd;
+                        }
+                    }
+                }
 
                 if (stop_effects == 0)
                 {
-                    if (vt[i][2] >= 0.0f && pefp->ox < 0.0f)
-                    {
-                        pefp->h = vu0Rand() * 4.0f + 1.0f;
-                        pefp->add = (vu0Rand() * 3.0f + 2.0f) * spd;
-                    }
+                    pefp->r = pefp->r - pefp->add < -360.0f ? (pefp->r + 360.0f) - pefp->add : pefp->r - pefp->add;
+                    pefp->ox = vt[i][0];
+                }
+
+            }
+        }
+    } break;
+    case 2: {
+        int wave_count = 0;
+#if PARTS_GRID_NEON
+        const int batch_sines = vnumw == 17 && vnumh == 17;
+        float wave_z[225];
+
+        if (batch_sines)
+        {
+            float angle_z[225];
+
+            for (wiy = 1; wiy < 16; ++wiy)
+            {
+                for (wix = 1; wix < 16; ++wix, ++wave_count)
+                {
+                    const int wi = wiy * vnumw + wix;
+                    angle_z[wave_count] = ((pefi->ep[wi].r + pefi->ep[wi].lng) * PI) / 180.0f;
                 }
             }
 
-            if (stop_effects == 0)
+            int base = 0;
+            for (; base + 4 <= wave_count; base += 4)
             {
-                pefp->r = pefp->r - pefp->add < -360.0f ? (pefp->r + 360.0f) - pefp->add : pefp->r - pefp->add;
-                pefp->ox = vt[i][2];
+                PartsSinRad4Neon(angle_z + base, wave_z + base);
+            }
+            if (base < wave_count)
+            {
+                float in_z[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                float out_z[4];
+                const int lanes = wave_count - base;
+                for (int lane = 0; lane < lanes; ++lane)
+                {
+                    in_z[lane] = angle_z[base + lane];
+                }
+                PartsSinRad4Neon(in_z, out_z);
+                for (int lane = 0; lane < lanes; ++lane)
+                {
+                    wave_z[base + lane] = out_z[lane];
+                }
             }
         }
-    break;
+#endif
+        wave_count = 0;
+
+        for (wiy = 0, i = 0; wiy < vnumh; wiy++)
+        {
+            for (wix = 0; wix < vnumw; wix++, i++)
+            {
+
+                pefp = &pefi->ep[i];
+
+                l = pefi->ep[i].lng;
+
+                if (i == 0)
+                {
+                    ml = l;
+                }
+
+                float vertex_z = 0.0f;
+
+                // if (wix != 0 && wix != pnumw && wiy != 0 && wiy != pnumh)
+                // if (wix != 0 && wix != 0x10 && wiy != 0 && wiy != 0x10)
+                if (wix != 0 && wix != vnumw-1 && wiy != 0 && wiy != vnumw-1)
+                {
+#if PARTS_GRID_NEON
+                    if (batch_sines)
+                    {
+                        vertex_z = wave_z[wave_count] * (1.0f - l / ml) * pefp->h * comp * rate;
+                        ++wave_count;
+                    }
+                    else
+#endif
+                    {
+                        vertex_z = SgSinf(((pefp->r + l) * PI) / 180.0f) * (1.0f - l / ml) * pefp->h * comp * rate;
+                    }
+
+                    if (project)
+                        vt[i][2] = vertex_z;
+
+                    if (stop_effects == 0)
+                    {
+                        if (vertex_z >= 0.0f && pefp->ox < 0.0f)
+                        {
+                            pefp->h = vu0Rand() * 4.0f + 1.0f;
+                            pefp->add = (vu0Rand() * 3.0f + 2.0f) * spd;
+                        }
+                    }
+                }
+
+                if (stop_effects == 0)
+                {
+                    pefp->r = pefp->r - pefp->add < -360.0f ? (pefp->r + 360.0f) - pefp->add : pefp->r - pefp->add;
+                    pefp->ox = vertex_z;
+                }
+
+            }
+        }
+    } break;
     case 3:
         add = spd * 2.0f;
         if (stop_effects == 0)
         {
             float vtrate = comp * rate;
 
-            for (i = 0; i < vnumw*vnumh; i++)
+            // Both axes use the same phase. Evaluate each row/column angle
+            // once, keeping the original per-particle multiplies and RNG order.
+            float wave[17];
+            for (i = 0; i < vnumw; ++i)
+                wave[i] = SgSinfd(pefi->r + i * 32.0f);
+
+            for (wiy = 0, i = 0; wiy < vnumh; wiy++)
             {
-                wix = i % vnumw;
-                wiy = i / vnumw;
-
-                pefp = &pefi->ep[i];
-
-                pefp->x = SgSinfd(pefi->r + wiy * 32.0f) * pefp->r * vtrate;
-                pefp->y = SgSinfd(pefi->r + wix * 32.0f) * pefp->h * vtrate;
-
-                if (pefp->y >= 0 && pefp->oy < 0.0f)
+                for (wix = 0; wix < vnumw; wix++, i++)
                 {
-                    if (wix != 0)
+
+                    pefp = &pefi->ep[i];
+
+                    pefp->x = wave[wiy] * pefp->r * vtrate;
+                    pefp->y = wave[wix] * pefp->h * vtrate;
+
+                    if (pefp->y >= 0 && pefp->oy < 0.0f)
                     {
-                        pefp->h = (pefi->ep[i-1].h + pr21 * vu0Rand()) - pr22;
+                        if (wix != 0)
+                        {
+                            pefp->h = (pefi->ep[i-1].h + pr21 * vu0Rand()) - pr22;
+                        }
+                        else
+                        {
+                            pefp->h = pr11 * vu0Rand() + pr12;
+                        }
                     }
-                    else
+
+                    if (pefp->x >= 0 && pefp->ox < 0.0f)
                     {
-                        pefp->h = pr11 * vu0Rand() + pr12;
+                        if (wiy != 0)
+                        {
+                            pefp->r = (pefi->ep[i-vnumh].r + pr21 * vu0Rand()) - pr22;
+                        }
+                        else
+                        {
+                            pefp->r = pr11 * vu0Rand() + pr12;
+                        }
                     }
+
+                    pefp->ox = pefp->x;
+                    pefp->oy = pefp->y;
+
+                    if (project)
+                    {
+                        vt[i][0] += pefp->x;
+                        vt[i][1] += pefp->y;
+                    }
+
                 }
-
-                if (pefp->x >= 0 && pefp->ox < 0.0f)
-                {
-                    if (wiy != 0)
-                    {
-                        pefp->r = (pefi->ep[i-vnumh].r + pr21 * vu0Rand()) - pr22;
-                    }
-                    else
-                    {
-                        pefp->r = pr11 * vu0Rand() + pr12;
-                    }
-                }
-
-                pefp->ox = pefp->x;
-                pefp->oy = pefp->y;
-
-                vt[i][0] += pefp->x;
-                vt[i][1] += pefp->y;
             }
 
             pefi->r += add;
@@ -1938,7 +2583,7 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
                 pefi->r = pefi->r - 360.0f;
             }
         }
-        else
+        else if (project)
         {
             for (i = 0; i < vnumw*vnumh; i++)
             {
@@ -1950,7 +2595,9 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     break;
     }
 
+#ifndef __vita__
     Reserve2DPacket(0x1000);
+#endif
     MakePartsDeformPacket(pnumw, pnumh, vt, wlm, stq, src_uv, alpha, aprate, tex0);
 
     return retnum;
@@ -2012,10 +2659,8 @@ void SetRenzFlare(EFFECT_CONT *ec)
     static float f1bk = 0.0f;
     sceVu0FMATRIX wlm;
     sceVu0FMATRIX slm;
-    sceVu0FMATRIX fslm;
     sceVu0FVECTOR tpos;
     sceVu0FVECTOR pos1;
-    sceVu0FVECTOR pos2;
     sceVu0FVECTOR vpos;
     sceVu0FVECTOR trot;
     sceVu0FVECTOR wppos = { 0.0f, 0.0f, 0.0f, 1.0f };
@@ -2078,13 +2723,6 @@ void SetRenzFlare(EFFECT_CONT *ec)
     n1 = n1 < 0 ? -n1 : n1;
     ry = n1 < 60.0f ? (60.0f - n1) / 60.0f : 0.0f;
 
-    GetCamI2DPos(tpos, &f1, &f2);
-
-    mx = f1 - 320.0f;
-    my = f2 - 112.0f;
-
-    ang = (SgAtan2f(mx, my) * 180.0f) / PI + 45.0f;
-
     sceVu0UnitMatrix(wlm);
 
     wlm[0][0] = wlm[1][1] = wlm[2][2] = 25.0f;
@@ -2094,9 +2732,15 @@ void SetRenzFlare(EFFECT_CONT *ec)
     sceVu0ApplyMatrix(pos1, slm, wppos);
     sceVu0ScaleVector(pos1, pos1, 1.0f / pos1[3]);
 
-    sceVu0MulMatrix(fslm, *(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), wlm);
-    sceVu0ApplyMatrix(pos2, fslm, wppos);
-    sceVu0ScaleVector(pos2, pos2, 1.0f / pos2[3]);
+    // GetCamI2DPos projects the same origin. Keep its rounding before
+    // calculating the flare offsets and reading the four depth samples.
+    f1 = (pos1[0] - 2048.0f) + 320.0f;
+    f2 = (pos1[1] - 2048.0f) + 112.0f;
+    mx = f1 - 320.0f;
+    my = f2 - 112.0f;
+#ifndef __vita__
+    ang = (SgAtan2f(mx, my) * 180.0f) / PI + 45.0f;
+#endif
 
     if (plyr_wrk.sta & 1)
     {
@@ -2152,7 +2796,12 @@ void SetRenzFlare(EFFECT_CONT *ec)
 
         f1 = (rx * ry) * f1;
 
+#ifdef __vita__
+        // The visibility test gates the shared RNG and f1bk on hidden ticks.
+        if (!mikupan_hidden_game_tick && f1 != 0.0f)
+#else
         if (f1 != 0.0f)
+#endif
         {
             for (i = 1; i < 10; i++)
             {
@@ -2174,10 +2823,12 @@ void SetRenzFlare(EFFECT_CONT *ec)
                 {
                     SetEffSQTex(0x16, vpos, tp, 80.0f, 80.0f, 0xff, 0x80, 0x80, (u_char)(f1 * 16.0f));
 
+#ifndef __vita__
                     if (ec->dat.uc8[2] != 0)
                     {
                         SetStarRay(vpos,tp,f1,ec->dat.uc8[2],-ang);
                     }
+#endif
 
                     SetEffSQTex(0x16, vpos, tp, 24.0f, 24.0f, 0xff, 0xc0, 0xd0, (u_char)(f1 * 32.0f));
                     SetEffSQTex(0x16, vpos, tp, 12.0f, 12.0f, 0xff, 0xc0, 0xd0, (u_char)(f1 * 48.0f));
@@ -2205,6 +2856,10 @@ void SetRenzFlare(EFFECT_CONT *ec)
 
 void SetStarRay(float *bpos, int tp, float sc, int num, float aang)
 {
+#ifdef __vita__
+    // Only writes a GS packet. The textured flare sprites are drawn separately.
+    return;
+#else
     int i;
     int x[4];
     int y[4];
@@ -2300,6 +2955,7 @@ void SetStarRay(float *bpos, int tp, float sc, int num, float aang)
 
         //MikuPan_RenderSprite3D((sceGsTex0*)&tx0, buf);
     }
+#endif
 }
 
 void SetNegaCircle(EFFECT_CONT *ec)

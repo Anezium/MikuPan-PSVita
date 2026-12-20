@@ -1,6 +1,7 @@
 // Standalone host fixtures for the real EU subtitle dispatcher and cue tables.
 // Run with tools/test_jp_subtitle_timing.sh.
 #include "common.h"
+#include "enums.h"
 #include "typedefs.h"
 #include "graphics/graph2d/message.h"
 #include "graphics/graph2d/subtitles.h"
@@ -17,12 +18,17 @@
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <string>
 #include <vector>
 
 namespace
 {
 int japanese_entry = -1;
 std::array<u_char, 271> text_bank;
+bool english_ready = true;
+int missing_message = -1;
+constexpr int translated_play = 1000;
 std::vector<int> drawn;
 
 template <typename Draw>
@@ -71,16 +77,35 @@ bool MikuPan_Undub_IsJapaneseEntry(int file_no)
     return file_no >= 0 && file_no == japanese_entry;
 }
 
-int MikuPan_EnglishSubtitlesReady(void) { return 1; }
+int MikuPan_EnglishSubtitlesReady(void) { return english_ready; }
 int64_t GetIngameMSGAddr(u_char type, int msg_no)
 {
     assert(type == 53);
+    if (msg_no == missing_message) return 0;
     return reinterpret_cast<int64_t>(&text_bank.at(msg_no));
 }
 void CopyStrDToStr(DISP_STR *out, STR_DAT *) { *out = {}; }
 int SetMessageMov(int, int, DISP_STR *str)
 {
-    drawn.push_back(static_cast<int>(str->str - text_bank.data()));
+    const auto p = reinterpret_cast<uintptr_t>(str->str);
+    const auto bank = reinterpret_cast<uintptr_t>(text_bank.data());
+    if (p >= bank && p - bank < text_bank.size())
+        drawn.push_back(static_cast<int>(p - bank));
+    else
+    {
+        std::string decoded;
+        for (int i = 0; i < 16 && str->str[i] != 0xff; ++i)
+        {
+            const auto c = str->str[i];
+            if (c == 0x64) decoded += "¡";
+            else if (c == 0x97) decoded += '!';
+            else if (c == 0) decoded += ' ';
+            else if (c <= 26) decoded += char('A' + c - 1);
+            else decoded += char('a' + c - 27);
+        }
+        assert(decoded == "¡Juega conmigo!" && str->str[15] == 0xff);
+        drawn.push_back(translated_play);
+    }
     return 0;
 }
 void MesPacketEnd() {}
@@ -157,5 +182,48 @@ int main()
     Expect(58, [] { SetMovieSubtitles(40, 42, false); });
     Expect(58, [] { SetMovieSubtitles(40, 41, true); });
 
-    std::puts("Japanese subtitle timing tests passed");
+    // Both EU video modes and all five language selections use the same
+    // Japanese movie times. A missing English bank only affects English.
+    for (int language = 0; language < 5; ++language)
+    {
+        sys_wrk.language = language;
+        sys_wrk.pal_disp_mode = 1;
+        english_ready = false;
+        Expect(language ? 58 : -1, [] { SetMovieSubtitles(40, 26, true); });
+        english_ready = true;
+        Expect(58, [] { SetMovieSubtitles(40, 26, true); });
+        sys_wrk.pal_disp_mode = 0;
+        Expect(58, [] { SetMovieSubtitles(40, 41, true); });
+        sys_wrk.pal_disp_mode = 1;
+        // Simulate the single-space placeholders in the EU files.
+        text_bank.fill(1);
+        text_bank[201] = text_bank[229] = 0;
+        text_bank[202] = text_bank[230] = 0xff;
+        const bool merged = language == LANG_SPANISH || language == LANG_ITALIEN;
+        japanese_entry = 1880;
+        ExpectVoice(2, 0, 0, 199);
+        ExpectVoice(2, 0, 78, merged ? 199 : -1);
+        ExpectVoice(2, 0, 116, merged ? 199 : 200);
+        ExpectVoice(2, 0, 222, merged ? 199 : 200);
+        ExpectVoice(2, 0, 223, -1);
+        ExpectVoice(2, 0, 257, merged ? 200 : 201);
+        ExpectVoice(2, 0, 334, merged ? 200 : 201);
+        ExpectVoice(2, 0, 335, -1);
+        assert(!subtitles_sys.flg);
+        // Custom text with three lines must retain three timing windows.
+        text_bank[201] = 1;
+        ExpectVoice(2, 0, 116, 200);
+        ExpectVoice(2, 0, 257, 201);
+        japanese_entry = -1;
+        ExpectVoice(2, 0, 40, 199);
+        ExpectVoice(3, 2039, 25, 229);
+        japanese_entry = 2039;
+        ExpectVoice(3, 2039, 0, language == LANG_SPANISH ? translated_play : 229);
+        text_bank[229] = 1;
+        ExpectVoice(3, 2039, 0, 229);
+        missing_message = 229;
+        ExpectVoice(3, 2039, 0, -1);
+        missing_message = -1;
+    }
+    std::puts("Japanese subtitle timing tests passed for all five EU languages");
 }

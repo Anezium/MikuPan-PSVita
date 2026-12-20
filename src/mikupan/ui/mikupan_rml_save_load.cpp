@@ -532,7 +532,7 @@ static char MikuPan_RmlSaveLoadGlyphToAscii(u_char glyph)
 static std::string MikuPan_RmlSaveLoadGameText(u_char kind, int number)
 {
     const auto* source = reinterpret_cast<const u_char*>(
-        GetIngameMSGAddr(kind, number));
+        GetBaseIngameMSGAddr(kind, number));
     if (source == nullptr)
     {
         return {};
@@ -2628,7 +2628,10 @@ static MikuPanSaveLoadSlotResult MikuPan_RmlSaveLoadLoadSlot(
 {
     std::error_code error;
     const uintmax_t size = std::filesystem::file_size(path, error);
-    if (error || size == 0 || size > mc_game_size)
+    // A missing zero-filled suffix does not change the additive checksum.
+    // Only the two layouts understood by mcSetLoadFile may reach it.
+    if (error || size == 0 || size > mc_game_size ||
+        !mcIsValidGameFileSize(static_cast<u_int>(size)))
     {
         return MikuPanSaveLoadSlotResult::InvalidSize;
     }
@@ -2645,6 +2648,13 @@ static MikuPanSaveLoadSlotResult MikuPan_RmlSaveLoadLoadSlot(
     if (!input)
     {
         return MikuPanSaveLoadSlotResult::CannotRead;
+    }
+
+    MC_GAME_HEADER header{};
+    std::memcpy(&header, mc_ctrl.work_addr + 4, sizeof(header));
+    if (header.map_flg != 1)
+    {
+        return MikuPanSaveLoadSlotResult::Corrupt;
     }
 
     mc_ctrl.rw.header_flg = 0;

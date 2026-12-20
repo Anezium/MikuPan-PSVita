@@ -9,6 +9,10 @@
 #include <SDL3/SDL_platform.h>
 #include <SDL3/SDL_stdinc.h>
 #include <string.h>
+#if defined(__vita__) || defined(MIKUPAN_VITA_AUDIO)
+#include <mutex>
+#define MIKUPAN_LATCH_VOICE_CONTROLS 1
+#endif
 
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -39,6 +43,46 @@ static int VoiceIndexFromEntry(u_short entry)
     int voice = (entry >> 1) & 0x1f;
     return core * 24 + voice;
 }
+
+#ifdef MIKUPAN_LATCH_VOICE_CONTROLS
+// Only the mixer consumes pitch and left/right volume. Keep the hardware
+// register readback immediate, and use one coherent snapshot per VoiceRun.
+// Never hold this lock while taking voice_mutex or calling into SDL audio.
+struct PendingControls
+{
+    u_short left, right, pitch;
+    unsigned char dirty;
+};
+enum { DirtyLeft = 1, DirtyRight = 2, DirtyPitch = 4 };
+static PendingControls pending[VOICE_NUM];
+static std::mutex param_mutex;
+
+void MikuPan_SdSetVoicePosition(u_short voice, u_short left, u_short right, u_short pitch)
+{
+    const int index = VoiceIndexFromEntry(voice);
+    if (index >= VOICE_NUM) return;
+    std::lock_guard<std::mutex> guard(param_mutex);
+    sd_param_regs[voice | SD_VP_VOLL] = left;
+    sd_param_regs[voice | SD_VP_VOLR] = right;
+    sd_param_regs[voice | SD_VP_PITCH] = pitch;
+    pending[index] = {left, right, pitch, DirtyLeft | DirtyRight | DirtyPitch};
+}
+
+void MikuPan_SdLatchVoiceControls()
+{
+    // Called with voice_mutex already held, before decoding any of the voices.
+    std::lock_guard<std::mutex> guard(param_mutex);
+    for (int i = 0; i < VOICE_NUM; ++i)
+    {
+        PendingControls &p = pending[i];
+        if (!p.dirty) continue;
+        if (p.dirty & DirtyLeft)  SetVolLeft(i, p.left);
+        if (p.dirty & DirtyRight) SetVolRight(i, p.right);
+        if (p.dirty & DirtyPitch) SetPitch(i, p.pitch);
+        p.dirty = 0;
+    }
+}
+#endif
 
 static int IsRealAudioDriver(const char* drv)
 {
@@ -101,6 +145,12 @@ int sceSdInit(int flag)
     }
 
     ClearAudioBuffer();
+#ifdef MIKUPAN_LATCH_VOICE_CONTROLS
+    {
+        std::lock_guard<std::mutex> guard(param_mutex);
+        memset(pending, 0, sizeof(pending));
+    }
+#endif
 
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         info_log("Failed to initialize SDL audio subsystem: %s", SDL_GetError());
@@ -163,22 +213,31 @@ void sceSdSetSwitch(u_short entry, u_int value)
     u_int reg = entry & ~0x3f;
     int core = entry & SD_CORE_1;
 
-    sd_switch_regs[entry] = value;
-
-    if (reg == SD_S_KON || reg == SD_S_KOFF) {
-        sd_switch_regs[SD_S_ENDX | core] &= ~value;
-    }
-
-    if (reg != SD_S_KON && reg != SD_S_KOFF) {
+    if (reg != SD_S_KON && reg != SD_S_KOFF && reg != SD_S_ENDX) {
+        sd_switch_regs[entry] = value;
         return;
     }
 
-    VoiceSetKeySwitch(core, value, reg == SD_S_KON);
+    // A previous note can finish while waiting for the mixer. Clear its
+    // end bit only after acquiring the lock, together with the restart.
+    VoiceLock();
+    sd_switch_regs[entry] = value;
+    if (reg != SD_S_ENDX) {
+        sd_switch_regs[SD_S_ENDX | core] &= ~value;
+        VoiceSetKeySwitchLocked(core, value, reg == SD_S_KON);
+    }
+    VoiceUnlock();
 }
 
 u_int sceSdGetSwitch(u_short entry)
 {
-    return sd_switch_regs[entry];
+    const u_int reg = entry & ~0x3f;
+    if (reg != SD_S_KON && reg != SD_S_KOFF && reg != SD_S_ENDX)
+        return sd_switch_regs[entry];
+    VoiceLock();
+    const u_int value = sd_switch_regs[entry];
+    VoiceUnlock();
+    return value;
 }
 
 void sceSdSetAddr(u_short entry, u_int value)
@@ -227,10 +286,27 @@ void sceSdSetParam(u_short entry, u_short value)
     u_int reg = entry & ~0x3f;
     int voice_index = VoiceIndexFromEntry(entry);
 
+#ifdef MIKUPAN_LATCH_VOICE_CONTROLS
+    {
+        std::lock_guard<std::mutex> guard(param_mutex);
+        sd_param_regs[entry] = value;
+        if (reg == SD_VP_VOLL || reg == SD_VP_VOLR || reg == SD_VP_PITCH)
+        {
+            if (voice_index >= VOICE_NUM) return;
+            PendingControls &p = pending[voice_index];
+            if (reg == SD_VP_VOLL) { p.left = value; p.dirty |= DirtyLeft; }
+            if (reg == SD_VP_VOLR) { p.right = value; p.dirty |= DirtyRight; }
+            if (reg == SD_VP_PITCH) { p.pitch = value; p.dirty |= DirtyPitch; }
+            return;
+        }
+    }
+#else
     sd_param_regs[entry] = value;
+#endif
 
     VoiceLock();
     switch (reg) {
+#ifndef MIKUPAN_LATCH_VOICE_CONTROLS
     case SD_VP_PITCH:
         if (voice_index < VOICE_NUM) {
             SetPitch(voice_index, value);
@@ -246,6 +322,7 @@ void sceSdSetParam(u_short entry, u_short value)
             SetVolRight(voice_index, value);
         }
         break;
+#endif
     case SD_P_MVOLL:
         SetMasterVolLeft(entry & SD_CORE_1, value);
         break;
@@ -270,6 +347,9 @@ void sceSdSetParam(u_short entry, u_short value)
 
 u_short sceSdGetParam(u_short entry)
 {
+#ifdef MIKUPAN_LATCH_VOICE_CONTROLS
+    std::lock_guard<std::mutex> guard(param_mutex);
+#endif
     return sd_param_regs[entry];
 }
 

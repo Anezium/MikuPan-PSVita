@@ -4,16 +4,28 @@
  * deferred resource reclamation. */
 
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_config.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
+#include "mikupan/rendering/mikupan_baked_texture.h"
 #include "mikupan/rendering/mikupan_gpu.h"
 #include "mikupan/rendering/mikupan_meshcache.h"
+#include "mikupan/rendering/mikupan_pipeline.h"
+#include "mikupan/rendering/mikupan_renderer.h"
 #include "mikupan/rendering/mikupan_shader.h"
+#include "mikupan/rendering/mikupan_texture_slots.h"
 #include "mikupan/rendering/mikupan_gl_compat.h"
 #include "mikupan/rendering/mikupan_profiler.h"
 #include "graphics/graph3d/sgsu.h"
 #include "../gpu_null/mikupan_gpu_null.h"
 #include "../platform/power_cb.h"
 #include "../platform/vita_diag.h"
+#include "gxm_adaptive.h"
 #include "gxm_alloc.h"
+#include "gxm_spot_bounds.h"
+#include "gxm_tex_evict.h"
+#include <algorithm>
+#include <limits>
+#include <new>
 
 #include <SDL3/SDL_surface.h>
 #include <SDL3/SDL_timer.h>
@@ -27,8 +39,17 @@
 #include <vector>
 
 #ifdef __vita__
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
+#include "gxm_swizzle.h"
+#include "gxm_indexed512.h"
+#include "gxm_photo_negative.h"
 #include <psp2/display.h>
 #include <psp2/gxm.h>
+#ifdef MIKUPAN_VITA_UPDATER
+#include <psp2/common_dialog.h>
+#endif
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #endif
@@ -70,6 +91,7 @@ extern "C" int MikuPan_NullGpuWriteCensusCsv(const char *path)
 MIKUPAN_NAMESPACE_BEGIN
 
 void MikuPan_SetShadowEnabled(int enabled);
+void MikuPan_SetShadowMode(int mode);
 
 static constexpr int kDispW = 960;
 static constexpr int kDispH = 544;
@@ -86,12 +108,18 @@ u_int shader_list[MAX_SHADER_PROGRAMS] = {};
 
 /* Live (non-released) buffer-table slots; read by the perf-detail logger above. */
 static unsigned int g_live_buffers = 0;
+static unsigned int g_live_textures = 0;
+static uint32_t g_next_proactive_evict_frame = 0;
 
 static MikuPan_GPUUniformBlock g_uniforms = {};
 alignas(16) static MikuPan_LightData g_lights = {};
-/* Bumped whenever a g_lights field other than uMaterialAlpha may have
- * changed (see ActiveSpots and UploadDrawUniforms). */
+/* The mesh VS reads ambient, parallel and point lights. The FS reads
+ * spots and material alpha. A change to one group need not dirty the
+ * others. Fog is shared, while monochrome flags only affect the FS. */
 static uint32_t g_lights_gen = 0;
+static uint32_t g_spots_gen = 0;
+static uint32_t g_fog_gen = 0;
+static uint32_t g_surface_gen = 0;
 /* Bumped by every matrix setter (MikuPan_GPUSetMatrix4/3/ById). */
 static uint32_t g_matrices_gen = 0;
 alignas(16) static MikuPan_MaterialData g_material = {};
@@ -110,7 +138,12 @@ struct GxmPerfCounters
     uint64_t scenes_begun = 0;
     uint64_t ring_bytes = 0;
     uint64_t ring_overflows = 0;
-    uint64_t spot_draws = 0;
+    uint32_t mesh_spots[4] = {};
+    uint32_t specialized_pairs = 0;
+    uint32_t blended_meshes = 0;
+    uint32_t specular_pairs = 0;
+    uint32_t sprite_cutouts = 0;
+    uint32_t negative_draws = 0;
     /* Timers hold raw SDL_GetPerformanceCounter ticks; they are converted to
      * milliseconds once per window in MikuPan_GxmConsumePerfDetail, so the
      * per-draw paths do no 64-bit division. */
@@ -156,6 +189,9 @@ struct GxmPerfCounters
      * by the shared phase snapshot instead of a copy (csp=). */
     uint64_t copy_reasons[kCopyReasonCount] = {};
     uint64_t copies_phase_reused = 0;
+    uint64_t finder_blur_prefilters = 0;
+    uint64_t finder_dither_boosts = 0;
+    uint64_t solid_draws = 0;
     /* sceGxmFinish calls outside init/shutdown (ring overflow, allocation
      * failure, render-target release, readback): window totals (ro= and fin=
      * are logged as window totals while draw/copy counts are per frame). */
@@ -175,6 +211,10 @@ static GxmPerfCounters g_perf;
 /* MikuPan_ScreenCopyReason of the next MikuPan_GPUCopyTexture. */
 static int g_copy_reason = 0;
 
+#if defined(MIKUPAN_VITA_PERF_PROFILE) || defined(MIKUPAN_VITA_QA)
+static void ConsumeProgramCounts(char *out, size_t out_sz, double inv);
+#endif
+
 extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frames)
 {
     if (!out || out_sz == 0)
@@ -191,7 +231,9 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
              " | bu=%.0f tu=%.0f tc=%.0f rd=%.0f lb=%u mc=%llu | cpy=%.1fms cs=%.1f"
              " | mir=%.0f uu=%.0f ur=%.0f"
              " | cpr=%.1f/%.1f/%.1f/%.1f/%.1f csp=%.1f ro=%llu fin=%llu/%.1fms"
-             " | bu_kb=%.1f dp=%.2fms dg=%.2fms | uni_hwm=%lu uni_fallback=%llu",
+             " | bu_kb=%.1f dp=%.2fms dg=%.2fms | uni_hwm=%lu uni_fallback=%llu"
+             " | fbl=%.1f fdb=%.1f solid=%.1f"
+             " lights=%.1f/%.1f/%.1f/%.1f pair=%.1f spec2=%.1f mblend=%.1f scut=%.1f neg=%.2f",
              (double)g_perf.opaque_fast_draws * inv,
              (double)g_perf.opaque_draws * inv,
              (double)g_perf.cutout_draws * inv,
@@ -229,10 +271,24 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
                           : 0) * inv * tick_ms,
              (double)g_perf.draw_gxm_ticks * inv * tick_ms,
              (unsigned long)g_perf.uni_hwm,
-             (unsigned long long)g_perf.uni_fallback);
+             (unsigned long long)g_perf.uni_fallback,
+             (double)g_perf.finder_blur_prefilters * inv,
+             (double)g_perf.finder_dither_boosts * inv,
+             (double)g_perf.solid_draws * inv,
+             g_perf.mesh_spots[0] * inv, g_perf.mesh_spots[1] * inv,
+             g_perf.mesh_spots[2] * inv, g_perf.mesh_spots[3] * inv,
+             g_perf.specialized_pairs * inv, g_perf.specular_pairs * inv,
+             g_perf.blended_meshes * inv, g_perf.sprite_cutouts * inv,
+             g_perf.negative_draws * inv);
+#if defined(MIKUPAN_VITA_PERF_PROFILE) || defined(MIKUPAN_VITA_QA)
+    ConsumeProgramCounts(out, out_sz, inv);
+#endif
     for (int i = 0; i < kCopyReasonCount; ++i)
         g_perf.copy_reasons[i] = 0;
     g_perf.copies_phase_reused = 0;
+    g_perf.finder_blur_prefilters = 0;
+    g_perf.finder_dither_boosts = 0;
+    g_perf.solid_draws = 0;
     g_perf.gpu_finishes = 0;
     g_perf.gpu_finish_ticks = 0;
     g_perf.mirror_draws = 0;
@@ -254,7 +310,13 @@ extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frame
     g_perf.scenes_begun = 0;
     g_perf.ring_bytes = 0;
     g_perf.ring_overflows = 0;
-    g_perf.spot_draws = 0;
+    for (auto &count : g_perf.mesh_spots)
+        count = 0;
+    g_perf.specialized_pairs = 0;
+    g_perf.specular_pairs = 0;
+    g_perf.blended_meshes = 0;
+    g_perf.sprite_cutouts = 0;
+    g_perf.negative_draws = 0;
     g_perf.swap_wait_ticks = 0;
     g_perf.draw_prep_ticks = 0;
     g_perf.draw_prep_scene_ticks = 0;
@@ -285,6 +347,7 @@ static int g_back_idx = 1;
 static int g_vsync = 1;
 static bool g_skip_draw = false;
 static int g_present_interval = 1;
+static gxm_pacing::Adaptive g_adaptive;
 static std::atomic<int> g_flips_pending{0};
 static std::atomic<uint32_t> g_backoff_requested{0}, g_backoff_recovered{0};
 static std::atomic<unsigned int> g_late_flips{0};
@@ -340,6 +403,21 @@ struct DeferredFree
 };
 static std::vector<DeferredFree> g_deferred_frees[kRingSlots];
 
+// Include retired copies until their GPU ring slot actually matures.
+struct MonoBudget
+{
+    size_t used = 0;
+    size_t pending[kRingSlots] = {};
+
+    void retire(void *data, size_t bytes, bool cdram);
+    void flush(unsigned slot)
+    {
+        used -= pending[slot];
+        pending[slot] = 0;
+    }
+};
+static MonoBudget g_mono_pixels, g_mono_vertices;
+
 static void *AllocGpuMem(size_t bytes, bool prefer_cdram, size_t align, bool *out_is_cdram)
 {
     void *p = nullptr;
@@ -381,17 +459,29 @@ static void FreeUnusedGpuMem(void *ptr, bool is_cdram)
         g_lpddr_heap.Free(ptr);
 }
 
+void MonoBudget::retire(void *data, size_t bytes, bool cdram)
+{
+    DeferFreeGpuMem(data, cdram);
+    pending[g_frame_index % kRingSlots] += bytes;
+}
+
 static void FlushDeferredFrees(uint32_t slot)
 {
     auto &list = g_deferred_frees[slot];
-    for (const auto &item : list)
+    if (list.size() < 16U)
     {
-        if (item.is_cdram)
-            g_cdram_heap.Free(item.ptr);
-        else
-            g_lpddr_heap.Free(item.ptr);
+        for (const auto &item : list)
+            FreeUnusedGpuMem(item.ptr, item.is_cdram);
+    }
+    else
+    {
+        // This slot alone has matured, unless the caller has finished the GPU.
+        g_cdram_heap.FreeBatch(list, [](const DeferredFree &e) { return e.is_cdram ? e.ptr : nullptr; });
+        g_lpddr_heap.FreeBatch(list, [](const DeferredFree &e) { return e.is_cdram ? nullptr : e.ptr; });
     }
     list.clear();
+    g_mono_pixels.flush(slot);
+    g_mono_vertices.flush(slot);
 }
 
 static void *AllocRing(size_t bytes, size_t align = 16U)
@@ -403,8 +493,7 @@ static void *AllocRing(size_t bytes, size_t align = 16U)
         return nullptr;
     g_ring_offset = off + bytes;
     g_perf.ring_bytes += bytes;
-    const size_t slice = (size_t)(g_frame_index % kRingSlots) * kRingSliceBytes;
-    return g_ring_base + slice + off;
+    return g_ring_base + (size_t)(g_frame_index % kRingSlots) * kRingSliceBytes + off;
 }
 
 /* --- Patcher memory callbacks --------------------------------------------- */
@@ -472,6 +561,7 @@ struct GxmDisplayData
     int interval;
     uint32_t trace_tag;
     uint32_t backoff_epoch;
+    uint32_t adaptive_ticket;
 };
 
 /* Only the display queue thread updates the vcount and sampling window. */
@@ -542,6 +632,7 @@ static void GxmDisplayCallback(const void *callback_data)
         sceDisplayWaitVblankStart();
     const uint16_t vcount = (uint16_t)sceDisplayGetVcount();
     const uint16_t delta = (uint16_t)(vcount - g_last_flip_vcount);
+    g_adaptive.displayed(dd->adaptive_ticket, g_have_flip_vcount && dd->vsync, delta);
     if (dd->interval == 2 && g_have_flip_vcount)
     {
         if (delta != dd->interval)
@@ -579,24 +670,101 @@ static void GxmDisplayCallback(const void *callback_data)
     g_flips_pending.fetch_sub(1, std::memory_order_release);
 }
 
+#ifdef MIKUPAN_VITA_UPDATER
+// Run only between completed title frames, with the simulation paused. Reuse
+// the display queue and its sync objects. Reapplying the dialog to its own
+// output each frame would progressively darken the title behind the prompt.
+extern "C" bool VitaDialogPresent(void* snapshot, bool capture)
+{
+    if (!g_gxm_inited || !g_ctx || !snapshot)
+        return false;
+    static_assert(kDispStride == 960 && kDispH == 544);
+    constexpr size_t bytes = kDispStride * kDispH * 4;
+    if (capture) {
+        sceGxmFinish(g_ctx);
+        sceGxmDisplayQueueFinish();
+        memcpy(snapshot, g_disp_ptrs[g_front_idx], bytes);
+    }
+    memcpy(g_disp_ptrs[g_back_idx], snapshot, bytes);
+    SceCommonDialogUpdateParam param{};
+    param.renderTarget.colorFormat = SCE_GXM_COLOR_FORMAT_A8B8G8R8;
+    param.renderTarget.surfaceType = SCE_GXM_COLOR_SURFACE_LINEAR;
+    param.renderTarget.width = kDispW;
+    param.renderTarget.height = kDispH;
+    param.renderTarget.strideInPixels = kDispStride;
+    param.renderTarget.colorSurfaceData = g_disp_ptrs[g_back_idx];
+    param.displaySyncObject = g_disp_syncs[g_back_idx];
+    const int result = sceCommonDialogUpdate(&param);
+    if (result < 0) {
+        MikuPan_DiagLog("Update: common dialog frame 0x%08x", unsigned(result));
+        return false;
+    }
+    GxmDisplayData flip{g_disp_ptrs[g_back_idx], 1, 1, 0, g_backoff_epoch, 0};
+    g_flips_pending.fetch_add(1, std::memory_order_relaxed);
+    if (sceGxmDisplayQueueAddEntry(g_disp_syncs[g_front_idx], g_disp_syncs[g_back_idx], &flip) < 0) {
+        g_flips_pending.fetch_sub(1, std::memory_order_relaxed);
+        return false;
+    }
+    g_front_idx = g_back_idx;
+    g_back_idx = (g_back_idx + 1) % kDispBuffers;
+    sceGxmDisplayQueueFinish();
+    return true;
+}
+#endif
+
 /* The notification is a fragment-completion token, not a GPU timestamp.
  * Sample it independently of the display queue so vblank waiting cannot
  * hide GPU readiness. The render and display threads never wait for it. */
 static constexpr unsigned int kTraceNotifSlot = 65;
+static constexpr unsigned int kPhotoNotifSlot = 66;
+static volatile unsigned int *g_photo_notif_addr;
+static uint32_t g_photo_notif_serial;
+struct PhotoReadback
+{
+    uint32_t texture, version, completion;
+};
+static PhotoReadback g_preview_readback;
+static PhotoReadback g_fade_readback;
+
+// One successful full preview over a certified, opaque black scene.
+// Compare the submitted vertices byte for byte, including the UVs.
+struct PhotoComposition
+{
+    uint32_t source, version, scene;
+    int logical_w, logical_h, width, height;
+    float vertices[6][12];
+};
+static PhotoComposition g_composition, g_prefetched_composition;
+static int g_prefetched_crop[6];
+static uint32_t g_composition_serial;
+
+static SceGxmNotification NextPhotoNotification()
+{
+    // Reserve zero for a synchronous capture. A later write by this GXM
+    // context also certifies all preceding fragment jobs.
+    if (++g_photo_notif_serial == 0)
+        ++g_photo_notif_serial;
+    return {g_photo_notif_addr, g_photo_notif_serial};
+}
 static volatile unsigned int *g_trace_notif_addr = nullptr;
 static uint32_t g_trace_notif_serial = 0;
+static bool g_trace_mark_scenes = false;
+static uint64_t g_trace_scene_begin = 0;
+static uint32_t g_trace_scene_draws = 0;
+static uint32_t g_trace_room_meshes = 0, g_trace_char_meshes = 0;
 struct TraceGpuJob
 {
     SceGxmNotification notif;
     uint64_t submit;
     uint32_t tag;
+    bool per_scene;
 };
 struct TraceScene
 {
     SceGxmNotification notif = {};
     uint64_t submit = 0;
 };
-static constexpr uint32_t kTraceGpuJobs = 32;
+static constexpr uint32_t kTraceGpuJobs = 128;
 static TraceGpuJob g_trace_gpu_jobs[kTraceGpuJobs];
 static std::atomic<uint32_t> g_trace_gpu_read{0}, g_trace_gpu_write{0};
 static std::atomic<bool> g_trace_gpu_stop{false};
@@ -621,7 +789,13 @@ static int TraceGpuThread(SceSize, void *)
         /* GXM runs this context's jobs in order. A newer serial also
          * proves completion, including across uint32_t wrap. */
         if (uint32_t(*job.notif.address - job.notif.value) < 0x80000000u)
-            MikuPan_TraceGpu(job.tag, SDL_GetPerformanceCounter());
+        {
+            const uint64_t now = SDL_GetPerformanceCounter();
+            if (job.per_scene)
+                MikuPan_TraceSceneObserved(job.tag, now);
+            else
+                MikuPan_TraceGpu(job.tag, now);
+        }
         else if (!stop && SDL_GetPerformanceCounter() - job.submit < g_trace_gpu_timeout)
         {
             sceKernelDelayThread(500);
@@ -631,10 +805,11 @@ static int TraceGpuThread(SceSize, void *)
     }
 }
 
-extern "C" void MikuPan_GxmStartTraceGpu(void)
+extern "C" void MikuPan_GxmStartTraceGpu(int scene_markers)
 {
     if (!g_gxm_inited)
         return;
+    g_trace_mark_scenes = scene_markers != 0;
     volatile unsigned int *region = sceGxmGetNotificationRegion();
     if (!region)
         return;
@@ -659,6 +834,7 @@ extern "C" void MikuPan_GxmStartTraceGpu(void)
 
 static void StopTraceGpu()
 {
+    g_trace_mark_scenes = false;
     if (g_trace_gpu_tid < 0)
         return;
     g_trace_gpu_stop.store(true, std::memory_order_release);
@@ -670,20 +846,102 @@ static void StopTraceGpu()
     g_trace_notif_addr = nullptr;
 }
 
-static bool ObserveTraceScene(const TraceScene &scene, uint32_t tag)
+static bool ObserveTraceScene(const TraceScene &scene, uint32_t tag, bool per_scene = false)
 {
     if (!g_trace_notif_addr || !scene.notif.address)
         return false;
     const uint32_t write = g_trace_gpu_write.load(std::memory_order_relaxed);
     if (write - g_trace_gpu_read.load(std::memory_order_acquire) >= kTraceGpuJobs)
         return false;
-    g_trace_gpu_jobs[write % kTraceGpuJobs] = {scene.notif, scene.submit, tag};
+    g_trace_gpu_jobs[write % kTraceGpuJobs] = {scene.notif, scene.submit, tag, per_scene};
     g_trace_gpu_write.store(write + 1, std::memory_order_release);
     sceKernelSignalSema(g_trace_gpu_wake, 1);
     return true;
 }
 
+static void TraceSceneBegin(uint64_t begin)
+{
+    g_trace_scene_begin = begin;
+    g_trace_scene_draws = 0;
+}
+
+/* Preserve the fragment notification used for visibility results. The
+ * observer can sample that same token without moving it to another stage. */
+static int EndGxmScene(uint64_t submit, uint32_t target, const SceGxmNotification *dq_notif,
+                       TraceScene *legacy, const SceGxmNotification *photo = nullptr)
+{
+    SceGxmNotification marker;
+    const SceGxmNotification *notif = dq_notif ? dq_notif : photo;
+    if (!notif && g_trace_notif_addr && (legacy || g_trace_mark_scenes))
+    {
+        marker = {g_trace_notif_addr, ++g_trace_notif_serial};
+        notif = &marker;
+    }
+    const int rc = sceGxmEndScene(g_ctx, nullptr, notif);
+    if (g_trace_mark_scenes)
+    {
+        const uint32_t flags = (dq_notif ? MIKUPAN_TRACE_SCENE_DQ : 0u) |
+                               (rc ? MIKUPAN_TRACE_SCENE_END_FAILED : 0u);
+        const uint32_t id = MikuPan_TraceScene(g_trace_scene_begin, submit, target,
+                                             g_trace_scene_draws, flags);
+        if (id && !rc && notif && ObserveTraceScene({*notif, submit}, id, true))
+            MikuPan_TraceSceneMonitored(id);
+    }
+    else if (legacy)
+    {
+        legacy->submit = submit;
+        legacy->notif = rc == 0 && notif ? *notif : SceGxmNotification{};
+    }
+    return rc;
+}
+
+/* Sample per presentation, grouped by the active camera. Room and character
+ * counts are mesh submissions inside the corresponding 3D section scopes. */
+static void LogFinderSceneWindow(bool finder_up, uint32_t frame)
+{
+    struct View { uint32_t frames, room, chars; double fov_sum; };
+    static View views[2] = {};
+    static uint32_t presents = 0;
+    const float fov = MikuPan_VitaGameplayFovDegrees();
+    if (fov > 0.0f)
+    {
+        View &view = views[finder_up];
+        ++view.frames;
+        view.room += g_trace_room_meshes;
+        view.chars += g_trace_char_meshes;
+        view.fov_sum += fov;
+    }
+    g_trace_room_meshes = g_trace_char_meshes = 0;
+    if (++presents < 300)
+        return;
+    presents = 0;
+    if (views[0].frames || views[1].frames)
+        MikuPan_DiagLogDeferred("finder_view frame=%u down_n=%u down_fov_deg=%.2f down_room_mesh=%u down_char_mesh=%u "
+                                "up_n=%u up_fov_deg=%.2f up_room_mesh=%u up_char_mesh=%u",
+                                frame,
+                                views[0].frames, views[0].frames ? views[0].fov_sum / views[0].frames : 0.0,
+                                views[0].room, views[0].chars,
+                                views[1].frames, views[1].frames ? views[1].fov_sum / views[1].frames : 0.0,
+                                views[1].room, views[1].chars);
+    views[0] = views[1] = {};
+}
+
 /* --- Shaders -------------------------------------------------------------- */
+#include "embedded_gxp_shaders.inc"
+
+static const unsigned char *FindEmbeddedGxp(const char *name, size_t *out_size)
+{
+    for (const auto &shader : kEmbeddedGxpShaders)
+    {
+        if (strcmp(name, shader.name) == 0)
+        {
+            *out_size = shader.size;
+            return shader.data;
+        }
+    }
+    return nullptr;
+}
+
 enum GxmVsId
 {
     VS_CLEAR = 0,
@@ -695,8 +953,108 @@ enum GxmVsId
     VS_MESH_0x12,
     VS_SHADOW_SIL,
     VS_SHADOW_RECV,
+    VS_MESH_0x12_AMB,
+    VS_MESH_0x2_PAR,
+    VS_MESH_0xA_PAR,
+    VS_MESH_0x12_PAR,
+    VS_MESH_0x2_PARF,
+    VS_MESH_0xA_PARF,
+    VS_MESH_0x12_PARF,
+    VS_MESH_0x2_DIFF,
+    VS_MESH_0xA_DIFF,
+    VS_MESH_0x12_DIFF,
+    VS_MESH_0x2_DIFFF,
+    VS_MESH_0xA_DIFFF,
+    VS_MESH_0x12_DIFFF,
+    /* Vertex-stage skinning. Appended after all non-skin VS ids so
+     * FastMeshVertex() arithmetic and the short-VS validation loop stay
+     * independent of these optional programs. */
+    VS_MESH_0x2_SKIN,
+    VS_MESH_0xA_SKIN,
+    VS_MESH_0x2_SKIN_PAR,
+    VS_MESH_0xA_SKIN_PAR,
     VS_COUNT
 };
+
+/* Program-side bone palette length: float4 uBoneRows[VS_SKIN_MAX_BONES * 4].
+ * 64 bones x 64 B = 4 KiB fits every character skeleton in the game. */
+static constexpr int VS_SKIN_MAX_BONES = 64;
+
+static constexpr uint32_t GxmVsBit(unsigned int id)
+{
+    return 1u << id;
+}
+
+static constexpr uint32_t GxmVsRangeMask(unsigned int first, unsigned int last)
+{
+    return ((1u << (last - first + 1u)) - 1u) << first;
+}
+
+static inline bool GxmVsMaskTest(uint32_t mask, unsigned int id)
+{
+    return ((mask >> id) & 1u) != 0;
+}
+
+static_assert(VS_CLEAR == 0 && VS_SPRITE == 1 && VS_UNTEX == 2 && VS_BBOX == 3 &&
+              VS_MESH_0x2 == 4 && VS_MESH_0xA == 5 && VS_MESH_0x12 == 6 &&
+              VS_SHADOW_SIL == 7 && VS_SHADOW_RECV == 8 && VS_MESH_0x12_AMB == 9 &&
+              VS_MESH_0x2_PAR == 10 && VS_MESH_0xA_PAR == 11 && VS_MESH_0x12_PAR == 12 &&
+              VS_MESH_0x2_PARF == 13 && VS_MESH_0xA_PARF == 14 && VS_MESH_0x12_PARF == 15 &&
+              VS_MESH_0x2_DIFF == 16 && VS_MESH_0xA_DIFF == 17 && VS_MESH_0x12_DIFF == 18 &&
+              VS_MESH_0x2_DIFFF == 19 && VS_MESH_0xA_DIFFF == 20 && VS_MESH_0x12_DIFFF == 21 &&
+              VS_MESH_0x2_SKIN == 22 && VS_MESH_0xA_SKIN == 23 &&
+              VS_MESH_0x2_SKIN_PAR == 24 && VS_MESH_0xA_SKIN_PAR == 25 && VS_COUNT == 26,
+              "GxmVsId order is part of the fast-path bitmask contract");
+
+static constexpr uint32_t kWorldSpaceMeshVsMask =
+    GxmVsBit(VS_MESH_0xA) | GxmVsBit(VS_MESH_0xA_PAR) |
+    GxmVsBit(VS_MESH_0xA_PARF) | GxmVsBit(VS_MESH_0xA_DIFF) |
+    GxmVsBit(VS_MESH_0xA_DIFFF) |
+    GxmVsRangeMask(VS_MESH_0x2_SKIN, VS_MESH_0xA_SKIN_PAR);
+
+static inline bool IsSkinVS(GxmVsId id)
+{
+    return (unsigned int)(id - VS_MESH_0x2_SKIN) <=
+           (unsigned int)(VS_MESH_0xA_SKIN_PAR - VS_MESH_0x2_SKIN);
+}
+
+static inline bool IsWorldSpaceMeshVS(GxmVsId id)
+{
+    return GxmVsMaskTest(kWorldSpaceMeshVsMask, (unsigned int)id);
+}
+
+static inline bool IsMeshVS(GxmVsId id)
+{
+    return (id >= VS_MESH_0x2 && id <= VS_MESH_0x12) || (id >= VS_MESH_0x12_AMB && id < VS_COUNT);
+}
+
+// The first real draw may share the write serial of a deferred clear.
+static uint32_t g_black_scene_serial = 0;
+// A target can span multiple GXM scenes. Latch any failure until the next bind.
+static bool g_pass_failed = false;
+static bool g_pass_completed = false;
+
+static inline int DrawGxm(SceGxmPrimitiveType prim, SceGxmIndexFormat format,
+                          const void *indices, unsigned int count, GxmVsId vs = VS_COUNT)
+{
+    if (vs != VS_COUNT)
+        g_black_scene_serial = 0;
+    const int rc = sceGxmDraw(g_ctx, prim, format, indices, count);
+    if (rc != 0)
+        g_pass_failed = true;
+    if (g_trace_mark_scenes && rc == 0)
+    {
+        ++g_trace_scene_draws;
+        if (IsMeshVS(vs))
+        {
+            if (MikuPan_VitaSectionIsOpen(MIKUPAN_VITA_SECT_ROOM_3D))
+                ++g_trace_room_meshes;
+            else if (MikuPan_VitaSectionIsOpen(MIKUPAN_VITA_SECT_CHARA_3D))
+                ++g_trace_char_meshes;
+        }
+    }
+    return rc;
+}
 
 enum GxmFsId
 {
@@ -721,13 +1079,166 @@ enum GxmFsId
     FS_SHADOW_RECV,
     FS_POSTPROCESS_FAST,
     FS_POSTPROCESS,
+    FS_FINDER_BLUR_PREFILTER,
+    FS_FINDER_BLUR_COMPOSITE,
+    FS_FINDER_DITHER_BOOST,
+    FS_MESH_OPAQUE_SPOT2,
+    FS_MESH_CUTOUT_SPOT2,
+    FS_SPRITE_CUTOUT,
+    FS_POSTPROCESS_NEGATIVE,
+    FS_POSTPROCESS_BAND,
+    FS_MESH_OPAQUE_SPOT2DU,
+    FS_MESH_CUTOUT_SPOT2DU,
+    FS_MESH_OPAQUE_SPOT2SU,
+    FS_MESH_CUTOUT_SPOT2SU,
+    FS_HEAT_DEFORM_COLOR,
+    FS_HEAT_PARTICLE_COLOR,
+    FS_HEAT_PAIR,
+    FS_UNTEX_POSITIVE,
+    FS_POSTPROCESS_INVERT128,
+    /* Three-spot and grade specialisations. Appended so every existing
+     * identifier keeps its index in g_fs_progs / g_fs_params. */
+    FS_MESH_OPAQUE_SPOT3DU,
+    FS_MESH_CUTOUT_SPOT3DU,
+    FS_MESH_OPAQUE_SPOT3SU,
+    FS_MESH_CUTOUT_SPOT3SU,
+    FS_POSTPROCESS_GRADE,
+    FS_MOVIE_YUV,
     FS_COUNT
 };
+
+#if defined(MIKUPAN_VITA_PERF_PROFILE) || defined(MIKUPAN_VITA_QA)
+// Count the final program after patch/uniform fallbacks. Aggregate once per
+// window. othd = casters + silhouettes / receivers / post / mirror surfaces.
+static uint32_t g_program_draws[FS_COUNT] = {};
+static uint32_t g_clipped_spots[4] = {};
+// Two-light draws outside DU/SU and clip. The first two also fall outside pair.
+static struct {
+    uint32_t special, loop, unavailable, params, texel, light, vertex;
+} g_pair_detail = {};
+static uint32_t g_window_clears_saved = 0;
+static void ConsumeProgramCounts(char *out, size_t out_sz, double inv)
+{
+    const auto &n = g_program_draws;
+    const auto &p = g_pair_detail;
+    // main_vita has only 512 bytes for the entire perf detail. Never append
+    // a partial field. Keep the full breakdown together on a deferred line.
+    char counts[640];
+    const int len = snprintf(counts, sizeof(counts),
+             " othd=%.1f/%.1f/%.1f/%.1f s2du=%.1f s3du=%.1f sprf=%.1f hp=%.1f"
+             " clip=%.1f/%.1f/%.1f s2=%.1f"
+             " spr_full=%.1f spr_cut=%.1f untex=%.1f heat_all=%.1f"
+             " heat=%.1f/%.1f/%.1f post=%.1f/%.1f/%.1f/%.1f/%.1f/%.1f"
+             " s2su=%.1f s2special=%.1f s2loop=%.1f s2why=%.1f/%.1f/%.1f/%.1f/%.1f wskip=%.1f",
+             (double(n[FS_MESH_SHADOW_CASTER]) + n[FS_SHADOW_SIL]) * inv, n[FS_SHADOW_RECV] * inv,
+             (double(n[FS_POSTPROCESS_FAST]) + n[FS_POSTPROCESS] + n[FS_POSTPROCESS_GRADE] +
+              n[FS_POSTPROCESS_NEGATIVE] + n[FS_POSTPROCESS_BAND] + n[FS_POSTPROCESS_INVERT128]) * inv,
+             n[FS_MESH_MIRROR] * inv,
+             (double(n[FS_MESH_OPAQUE_SPOT2DU]) + n[FS_MESH_CUTOUT_SPOT2DU]) * inv,
+             (double(n[FS_MESH_OPAQUE_SPOT3DU]) + n[FS_MESH_CUTOUT_SPOT3DU]) * inv,
+             n[FS_SPRITE_FAST] * inv, n[FS_HEAT_PAIR] * inv,
+             g_clipped_spots[1] * inv, g_clipped_spots[2] * inv, g_clipped_spots[3] * inv,
+             (double(n[FS_MESH_OPAQUE_SPOT2]) + n[FS_MESH_CUTOUT_SPOT2]) * inv,
+             n[FS_SPRITE] * inv, n[FS_SPRITE_CUTOUT] * inv,
+             (double(n[FS_UNTEX]) + n[FS_UNTEX_POSITIVE] + n[FS_CLEAR]) * inv,
+             (double(n[FS_HEAT_HAZE]) + n[FS_HEAT_DEFORM_COLOR] + n[FS_HEAT_PARTICLE_COLOR] + n[FS_HEAT_PAIR]) * inv,
+             n[FS_HEAT_HAZE] * inv, n[FS_HEAT_DEFORM_COLOR] * inv, n[FS_HEAT_PARTICLE_COLOR] * inv,
+             n[FS_POSTPROCESS_FAST] * inv, n[FS_POSTPROCESS] * inv, n[FS_POSTPROCESS_GRADE] * inv,
+             n[FS_POSTPROCESS_NEGATIVE] * inv, n[FS_POSTPROCESS_INVERT128] * inv, n[FS_POSTPROCESS_BAND] * inv,
+             (double(n[FS_MESH_OPAQUE_SPOT2SU]) + n[FS_MESH_CUTOUT_SPOT2SU]) * inv,
+             p.special * inv, p.loop * inv, p.unavailable * inv, p.params * inv, p.texel * inv,
+             p.light * inv, p.vertex * inv, g_window_clears_saved * inv);
+    const size_t used = strlen(out);
+    if (len > 0 && size_t(len) < sizeof(counts) && size_t(len) < out_sz - used)
+        memcpy(out + used, counts, size_t(len) + 1);
+    else if (len > 0)
+        MikuPan_DiagLogDeferred("gxm programs frame=%u%s", (unsigned)g_frame_index, counts);
+    memset(g_program_draws, 0, sizeof(g_program_draws));
+    memset(g_clipped_spots, 0, sizeof(g_clipped_spots));
+    g_pair_detail = {};
+    g_window_clears_saved = 0;
+}
+#endif
+
+static constexpr uint64_t GxmEnumBit(unsigned int id)
+{
+    return uint64_t(1) << id;
+}
+
+static inline bool GxmEnumMaskTest(uint64_t mask, unsigned int id)
+{
+    return ((mask >> id) & 1u) != 0;
+}
+
+static_assert(FS_CLEAR == 0 && FS_SPRITE_FAST == 1 && FS_SPRITE == 2 && FS_SPRITE_ALPHA == 3 &&
+              FS_HEAT_HAZE == 4 && FS_FINDER_BLUR == 5 && FS_UNTEX == 6 &&
+              FS_MESH_OPAQUE_FAST == 7 && FS_MESH_OPAQUE_SPOT1 == 8 &&
+              FS_MESH_OPAQUE_SPOT == 9 && FS_MESH_OPAQUE == 10 &&
+              FS_MESH_CUTOUT_FAST == 11 && FS_MESH_CUTOUT_SPOT1 == 12 &&
+              FS_MESH_CUTOUT_SPOT == 13 && FS_MESH_CUTOUT == 14 &&
+              FS_MESH_SHADOW_CASTER == 15 && FS_MESH_MIRROR == 16 &&
+              FS_SHADOW_SIL == 17 && FS_SHADOW_RECV == 18 &&
+              FS_POSTPROCESS_FAST == 19 && FS_POSTPROCESS == 20 &&
+              FS_FINDER_BLUR_PREFILTER == 21 && FS_FINDER_BLUR_COMPOSITE == 22 &&
+              FS_FINDER_DITHER_BOOST == 23,
+              "GxmFsId base order is part of the fast-path bitmask contract");
+static_assert(FS_MESH_OPAQUE_SPOT2 == 24 && FS_MESH_CUTOUT_SPOT2 == 25 &&
+              FS_SPRITE_CUTOUT == 26 && FS_POSTPROCESS_NEGATIVE == 27 &&
+              FS_POSTPROCESS_BAND == 28 && FS_MESH_OPAQUE_SPOT2DU == 29 &&
+              FS_MESH_CUTOUT_SPOT2DU == 30 && FS_MESH_OPAQUE_SPOT2SU == 31 &&
+              FS_MESH_CUTOUT_SPOT2SU == 32 && FS_HEAT_DEFORM_COLOR == 33 &&
+              FS_HEAT_PARTICLE_COLOR == 34 && FS_HEAT_PAIR == 35 &&
+              FS_UNTEX_POSITIVE == 36 && FS_POSTPROCESS_INVERT128 == 37,
+              "GxmFsId spot2 order is part of the fast-path bitmask contract");
+static_assert(FS_MESH_OPAQUE_SPOT3DU == 38 && FS_MESH_CUTOUT_SPOT3DU == 39 &&
+              FS_MESH_OPAQUE_SPOT3SU == 40 && FS_MESH_CUTOUT_SPOT3SU == 41 &&
+              FS_POSTPROCESS_GRADE == 42 && FS_MOVIE_YUV == 43 && FS_COUNT == 44,
+              "GxmFsId spot3 order is part of the fast-path bitmask contract");
+
+static constexpr uint64_t kOpaqueMeshFastFsMask =
+    GxmEnumBit(FS_MESH_OPAQUE_FAST) | GxmEnumBit(FS_MESH_OPAQUE_SPOT1) |
+    GxmEnumBit(FS_MESH_OPAQUE_SPOT) | GxmEnumBit(FS_MESH_OPAQUE_SPOT2) |
+    GxmEnumBit(FS_MESH_OPAQUE_SPOT2DU) | GxmEnumBit(FS_MESH_OPAQUE_SPOT2SU) |
+    GxmEnumBit(FS_MESH_OPAQUE_SPOT3DU) | GxmEnumBit(FS_MESH_OPAQUE_SPOT3SU);
+static constexpr uint64_t kCutoutMeshFsMask =
+    GxmEnumBit(FS_MESH_CUTOUT_FAST) | GxmEnumBit(FS_MESH_CUTOUT_SPOT1) |
+    GxmEnumBit(FS_MESH_CUTOUT_SPOT) | GxmEnumBit(FS_MESH_CUTOUT) |
+    GxmEnumBit(FS_MESH_CUTOUT_SPOT2) | GxmEnumBit(FS_MESH_CUTOUT_SPOT2DU) |
+    GxmEnumBit(FS_MESH_CUTOUT_SPOT2SU) | GxmEnumBit(FS_MESH_CUTOUT_SPOT3DU) |
+    GxmEnumBit(FS_MESH_CUTOUT_SPOT3SU);
+static constexpr uint64_t kMeshFsMask =
+    kOpaqueMeshFastFsMask | kCutoutMeshFsMask | GxmEnumBit(FS_MESH_OPAQUE) |
+    GxmEnumBit(FS_MESH_MIRROR) | GxmEnumBit(FS_MESH_SHADOW_CASTER);
+static constexpr uint64_t kSpritePerfFsMask =
+    GxmEnumBit(FS_SPRITE_FAST) | GxmEnumBit(FS_SPRITE) | GxmEnumBit(FS_SPRITE_CUTOUT) |
+    GxmEnumBit(FS_SPRITE_ALPHA) | GxmEnumBit(FS_UNTEX) | GxmEnumBit(FS_UNTEX_POSITIVE) |
+    GxmEnumBit(FS_CLEAR) | GxmEnumBit(FS_HEAT_HAZE) | GxmEnumBit(FS_FINDER_BLUR) |
+    GxmEnumBit(FS_FINDER_BLUR_COMPOSITE) | GxmEnumBit(FS_FINDER_DITHER_BOOST) |
+    GxmEnumBit(FS_MOVIE_YUV);
+static_assert((kOpaqueMeshFastFsMask & kCutoutMeshFsMask) == 0,
+              "opaque and cutout mesh masks must stay disjoint");
 
 static const char *kVsNames[VS_COUNT] = {
     "clear_v", "sprite_v", "untex_v", "bbox_v",
     "mesh_0x2_v", "mesh_0xA_v", "mesh_0x12_v",
-    "shadow_sil_v", "shadow_recv_v"
+    "shadow_sil_v", "shadow_recv_v",
+    "mesh_0x12_amb_v",
+    "mesh_0x2_par_v",
+    "mesh_0xA_par_v",
+    "mesh_0x12_par_v",
+    "mesh_0x2_parflat_v",
+    "mesh_0xA_parflat_v",
+    "mesh_0x12_parflat_v",
+    "mesh_0x2_diff_v",
+    "mesh_0xA_diff_v",
+    "mesh_0x12_diff_v",
+    "mesh_0x2_diffflat_v",
+    "mesh_0xA_diffflat_v",
+    "mesh_0x12_diffflat_v",
+    "mesh_0x2_skin_v",
+    "mesh_0xA_skin_v",
+    "mesh_0x2_skin_par_v",
+    "mesh_0xA_skin_par_v"
 };
 
 static const char *kFsNames[FS_COUNT] = {
@@ -735,7 +1246,22 @@ static const char *kFsNames[FS_COUNT] = {
     "mesh_opaque_fast_f", "mesh_opaque_spot1_f", "mesh_opaque_spot_f", "mesh_opaque_f",
     "mesh_cutout_fast_f", "mesh_cutout_spot1_f", "mesh_cutout_spot_f", "mesh_cutout_f",
     "mesh_shadow_caster_f", "mesh_mirror_f",
-    "shadow_sil_f", "shadow_recv_f", "postprocess_fast_f", "postprocess_f"
+    "shadow_sil_f", "shadow_recv_f", "postprocess_fast_f", "postprocess_f",
+    "finder_blur_prefilter_f", "finder_blur_composite_f", "finder_dither_boost_f",
+    "mesh_opaque_spot2_f", "mesh_cutout_spot2_f", "sprite_cutout_f", "postprocess_negative_f",
+    "postprocess_band_f",
+    "mesh_opaque_spot2du_f", "mesh_cutout_spot2du_f", "mesh_opaque_spot2su_f", "mesh_cutout_spot2su_f",
+    "heat_deform_color_f",
+    "heat_particle_color_f",
+    "heat_pair_f",
+    "untex_positive_f",
+    "postprocess_invert128_f",
+    "mesh_opaque_spot3du_f",
+    "mesh_cutout_spot3du_f",
+    "mesh_opaque_spot3su_f",
+    "mesh_cutout_spot3su_f",
+    "postprocess_grade_f",
+    "movie_yuv_f"
 };
 
 struct LoadedProgram
@@ -782,12 +1308,23 @@ struct VsParams
     GxmUniformParam uPointDiffuse;
     GxmUniformParam uPointSpecular;
     GxmUniformParam uPointPower;
+    /* clear_v's depth value; resolved once so the per-scene clear quad does
+     * not call sceGxmProgramFindParameterByName. */
+    GxmUniformParam uClearZ;
+    /* Vertex-stage skinning only. uBoneRows covers
+     * VS_SKIN_MAX_BONES * 4 vec4; uSkinParams.x carries 4*(bones-1). */
+    GxmUniformParam uBoneRows;
+    GxmUniformParam uSkinParams;
 };
 
 struct FsParams
 {
+    GxmUniformParam uClearColor;
     int tex0_unit = -1;
     int tex1_unit = -1;
+    int tex2_unit = -1;
+    GxmUniformParam uMovieYuv;
+    GxmUniformParam uMovieYuvCoef;
     GxmUniformParam uFog;
     GxmUniformParam uFogColor;
     GxmUniformParam uParams0;
@@ -822,17 +1359,45 @@ struct FsParams
     GxmUniformParam uSpot0Spec;
     GxmUniformParam uSpot0Pow;
     GxmUniformParam uSpot0Int;
+    GxmUniformParam uGrade;
 };
 
 static LoadedProgram g_vs_progs[VS_COUNT];
 static LoadedProgram g_fs_progs[FS_COUNT];
+static bool g_finder_blur_ready = false;
+static bool g_finder_dither_boost_ready = false;
+static bool g_solid_color_ready = false;
+static bool g_spot2_ready = false;
+static bool g_color_spots_ready = false;
+static bool g_spot3_ready = false;
+static bool g_color_spots3_ready = false;
+static bool g_grade_ready = false;
+static bool g_sprite_cutout_ready = false;
+static bool g_movie_yuv_ready = false;
+static bool g_skin_par_ready = false;
+static bool g_negative_ready = false;
+static bool g_band_ready = false;
 static VsParams g_vs_params[VS_COUNT];
 static FsParams g_fs_params[FS_COUNT];
+static bool g_post_ready[FS_COUNT];
+
+// Heat variants are optional. A failed patch or uniform upload permanently
+// redirects this variant to the original shader until the next init.
+static bool g_heat_ready[FS_COUNT];
+
+static bool IsHeatVariant(GxmFsId fs)
+{
+    return fs >= FS_HEAT_DEFORM_COLOR && fs <= FS_HEAT_PAIR;
+}
 static bool g_shaders_loaded = false;
 
 /* Vertex program cache keyed by (GxmVsId, pipeline_type) */
-static SceGxmVertexProgram *g_vp_cache[VS_COUNT][MAX_NUMBER_OF_PIPELINES + 1] = {};
+#ifdef MIKUPAN_VITA_PACKED_PRESETS
+static constexpr int kClearPipelineSlot = MIKUPAN_PACKED_PRESET_VAO + 1;
+#else
 static constexpr int kClearPipelineSlot = MAX_NUMBER_OF_PIPELINES;
+#endif
+static SceGxmVertexProgram *g_vp_cache[VS_COUNT][kClearPipelineSlot + 1] = {};
 
 /* Fragment program cache */
 struct FragCacheEntry
@@ -843,41 +1408,57 @@ struct FragCacheEntry
 static std::vector<FragCacheEntry> g_fp_cache;
 static uint64_t g_fp_mru_key = 0;
 static SceGxmFragmentProgram *g_fp_mru = nullptr;
+static constexpr unsigned int kFpHashBits = 8;
+static constexpr unsigned int kFpHashSize = 1U << kFpHashBits;
+static uint32_t g_fp_hash[kFpHashSize] = {};
+
+static inline unsigned int FragCacheHash(uint64_t key)
+{
+    key ^= key >> 17;
+    key ^= key >> 9;
+    return (unsigned int)key & (kFpHashSize - 1U);
+}
 
 static bool LoadGxpFile(const char *name, LoadedProgram *out)
 {
     char path[160];
-    FILE *f = nullptr;
-    snprintf(path, sizeof(path), "app0:shaders/%s.gxp", name);
-    f = fopen(path, "rb");
-    if (!f)
+    snprintf(path, sizeof(path), "ux0:data/MikuPan/shaders/%s.gxp", name);
+    FILE *f = fopen(path, "rb");
+    size_t sz = 0;
+    const unsigned char *data = f ? nullptr : FindEmbeddedGxp(name, &sz);
+    // Only disk programs own a heap allocation. Embedded programs live with eboot.
+    void *buf = nullptr;
+    if (!data)
     {
-        snprintf(path, sizeof(path), "ux0:data/MikuPan/shaders/%s.gxp", name);
-        f = fopen(path, "rb");
-    }
-    if (!f)
-    {
-        MikuPan_DiagLog("GXM: failed to open shader %s.gxp", name);
-        return false;
-    }
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz <= 0)
-    {
+        if (!f)
+        {
+            snprintf(path, sizeof(path), "app0:shaders/%s.gxp", name);
+            f = fopen(path, "rb");
+        }
+        if (!f)
+        {
+            MikuPan_DiagLog("GXM: failed to open shader %s.gxp", name);
+            return false;
+        }
+        const long length = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+        if (length <= 0 || fseek(f, 0, SEEK_SET) != 0)
+        {
+            fclose(f);
+            return false;
+        }
+        sz = (size_t)length;
+        buf = malloc(sz);
+        if (!buf || fread(buf, 1, sz, f) != sz)
+        {
+            free(buf);
+            fclose(f);
+            return false;
+        }
         fclose(f);
-        return false;
+        data = (const unsigned char *)buf;
     }
-    void *buf = malloc((size_t)sz);
-    if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz)
-    {
-        free(buf);
-        fclose(f);
-        return false;
-    }
-    fclose(f);
 
-    const SceGxmProgram *prog = (const SceGxmProgram *)buf;
+    const SceGxmProgram *prog = (const SceGxmProgram *)data;
     int rc = sceGxmShaderPatcherRegisterProgram(g_patcher, prog, &out->patcher_id);
     if (rc != 0)
     {
@@ -908,12 +1489,15 @@ static bool AddAttr(const SceGxmProgram *prog, const char *name,
     return true;
 }
 
-static SceGxmVertexProgram *GetOrCreateVertexProgram(GxmVsId vs, int pipe_type)
+#ifdef MIKUPAN_VITA_PACKED_PRESETS
+static inline bool PositionStreamOnly(GxmVsId vs)
 {
-    if (vs < 0 || vs >= VS_COUNT || pipe_type < 0 || pipe_type > kClearPipelineSlot)
-        return nullptr;
-    if (g_vp_cache[vs][pipe_type])
-        return g_vp_cache[vs][pipe_type];
+    return vs == VS_SHADOW_SIL || vs == VS_SHADOW_RECV || vs == VS_BBOX;
+}
+#endif
+
+static SceGxmVertexProgram *CreateVertexProgram(GxmVsId vs, int pipe_type)
+{
     if (!g_vs_progs[vs].patcher_id)
         return nullptr;
 
@@ -959,6 +1543,29 @@ static SceGxmVertexProgram *GetOrCreateVertexProgram(GxmVsId vs, int pipe_type)
         streams[1] = {8, SCE_GXM_INDEX_SOURCE_INDEX_32BIT};
         num_streams = (vs == VS_SHADOW_SIL || vs == VS_SHADOW_RECV || vs == VS_BBOX) ? 1 : 2;
     }
+    else if (pipe_type == SKIN_POSITION4X2_NORMAL4X2_UV2)
+    {
+        AddAttr(prog, "aBonePos0", 0, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, attrs, &num_attrs);
+        AddAttr(prog, "aBonePos1", 0, 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, attrs, &num_attrs);
+        AddAttr(prog, "aBoneNorm0", 0, 32, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, attrs, &num_attrs);
+        AddAttr(prog, "aBoneNorm1", 0, 48, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, attrs, &num_attrs);
+        AddAttr(prog, "aUV", 1, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, attrs, &num_attrs);
+        streams[0] = {64, SCE_GXM_INDEX_SOURCE_INDEX_32BIT};
+        streams[1] = {8, SCE_GXM_INDEX_SOURCE_INDEX_32BIT};
+        num_streams = 2;
+    }
+#ifdef MIKUPAN_VITA_PACKED_PRESETS
+    else if (pipe_type == MIKUPAN_PACKED_PRESET_VAO)
+    {
+        AddAttr(prog, "aPos", 0, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, attrs, &num_attrs);
+        AddAttr(prog, "aNormal", 0, 12, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, attrs, &num_attrs);
+        AddAttr(prog, "aUV", 0, 24, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, attrs, &num_attrs);
+        AddAttr(prog, "aColor", 1, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, attrs, &num_attrs);
+        streams[0] = {32, SCE_GXM_INDEX_SOURCE_INDEX_32BIT};
+        streams[1] = {12, SCE_GXM_INDEX_SOURCE_INDEX_32BIT};
+        num_streams = PositionStreamOnly(vs) ? 1 : 2;
+    }
+#endif
     else if (pipe_type == POSITION3_NORMAL3_UV2)
     {
         AddAttr(prog, "aPos", 0, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, attrs, &num_attrs);
@@ -1000,18 +1607,23 @@ static SceGxmVertexProgram *GetOrCreateVertexProgram(GxmVsId vs, int pipe_type)
     return vp;
 }
 
+static inline SceGxmVertexProgram *GetOrCreateVertexProgram(GxmVsId vs, int pipe_type)
+{
+    if (vs < 0 || vs >= VS_COUNT || pipe_type < 0 || pipe_type > kClearPipelineSlot)
+        return nullptr;
+    SceGxmVertexProgram *vp = g_vp_cache[vs][pipe_type];
+    return vp ? vp : CreateVertexProgram(vs, pipe_type);
+}
+
 /* Backend-only blend mode (outside MikuPan_GPUBlendMode): dst = dst, src
  * ignored. The draw runs the full fragment path with every channel enabled
  * yet leaves the colour buffer unchanged. Used by the depth-query probes. */
 static constexpr int kGxmBlendKeepDst = 0xF0;
 
-static SceGxmFragmentProgram *GetOrCreateFragmentProgram(GxmFsId fs, GxmVsId vs,
+static SceGxmFragmentProgram *FindOrCreateFragmentProgram(GxmFsId fs, GxmVsId vs,
                                                          int blend_enabled, int blend_mode_low,
                                                          uint8_t color_mask, bool is_r8)
 {
-    if (fs < 0 || fs >= FS_COUNT || !g_fs_progs[fs].patcher_id || !g_vs_progs[vs].program)
-        return nullptr;
-
     const uint64_t key = ((uint64_t)fs) | ((uint64_t)vs << 8) |
                          ((uint64_t)(blend_enabled ? 1 : 0) << 16) |
                          ((uint64_t)(blend_mode_low & 0xFF) << 20) |
@@ -1022,13 +1634,24 @@ static SceGxmFragmentProgram *GetOrCreateFragmentProgram(GxmFsId fs, GxmVsId vs,
     if (g_fp_mru && g_fp_mru_key == key)
         return g_fp_mru;
 
-    for (const auto &e : g_fp_cache)
+    const unsigned int hash = FragCacheHash(key);
+    const uint32_t hashed = g_fp_hash[hash];
+    if (hashed && hashed - 1U < g_fp_cache.size() && g_fp_cache[hashed - 1U].key == key)
     {
-        if (e.key == key)
+        SceGxmFragmentProgram *fp = g_fp_cache[hashed - 1U].fp;
+        g_fp_mru_key = key;
+        g_fp_mru = fp;
+        return fp;
+    }
+
+    for (size_t i = 0; i < g_fp_cache.size(); ++i)
+    {
+        if (g_fp_cache[i].key == key)
         {
+            g_fp_hash[hash] = (uint32_t)i + 1U;
             g_fp_mru_key = key;
-            g_fp_mru = e.fp;
-            return e.fp;
+            g_fp_mru = g_fp_cache[i].fp;
+            return g_fp_cache[i].fp;
         }
     }
 
@@ -1107,7 +1730,29 @@ static SceGxmFragmentProgram *GetOrCreateFragmentProgram(GxmFsId fs, GxmVsId vs,
         return nullptr;
     }
     g_fp_cache.push_back({key, fp});
+    g_fp_hash[hash] = (uint32_t)g_fp_cache.size();
     return fp;
+}
+
+/* The common RGBA/normal-blend variants can be indexed directly. Keep the
+ * owning vector and its exact original key for creation and other variants.
+ * Failed patch attempts leave an empty slot, so a later call can retry. */
+static SceGxmFragmentProgram *g_rgba_fp[FS_COUNT][VS_COUNT][2];
+
+static inline SceGxmFragmentProgram *GetOrCreateFragmentProgram(
+    GxmFsId fs, GxmVsId vs, int blend_enabled, int blend_mode_low, uint8_t color_mask, bool is_r8)
+{
+    if (fs < 0 || fs >= FS_COUNT || vs < 0 || vs >= VS_COUNT ||
+        !g_fs_progs[fs].patcher_id || !g_vs_progs[vs].program)
+        return nullptr;
+    if (!is_r8 && color_mask == SCE_GXM_COLOR_MASK_ALL && blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL)
+    {
+        SceGxmFragmentProgram *&fp = g_rgba_fp[fs][vs][blend_enabled != 0];
+        if (!fp)
+            fp = FindOrCreateFragmentProgram(fs, vs, blend_enabled, blend_mode_low, color_mask, is_r8);
+        return fp;
+    }
+    return FindOrCreateFragmentProgram(fs, vs, blend_enabled, blend_mode_low, color_mask, is_r8);
 }
 
 /* --- Resource tables ------------------------------------------------------ */
@@ -1138,15 +1783,13 @@ struct RetiredList
 struct BufferEntry
 {
     bool used = false;
-    MikuPan_GPUBufferKind kind = MIKUPAN_GPU_BUFFER_VERTEX;
-    void *data = nullptr;
-    size_t capacity = 0;
-    size_t size = 0;
     bool is_streaming = false;
     bool is_cdram = false;
     bool in_recycle_list = false;
-    uint32_t upload_count = 0;
-    uint32_t last_ring_frame = 0xFFFFFFFFu;
+    bool static_rgb = false;
+    void *mono_rgb = nullptr;
+    size_t capacity = 0;
+    size_t size = 0;
     /* Allocated size of the current persistent block (>= size). */
     size_t block_cap = 0;
     RetiredList *retired = nullptr;
@@ -1155,6 +1798,10 @@ struct BufferEntry
 struct TextureEntry
 {
     bool used = false;
+    bool has_cutout = false;
+    bool has_semi_alpha = true;
+    int last_nearest = -1;
+    SceGxmTexture gxm_tex;
     int width = 0;
     int height = 0;
     int stride_px = 0;
@@ -1166,36 +1813,45 @@ struct TextureEntry
     bool is_cdram = false;
     bool is_swizzled = false;
     bool is_tiled = false;
-    bool has_cutout = false;
-    bool has_semi_alpha = true;
-    int last_nearest = -1;
+    bool static_rgba = false;
+    struct MonoSampler *mono = nullptr;
     /* Bumped from g_texture_write_serial whenever something renders into or
      * uploads this texture; lets MikuPan_GPUCopyTexture skip repeat copies. */
     uint32_t write_serial = 0;
+    uint32_t last_used_frame = 0;
+    size_t alloc_bytes = 0;
     void *data = nullptr;
-    SceGxmTexture gxm_tex;
     SceGxmColorSurface color_surf;
     SceGxmDepthStencilSurface depth_surf;
     SceGxmRenderTarget *rt = nullptr;
 };
 
+/* Only slot numbers are stored. Resolve each address at draw time after
+ * any streaming upload or block retirement. Invalid handles follow the same
+ * path as zero, including the zero stream for missing secondary attributes. */
+static_assert(kMaxBuffers <= 65536U);
+static inline uint16_t BufferSlot(unsigned int id)
+{
+    return id < kMaxBuffers ? (uint16_t)id : 0;
+}
+
 struct VaoEntry
 {
-    bool used = false;
     int pipeline_type = 0;
-    unsigned int num_buffers = 0;
-    unsigned int buffers[4] = {};
-    unsigned int ibo = 0;
+    uint16_t buffers[4] = {};
+    uint16_t ibo = 0;
+    uint8_t num_buffers = 0;
+    bool used = false;
 };
+static_assert(sizeof(VaoEntry) == 16);
 
-/* The resource tables live on the newlib heap, not in the static image: as
- * arrays they cost 512 KiB (textures) + 256 KiB (VAOs) of .bss and 224 KiB
- * (buffers, constant-initialized because of last_ring_frame) of .data, and
- * .bss is capped at 45 MiB. They are allocated by dynamic initialization at
- * startup, before main() and before any GPU call, so every g_*[i] access stays
- * valid and the call sites keep plain array syntax. new[] runs the default
- * member initializers, so each entry starts exactly as the static array did. */
+/* The resource tables live on the newlib heap. They are allocated before
+ * main so all GPU calls can use plain array syntax. */
 static BufferEntry (&g_buffers)[kMaxBuffers] = *new BufferEntry[1][kMaxBuffers];
+/* The current GPU address is read for every vertex stream and index
+ * buffer. Keep it separate from rarely read allocation data. Unused
+ * slots, including zero, have a null address. This is the only copy. */
+static void *(&g_buffer_data)[kMaxBuffers] = *new void *[1][kMaxBuffers]{};
 static TextureEntry (&g_textures)[kMaxTextures] = *new TextureEntry[1][kMaxTextures];
 static VaoEntry (&g_vaos)[kMaxVaos] = *new VaoEntry[1][kMaxVaos];
 static unsigned int g_white_tex_id = 0;
@@ -1209,6 +1865,25 @@ static inline void MarkTextureWritten(unsigned int id)
         g_textures[id].write_serial = ++g_texture_write_serial;
 }
 
+/* --- Planar YUV420p movie ring ------------------------------------------- */
+static constexpr int kMovieYuvRingSlots = 5;
+
+struct MovieYuvRing
+{
+    bool ready = false;
+    int width = 0;
+    int height = 0;
+    int slot = 0;
+    unsigned int ids[kMovieYuvRingSlots][3] = {};
+};
+
+static MovieYuvRing g_movie_yuv_ring;
+
+/* Defaults: MPEG limited range BT.601 (every PS2 .pss movie). */
+static float g_movie_yuv[4] = {255.0f / 219.0f, -16.0f / 219.0f,
+                               255.0f / 224.0f, -128.0f / 224.0f};
+static float g_movie_yuv_coef[4] = {1.402f, 0.344136f, 0.714136f, 1.772f};
+
 /* The last MikuPan_GPUCopyTexture, with both textures' write serials as they
  * stood right after it. */
 struct LastCopy
@@ -1219,6 +1894,11 @@ struct LastCopy
     int h = 0;
     uint32_t src_serial = 0;
     uint32_t dst_serial = 0;
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+    uint32_t grid_serial = 0;
+    uint16_t grid_tiles[4] = {};
+    bool partial = false;    // Only the grid that requested this copy can sample it.
+#endif
 };
 static LastCopy g_last_copy;
 
@@ -1285,7 +1965,8 @@ static void *TakeRetiredBlock(BufferEntry &b, size_t size, size_t *out_cap, bool
 /* Moves the buffer's current persistent block to its retired list. */
 static void RetireCurrentBlock(unsigned int id, BufferEntry &b)
 {
-    if (!b.data)
+    void *&current = g_buffer_data[id];
+    if (!current)
         return;
     if (!b.retired)
         b.retired = new RetiredList();
@@ -1308,11 +1989,11 @@ static void RetireCurrentBlock(unsigned int id, BufferEntry &b)
         RemoveRetiredAt(list, oldest);
     }
     RetiredBlock &rb = list->blocks[list->count++];
-    rb.ptr = b.data;
+    rb.ptr = current;
     rb.cap = (uint32_t)(b.block_cap ? b.block_cap : b.size);
     rb.frame = g_frame_index;
     rb.is_cdram = b.is_cdram;
-    b.data = nullptr;
+    current = nullptr;
     b.block_cap = 0;
     if (!b.in_recycle_list)
     {
@@ -1393,6 +2074,7 @@ static void ReleaseAllRetiredBlocksGpuIdle()
 /* Internal scene target IDs */
 static unsigned int g_scene_color_id = 0;
 static unsigned int g_scene_depth_id = 0;
+static unsigned int g_finder_blur_id = 0;
 static int g_scene_w = 480;
 static int g_scene_h = 336;
 static int g_logical_scene_w = 640;
@@ -1400,7 +2082,7 @@ static int g_logical_scene_h = 448;
 
 /* Bound pipeline/render state */
 static unsigned int g_bound_vao = 0;
-static unsigned int g_bound_tex[2] = {0, 0};
+static unsigned int g_bound_tex[3] = {0, 0, 0};
 static int g_current_shader = MESH_0x12_SHADER;
 static int g_shader_override = -1;
 static unsigned int g_shader_gen = 1;
@@ -1436,6 +2118,34 @@ static bool g_target_has_depth = false;
 static bool g_target_is_r8 = false;
 static bool g_pending_clear_color = false;
 static bool g_pending_clear_depth = false;
+static bool g_scene_clear_check_pending = false;
+static bool g_deferred_scene_clear_color = false;
+static bool g_deferred_scene_clear_depth = false;
+static bool g_deferred_scene_clear_check = false;
+
+static void ResetDeferredSceneClear()
+{
+    g_scene_clear_check_pending = false;
+    g_deferred_scene_clear_color = false;
+    g_deferred_scene_clear_depth = false;
+    g_deferred_scene_clear_check = false;
+}
+
+static bool SceneClearPending()
+{
+    return !g_in_scene && g_target == MIKUPAN_GPU_TARGET_SCENE &&
+           (g_pending_clear_color || g_pending_clear_depth);
+}
+
+static void SavePendingSceneClear()
+{
+    if (!SceneClearPending())
+        return;
+    g_deferred_scene_clear_color = g_pending_clear_color;
+    g_deferred_scene_clear_depth = g_pending_clear_depth;
+    g_deferred_scene_clear_check = g_scene_clear_check_pending;
+    g_scene_clear_check_pending = false;
+}
 
 /* Wrap-around allocation cursors: freed slots are usually recycled soon after
  * release, so probing from the last handed-out slot keeps the common case at
@@ -1452,6 +2162,7 @@ static unsigned int AllocBufferSlot()
         if (!g_buffers[i].used)
         {
             g_buffers[i] = BufferEntry{};
+            g_buffer_data[i] = nullptr;
             g_buffers[i].used = true;
             ++g_live_buffers;
             return i;
@@ -1460,14 +2171,19 @@ static unsigned int AllocBufferSlot()
     return 0;
 }
 
+static void InvalidateGxmTextureCacheId(unsigned int id);
+
 static unsigned int AllocTextureSlot()
 {
     for (unsigned int i = 1; i < kMaxTextures; ++i)
     {
         if (!g_textures[i].used)
         {
+            InvalidateGxmTextureCacheId(i);
             g_textures[i] = TextureEntry{};
             g_textures[i].used = true;
+            g_textures[i].last_used_frame = g_frame_index;
+            ++g_live_textures;
             return i;
         }
     }
@@ -1501,10 +2217,21 @@ static bool IsPot(int v) { return v > 0 && (v & (v - 1)) == 0; }
  * calls InvalidateDrawCache, so the next draw re-issues everything. */
 static constexpr unsigned int kCachedTexUnits = 16;
 
+struct MonoSampler
+{
+    SceGxmTexture tex;
+    void *data;
+    bool cdram;
+    int last_nearest = -1;
+};
+
 struct DrawStateCache
 {
     const SceGxmVertexProgram *vp;
     const SceGxmFragmentProgram *fp;
+    /* Depth attachment of the last applied raster state. -1 forces the
+     * per-field comparisons after a raster setter or a cache reset. */
+    int raster_has_depth = -1;
     int cull;
     int two_sided;
     int poly;
@@ -1515,14 +2242,51 @@ struct DrawStateCache
     const void *vs_uniforms;
     const void *fs_uniforms;
     uint32_t tex_valid;
+    unsigned int tex_id[kCachedTexUnits];
+    int8_t tex_nearest[kCachedTexUnits];
+    bool tex_mono[kCachedTexUnits];
     SceGxmTexture tex[kCachedTexUnits];
 };
 static DrawStateCache g_dc;
+
+static inline void ClearGxmTextureCacheSlot(unsigned int slot)
+{
+    if (slot >= kCachedTexUnits)
+        return;
+    g_dc.tex_valid &= ~(1u << slot);
+    g_dc.tex_id[slot] = 0;
+    g_dc.tex_nearest[slot] = -1;
+}
+
+static void InvalidateGxmTextureCache()
+{
+    g_dc.tex_valid = 0;
+    for (unsigned int i = 0; i < kCachedTexUnits; ++i)
+    {
+        g_dc.tex_id[i] = 0;
+        g_dc.tex_nearest[i] = -1;
+    }
+}
+
+static void InvalidateGxmTextureCacheIdExcept(unsigned int id, unsigned int keep_slot)
+{
+    if (!id)
+        return;
+    for (unsigned int i = 0; i < kCachedTexUnits; ++i)
+        if (i != keep_slot && g_dc.tex_id[i] == id)
+            ClearGxmTextureCacheSlot(i);
+}
+
+static void InvalidateGxmTextureCacheId(unsigned int id)
+{
+    InvalidateGxmTextureCacheIdExcept(id, kCachedTexUnits);
+}
 
 static void InvalidateDrawCache()
 {
     g_dc.vp = nullptr;
     g_dc.fp = nullptr;
+    g_dc.raster_has_depth = -1;
     g_dc.cull = -1;
     g_dc.two_sided = -1;
     g_dc.poly = -1;
@@ -1533,7 +2297,7 @@ static void InvalidateDrawCache()
         g_dc.streams[i] = nullptr;
     g_dc.vs_uniforms = nullptr;
     g_dc.fs_uniforms = nullptr;
-    g_dc.tex_valid = 0;
+    InvalidateGxmTextureCache();
 }
 
 /* --- Default uniform buffer images ----------------------------------------- */
@@ -1551,11 +2315,28 @@ static uint8_t *g_uni_ring_base = nullptr;
 static size_t g_uni_ring_offset = 0;
 static uint32_t g_uni_ring_frame = 0xFFFFFFFFu;
 
+enum GxmMatrixTrack
+{
+    MTX_MODEL,
+    MTX_VIEW,
+    MTX_PROJECTION,
+    MTX_MVP,
+    MTX_MODEL_VIEW,
+    MTX_VIEW_PROJ,
+    MTX_SHADOW,
+    MTX_WORLD_CLIP_VIEW,
+    MTX_NORMAL,
+    MTX_VIEW_NORMAL,
+    MTX_COUNT
+};
+static uint32_t g_matrix_gen[MTX_COUNT] = {};
+
 struct PackedSpots;
 
 struct UniformImage
 {
     bool inited = false;
+    bool write_failed = false;
     uint32_t size = 0;          /* bytes, from sceGxmProgramGetDefaultUniformBufferSize */
     uint8_t *image = nullptr;   /* CPU image in the program's register layout */
     float *shadow = nullptr;    /* last float input per parameter, 2 floats per buffer word */
@@ -1567,14 +2348,48 @@ struct UniformImage
      * equal to the shadow, so UploadDrawUniforms skips them. gens_valid is
      * false until the first full upload (and again after InitUniformImage). */
     bool gens_valid = false;
+    bool mono_lights = false;
+    bool mono_texel = false;
+    uint32_t fog_gen = 0;
+    uint32_t surface_gen = 0;
     uint32_t lights_gen = 0;
     uint32_t matrices_gen = 0;
+    uint32_t matrix_gen[MTX_COUNT] = {};
     bool matrices_shadow_recv = false;
     const PackedSpots *spots = nullptr;
     uint32_t spots_gen = 0;
+    bool skin_valid = false;
+    uint64_t skin_hash = 0;
+    int skin_bones = 0;
 };
 static UniformImage g_vs_uni[VS_COUNT];
 static UniformImage g_fs_uni[FS_COUNT];
+
+/* Bone palette handed over by MikuPan_GPUSetSkinPalette() right before a
+ * skinned draw. skin_hash dedupes unchanged palettes across meshes of the
+ * same character in O(1) without scanning uBoneRows. */
+static const void *g_skin_palette = nullptr;
+static int g_skin_palette_bones = 0;
+static uint64_t g_skin_palette_hash = 0;
+
+int MikuPan_VitaGpuSkinning = 1;
+static int g_gpu_skin_available = 0;
+static int g_gpu_skin_pending = -1;
+
+static void ApplyGpuSkinningState(int enabled)
+{
+    MikuPan_VitaGpuSkinning = enabled ? 1 : 0;
+    const int on = g_gpu_skin_available && MikuPan_VitaGpuSkinning;
+    MikuPan_SetGpuSkinMaxBones(on ? VS_SKIN_MAX_BONES : 0);
+    MikuPan_SetGpuWeightedSkinningEnabled(on);
+    MikuPan_SetGpuSkinningEnabled(on);
+    MikuPan_DiagLog("GXM: gpu_skin=%d max_bones=%d", on, MikuPan_GpuSkinMaxBones());
+}
+
+extern "C" void MikuPan_VitaRequestGpuSkinning(int enabled)
+{
+    g_gpu_skin_pending = enabled ? 1 : 0;
+}
 
 static void *AllocUniformRing(size_t bytes)
 {
@@ -1594,28 +2409,28 @@ static void *AllocUniformRing(size_t bytes)
     return g_uni_ring_base + (size_t)(g_frame_index % kRingSlots) * kUniRingSliceBytes + off;
 }
 
-static void InitUniformImage(UniformImage &u, const SceGxmProgram *prog)
+static bool InitUniformImage(UniformImage &u, const SceGxmProgram *prog)
 {
     u.inited = true;
     u.size = prog ? sceGxmProgramGetDefaultUniformBufferSize(prog) : 0;
     if (u.size == 0)
-        return;
+        return true;
     u.image = (uint8_t *)calloc(1, u.size);
     u.shadow = (float *)malloc((size_t)u.size * 2U);
     if (!u.image || !u.shadow)
     {
         free(u.image);
         free(u.shadow);
-        u.image = nullptr;
-        u.shadow = nullptr;
-        u.size = 0;
-        return;
+        u = UniformImage{}; // Retry the allocation on the next draw.
+        return false;
     }
     /* All-ones bytes never match real input, so the first write always lands. */
     memset(u.shadow, 0xFF, (size_t)u.size * 2U);
     u.dirty = true;
     u.gpu_copy = nullptr;
     u.gens_valid = false;
+    u.skin_valid = false;
+    return true;
 }
 
 static void FreeUniformImage(UniformImage &u)
@@ -1652,8 +2467,95 @@ static inline void WordsCopy(void *dst, const void *src, unsigned int n)
         d[i] = s[i];
 }
 
-static inline void UniPut(UniformImage &u, const GxmUniformParam &prm,
-                          unsigned int count, const float *data)
+static inline void WordsCopyPair(void *dst_a, void *dst_b, const void *src, unsigned int n)
+{
+    GxmAliasU32 *a = (GxmAliasU32 *)dst_a;
+    GxmAliasU32 *b = (GxmAliasU32 *)dst_b;
+    const GxmAliasU32 *s = (const GxmAliasU32 *)src;
+    unsigned int i = 0;
+#if defined(__vita__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+    for (; i + 4U <= n; i += 4U)
+    {
+        const uint32x4_t v = vld1q_u32(s + i);
+        vst1q_u32(a + i, v);
+        vst1q_u32(b + i, v);
+    }
+#endif
+    for (; i < n; ++i)
+    {
+        const GxmAliasU32 v = s[i];
+        a[i] = v;
+        b[i] = v;
+    }
+}
+
+static inline void CopyToGpuMemory(void *dst, const void *src, size_t bytes)
+{
+#if defined(__vita__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    size_t pos = 0;
+    for (; pos + 32U <= bytes; pos += 32U)
+    {
+        vst1q_u8(d + pos, vld1q_u8(s + pos));
+        vst1q_u8(d + pos + 16U, vld1q_u8(s + pos + 16U));
+    }
+    if (pos + 16U <= bytes)
+    {
+        vst1q_u8(d + pos, vld1q_u8(s + pos));
+        pos += 16U;
+    }
+    if (pos < bytes)
+    {
+        if (bytes >= 16U)
+        {
+            const size_t last = bytes - 16U;
+            vst1q_u8(d + last, vld1q_u8(s + last));
+        }
+        else
+            memcpy(d + pos, s + pos, bytes - pos);
+    }
+#else
+    memcpy(dst, src, bytes);
+#endif
+}
+
+static inline void NoteMatrixWrite(GxmMatrixTrack track)
+{
+    ++g_matrix_gen[track];
+    ++g_matrices_gen;
+}
+
+static inline void NoteAllMatrixWrites()
+{
+    for (int i = 0; i < MTX_COUNT; ++i)
+        ++g_matrix_gen[i];
+    ++g_matrices_gen;
+}
+
+static inline void CopyMatrixAndNote(float *dst, const float *src, unsigned int count,
+                                     GxmMatrixTrack track)
+{
+    WordsCopy(dst, src, count);
+    NoteMatrixWrite(track);
+}
+
+template<size_t N>
+static inline bool UniformNameIs(const char *name, const char (&literal)[N])
+{
+    static_assert(N > 0, "uniform name literals include a terminator");
+    for (size_t i = 0; i < N; ++i)
+    {
+        if (name[i] != literal[i])
+            return false;
+    }
+    return true;
+}
+
+/* There are over 90 call sites. Inlining the SDK fallback and the two
+ * comparisons at each site crowds the render loop out of the L1 I-cache. */
+[[gnu::noinline]] static void UniPut(UniformImage &u, const GxmUniformParam &prm,
+                                    unsigned int count, const float *data)
 {
     const SceGxmProgramParameter *p = prm.p;
     if (!p)
@@ -1661,64 +2563,130 @@ static inline void UniPut(UniformImage &u, const GxmUniformParam &prm,
     /* Resource indices count 32-bit words; F16 parameters pack two values per
      * word, so 2 shadow floats per word keep every parameter's slot apart. */
     const unsigned int base = prm.shadow_base;
+    const bool direct = prm.direct_byte_offset >= 0 && count <= prm.direct_max_floats;
     if (base + count <= u.size / 2U)
     {
         float *sh = u.shadow + base;
         if (WordsEqual(sh, data, count))
             return;
-        WordsCopy(sh, data, count);
+        if (direct)
+            WordsCopyPair(sh, u.image + prm.direct_byte_offset, data, count);
+        else
+        {
+            WordsCopy(sh, data, count);
+            if (sceGxmSetUniformDataF(u.image, p, 0, count, data) != 0)
+                u.write_failed = true;
+        }
     }
     /* A verified plain F32 block takes the bytes sceGxmSetUniformDataF would
      * write; anything else (F16, padded rows, larger counts) keeps the call. */
-    if (prm.direct_byte_offset >= 0 && count <= prm.direct_max_floats)
+    else if (direct)
         WordsCopy(u.image + prm.direct_byte_offset, data, count);
-    else
-        sceGxmSetUniformDataF(u.image, p, 0, count, data);
+    else if (sceGxmSetUniformDataF(u.image, p, 0, count, data) != 0)
+        u.write_failed = true;
     u.dirty = true;
 }
 
-static void UniCommit(UniformImage &u, bool fragment)
+static inline bool BindUniformImage(bool fragment, const void *ptr)
+{
+    return (fragment ? sceGxmSetFragmentDefaultUniformBuffer(g_ctx, ptr)
+                     : sceGxmSetVertexDefaultUniformBuffer(g_ctx, ptr)) == 0;
+}
+
+/* A reserved block belongs to libgxm's ring and is valid for one draw.
+ * Never cache the reservation or a binding rejected by the driver. */
+[[gnu::noinline]] static bool ReserveUniformImage(UniformImage &u, bool fragment, const void **bound)
+{
+    void *rb = nullptr;
+    const int rc = fragment ? sceGxmReserveFragmentDefaultUniformBuffer(g_ctx, &rb)
+                            : sceGxmReserveVertexDefaultUniformBuffer(g_ctx, &rb);
+    ++g_perf.uni_fallback;
+    u.gpu_copy = nullptr;
+    *bound = nullptr;
+    if (rc != 0 || !rb)
+        return false;
+    CopyToGpuMemory(rb, u.image, u.size);
+    return true;
+}
+
+[[gnu::noinline]] static bool UploadUniformImage(UniformImage &u, bool fragment, const void **bound)
+{
+    void *dst = AllocUniformRing(u.size);
+    if (!dst)
+        return ReserveUniformImage(u, fragment, bound);
+    CopyToGpuMemory(dst, u.image, u.size);
+    if (!BindUniformImage(fragment, dst))
+        return ReserveUniformImage(u, fragment, bound);
+    u.gpu_copy = dst;
+    u.gpu_frame = g_frame_index;
+    u.dirty = false;
+    *bound = dst;
+    ++g_perf.uniform_uploads;
+    return true;
+}
+
+static inline bool UniCommit(UniformImage &u, bool fragment)
 {
     const void **bound = fragment ? &g_dc.fs_uniforms : &g_dc.vs_uniforms;
+    if (u.write_failed)
+    {
+        // A failed SDK write may have updated only the float shadow. Drop
+        // both CPU images and retry all generation-gated parameters next time.
+        FreeUniformImage(u);
+        *bound = nullptr;
+        return false;
+    }
     if (!u.dirty && u.gpu_copy && u.gpu_frame == g_frame_index)
     {
         if (*bound != u.gpu_copy)
         {
-            if (fragment)
-                sceGxmSetFragmentDefaultUniformBuffer(g_ctx, u.gpu_copy);
-            else
-                sceGxmSetVertexDefaultUniformBuffer(g_ctx, u.gpu_copy);
+            if (!BindUniformImage(fragment, u.gpu_copy))
+                return ReserveUniformImage(u, fragment, bound);
             *bound = u.gpu_copy;
         }
-        return;
+        return true;
     }
-
-    void *dst = AllocUniformRing(u.size);
-    if (dst)
-    {
-        memcpy(dst, u.image, u.size);
-        if (fragment)
-            sceGxmSetFragmentDefaultUniformBuffer(g_ctx, dst);
-        else
-            sceGxmSetVertexDefaultUniformBuffer(g_ctx, dst);
-        u.gpu_copy = dst;
-        u.gpu_frame = g_frame_index;
-        u.dirty = false;
-        *bound = dst;
-        ++g_perf.uniform_uploads;
-        return;
-    }
-
-    void *rb = nullptr;
-    const int rc = fragment ? sceGxmReserveFragmentDefaultUniformBuffer(g_ctx, &rb)
-                            : sceGxmReserveVertexDefaultUniformBuffer(g_ctx, &rb);
-    if (rc == 0 && rb)
-        memcpy(rb, u.image, u.size);
-    ++g_perf.uni_fallback;
-    /* The reserved block belongs to libgxm's ring: never rebind it later. */
-    u.gpu_copy = nullptr;
-    *bound = nullptr;
+    return UploadUniformImage(u, fragment, bound);
 }
+
+#if defined(MIKUPAN_VITA_GPU_SKINNING)
+/* Vertex-stage skinning capability probe: verifies uBoneRows reflects
+ * VS_SKIN_MAX_BONES * 4 float4 entries and sceGxmSetUniformDataF accepts
+ * a full-length write before enabling GPU skinning. */
+static bool ProbeSkinUniforms(void)
+{
+    for (int i = VS_MESH_0x2_SKIN; i <= VS_MESH_0xA_SKIN_PAR && i < VS_COUNT; ++i)
+    {
+        const VsParams &vp = g_vs_params[i];
+        if (!g_vs_progs[i].program)
+            continue;
+        if (!vp.uBoneRows.p || !vp.uSkinParams.p)
+            return false;
+        if (sceGxmProgramParameterGetComponentCount(vp.uBoneRows.p) != 4)
+            return false;
+        if (sceGxmProgramParameterGetArraySize(vp.uBoneRows.p) <
+            (unsigned int)(VS_SKIN_MAX_BONES * 4))
+            return false;
+        if (sceGxmProgramParameterGetArraySize(vp.uSkinParams.p) < 1)
+            return false;
+    }
+
+    UniformImage &vu = g_vs_uni[VS_MESH_0x2_SKIN];
+    if (!vu.inited && !InitUniformImage(vu, g_vs_progs[VS_MESH_0x2_SKIN].program))
+        return false;
+    if (vu.image == nullptr || vu.size == 0)
+        return false;
+
+    static const float zeros[VS_SKIN_MAX_BONES * 16] = {};
+    const bool ok =
+        sceGxmSetUniformDataF(vu.image, g_vs_params[VS_MESH_0x2_SKIN].uBoneRows.p,
+                              0, VS_SKIN_MAX_BONES * 16, zeros) == 0 &&
+        sceGxmSetUniformDataF(vu.image, g_vs_params[VS_MESH_0x2_SKIN].uSkinParams.p,
+                              0, 4, zeros) == 0;
+    FreeUniformImage(vu);
+    return ok;
+}
+#endif /* MIKUPAN_VITA_GPU_SKINNING */
 
 static void ApplyViewportAndClip()
 {
@@ -1764,15 +2732,56 @@ static void ApplyViewportAndClip()
     }
 }
 
+// Only a successful clear requested by the rendered tick can certify black.
+static bool g_check_scene_clear = false;
+static bool EnsureSceneClear();
+
+extern "C" unsigned int MikuPan_VitaGpuFreshBlackSceneSerial(void)
+{
+    // Photo review can ask for proof of black before the first draw.
+    if (g_scene_clear_check_pending && g_shader_override < 0)
+        EnsureSceneClear();
+    if (!g_in_scene || g_target != MIKUPAN_GPU_TARGET_SCENE || !g_scene_color_id ||
+        g_target_color_id != g_scene_color_id || g_skip_draw || g_shader_override >= 0 ||
+        g_pending_clear_color || g_pending_clear_depth || !g_textures[g_scene_color_id].used)
+        return 0;
+    return g_textures[g_scene_color_id].write_serial == g_black_scene_serial
+               ? g_black_scene_serial : 0;
+}
+
+// The photo pass can omit a colour-only operation on an unchanged black
+// scene. Check the actual target and effective blend after all state setup.
+extern "C" int MikuPan_VitaGpuBlackReviewDraw(unsigned int serial, int blend, int mode)
+{
+    if (!serial || !g_in_scene || g_target != MIKUPAN_GPU_TARGET_SCENE ||
+        !g_scene_color_id || g_target_color_id != g_scene_color_id ||
+        g_skip_draw || g_shader_override >= 0 || g_pending_clear_color || g_pending_clear_depth ||
+        !g_textures[g_scene_color_id].used || g_textures[g_scene_color_id].write_serial != serial ||
+        g_state.depth_write || !g_state.blend_enabled || g_state.blend_mode_low != blend ||
+        g_state.fixed_alpha >= 0.0f)
+        return 0;
+    if (blend == MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD)
+        return mode == -1 && g_current_shader == UNTEXTURED_COLOURED_SPRITE_SHADER;
+    return (blend == MIKUPAN_GPU_BLEND_NORMAL || blend == MIKUPAN_GPU_BLEND_ADDITIVE) &&
+           (mode == 0 || mode == 4) && g_current_shader == HEAT_HAZE_SHADER &&
+           g_uniforms.uFlags2[3] == mode;
+}
+
 static void DrawClearQuad(bool clear_color, bool clear_depth)
 {
     if (!g_in_scene || !g_ctx || !g_clear_quad_verts || !g_clear_quad_idx)
+    {
+        g_pass_failed = true;
         return;
+    }
     SceGxmVertexProgram *vp = GetOrCreateVertexProgram(VS_CLEAR, kClearPipelineSlot);
     const uint8_t mask = clear_color ? SCE_GXM_COLOR_MASK_ALL : SCE_GXM_COLOR_MASK_NONE;
     SceGxmFragmentProgram *fp = GetOrCreateFragmentProgram(FS_CLEAR, VS_CLEAR, 0, 0, mask, g_target_is_r8);
     if (!vp || !fp)
+    {
+        g_pass_failed = true;
         return;
+    }
 
     sceGxmSetViewport(g_ctx,
                       0.5f * (float)g_target_w, 0.5f * (float)g_target_w,
@@ -1789,24 +2798,31 @@ static void DrawClearQuad(bool clear_color, bool clear_depth)
     sceGxmSetVertexProgram(g_ctx, vp);
     sceGxmSetFragmentProgram(g_ctx, fp);
 
+    bool z_ok = false, color_ok = false;
     void *vbuf = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(g_ctx, &vbuf) == 0 && vbuf)
     {
-        const SceGxmProgramParameter *pz = sceGxmProgramFindParameterByName(g_vs_progs[VS_CLEAR].program, "uClearZ");
+        /* Resolved once at shader load; same parameter the name lookup
+         * returned, without the import call per clear. */
+        const SceGxmProgramParameter *pz = g_vs_params[VS_CLEAR].uClearZ.p;
         float z = 1.0f;
         if (pz)
-            sceGxmSetUniformDataF(vbuf, pz, 0, 1, &z);
+            z_ok = sceGxmSetUniformDataF(vbuf, pz, 0, 1, &z) == 0;
     }
     void *fbuf = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(g_ctx, &fbuf) == 0 && fbuf)
     {
-        const SceGxmProgramParameter *pc = sceGxmProgramFindParameterByName(g_fs_progs[FS_CLEAR].program, "uClearColor");
+        const SceGxmProgramParameter *pc = g_fs_params[FS_CLEAR].uClearColor.p;
         float c[4] = {0.0f, 0.0f, 0.0f, (g_target == MIKUPAN_GPU_TARGET_SHADOW) ? 0.0f : 1.0f};
         if (pc)
-            sceGxmSetUniformDataF(fbuf, pc, 0, 4, c);
+            color_ok = sceGxmSetUniformDataF(fbuf, pc, 0, 4, c) == 0;
     }
-    sceGxmSetVertexStream(g_ctx, 0, g_clear_quad_verts);
-    sceGxmDraw(g_ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, g_clear_quad_idx, 6);
+    const int stream_rc = sceGxmSetVertexStream(g_ctx, 0, g_clear_quad_verts);
+    const int draw_rc = DrawGxm(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, g_clear_quad_idx, 6);
+    if (g_check_scene_clear && clear_color && color_ok && z_ok && !stream_rc && !draw_rc)
+        g_black_scene_serial = g_textures[g_scene_color_id].write_serial;
+    if (!color_ok || !z_ok || stream_rc || draw_rc)
+        g_pass_failed = true;
     InvalidateDrawCache();
     ApplyViewportAndClip();
 }
@@ -1855,21 +2871,65 @@ static bool EnsureRenderTargetCreated(TextureEntry *t)
     return true;
 }
 
-static bool BeginActiveScene()
+#ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+// Screen-copy grids test the original scene depth. Keep the attachment
+// and its forced load. If no draw writes depth or stencil, backing memory
+// already holds the right S8D24 values when this scene ends.
+static bool g_grid_readonly_depth = false;
+static constexpr uint32_t kGridDepthRetryFrames = 120;
+static uint32_t g_grid_depth_miss = 0u - kGridDepthRetryFrames;
+
+static bool CanReadGridDepth()
 {
-    if (g_skip_draw || !g_gxm_inited || !g_ctx)
+    const LastCopy &c = g_last_copy;
+    return g_target == MIKUPAN_GPU_TARGET_SCENE && g_target_color_id == g_scene_color_id &&
+           g_target_depth_id == g_scene_depth_id && !g_pending_clear_color && !g_pending_clear_depth &&
+           g_current_shader == HEAT_HAZE_SHADER && g_shader_override < 0 &&
+           g_state.depth_test && !g_state.depth_write &&
+           c.src == g_scene_color_id && c.dst && c.dst < kMaxTextures &&
+           c.dst == g_bound_tex[0] && g_textures[c.dst].used &&
+           c.w == g_scene_w && c.h == g_scene_h && c.dst_serial && c.dst_serial != UINT32_MAX &&
+           g_textures[c.dst].write_serial == c.dst_serial &&
+           g_textures[c.src].write_serial == c.dst_serial + 1u &&
+           g_frame_index - g_grid_depth_miss >= kGridDepthRetryFrames;
+}
+
+// No depth writes have occurred in this pass. Reopen normally *before*
+// the first write. Do not retry every frame during a persistent HUD phase.
+static void EndGridReadOnlyPass()
+{
+    g_grid_depth_miss = g_frame_index;
+    MikuPan_GPUFlushRenderPass();
+}
+#endif
+
+static inline void ApplyPendingClear()
+{
+    if (!g_pending_clear_color && !g_pending_clear_depth)
+        return;
+    g_check_scene_clear = g_target == MIKUPAN_GPU_TARGET_SCENE &&
+                          g_scene_clear_check_pending && g_pending_clear_color;
+    DrawClearQuad(g_pending_clear_color, g_pending_clear_depth);
+    g_check_scene_clear = false;
+    g_scene_clear_check_pending = false;
+    g_pending_clear_color = false;
+    g_pending_clear_depth = false;
+}
+
+static bool BeginActiveScene(bool depth_only_clear = false)
+{
+    const auto fail = []() {
+        g_pass_failed = true;
         return false;
+    };
+    if (g_skip_draw || !g_gxm_inited || !g_ctx)
+        return fail();
     /* Every draw and clear into an offscreen target comes through here. */
-    if (g_target != MIKUPAN_GPU_TARGET_WINDOW)
+    if (!depth_only_clear && g_target != MIKUPAN_GPU_TARGET_WINDOW)
         MarkTextureWritten(g_target_color_id);
     if (g_in_scene)
     {
-        if (g_pending_clear_color || g_pending_clear_depth)
-        {
-            DrawClearQuad(g_pending_clear_color, g_pending_clear_depth);
-            g_pending_clear_color = false;
-            g_pending_clear_depth = false;
-        }
+        ApplyPendingClear();
         return true;
     }
 
@@ -1891,10 +2951,10 @@ static bool BeginActiveScene()
     else
     {
         if (g_target_color_id == 0 || g_target_color_id >= kMaxTextures || !g_textures[g_target_color_id].used)
-            return false;
+            return fail();
         TextureEntry *ct = &g_textures[g_target_color_id];
         if (!EnsureRenderTargetCreated(ct))
-            return false;
+            return fail();
         rt = ct->rt;
         cs = &ct->color_surf;
         if (g_target_has_depth && g_target_depth_id > 0 && g_target_depth_id < kMaxTextures &&
@@ -1907,6 +2967,18 @@ static bool BeginActiveScene()
         }
     }
 
+    if (g_target == MIKUPAN_GPU_TARGET_MIRROR && !ds)
+        return fail();
+    const bool mirror_discard = (g_target == MIKUPAN_GPU_TARGET_MIRROR);
+#ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+    const bool grid_read_only = ds && !depth_only_clear && CanReadGridDepth();
+#else
+    const bool grid_read_only = false;
+#endif
+    if (ds)
+        sceGxmDepthStencilSurfaceSetForceStoreMode(
+            ds, (mirror_discard || grid_read_only) ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED
+                                                   : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
     const uint64_t bt0 = SDL_GetPerformanceCounter();
     int rc = sceGxmBeginScene(g_ctx, 0, rt, nullptr, nullptr, frag_sync, cs, ds);
     PerfAddTicks(g_perf.begin_scene_ticks, bt0, SDL_GetPerformanceCounter());
@@ -1914,20 +2986,25 @@ static bool BeginActiveScene()
     {
         MikuPan_DiagLog("GXM: sceGxmBeginScene(target=%d %dx%d) failed: 0x%08x",
                         (int)g_target, g_target_w, g_target_h, (unsigned)rc);
-        return false;
+        return fail();
     }
     g_in_scene = true;
+#ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+    g_grid_readonly_depth = grid_read_only;
+#endif
+    if (g_trace_mark_scenes)
+        TraceSceneBegin(bt0);
     ++g_perf.scenes_begun;
     InvalidateDrawCache();
 
-    if (g_pending_clear_color || g_pending_clear_depth)
-    {
-        DrawClearQuad(g_pending_clear_color, g_pending_clear_depth);
-        g_pending_clear_color = false;
-        g_pending_clear_depth = false;
-    }
+    ApplyPendingClear();
     ApplyViewportAndClip();
     return true;
+}
+
+static bool EnsureSceneClear()
+{
+    return !SceneClearPending() || BeginActiveScene();
 }
 
 static void SetUniformIfPresent(void *ubuf, const SceGxmProgram *prog,
@@ -1954,36 +3031,94 @@ static SceGxmDepthFunc DepthFuncFromGL(unsigned int gl_func)
     }
 }
 
-static void BindSamplerSlot(int slot, unsigned int tex_id, bool force_nearest)
+static bool BindSamplerSlot(int slot, unsigned int tex_id, bool force_nearest,
+                            MonoSampler *mono = nullptr)
 {
     unsigned int id = tex_id;
     if (id == 0 || id >= kMaxTextures || !g_textures[id].used)
+    {
         id = g_white_tex_id;
-    if (id == 0 || !g_textures[id].used)
-        return;
+        if (id == 0 || id >= kMaxTextures || !g_textures[id].used)
+            return false;
+    }
     TextureEntry &t = g_textures[id];
     const int want_nearest = (force_nearest || g_sampler_nearest_override) ? 1 : 0;
-    if (t.last_nearest != want_nearest)
+    const bool cacheable = (unsigned int)slot < kCachedTexUnits;
+    const uint32_t bit = cacheable ? (1u << slot) : 0u;
+    if (cacheable && (g_dc.tex_valid & bit) &&
+        g_dc.tex_id[slot] == id && g_dc.tex_nearest[slot] == want_nearest &&
+        g_dc.tex_mono[slot] == (mono != nullptr))
+    {
+        t.last_used_frame = g_frame_index;
+        return true;
+    }
+    t.last_used_frame = g_frame_index;
+    SceGxmTexture &tex = mono ? mono->tex : t.gxm_tex;
+    int &last_nearest = mono ? mono->last_nearest : t.last_nearest;
+    if (last_nearest != want_nearest)
     {
         SceGxmTextureFilter flt = want_nearest ? SCE_GXM_TEXTURE_FILTER_POINT : SCE_GXM_TEXTURE_FILTER_LINEAR;
-        sceGxmTextureSetMinFilter(&t.gxm_tex, flt);
-        sceGxmTextureSetMagFilter(&t.gxm_tex, flt);
-        t.last_nearest = want_nearest;
+        // LINEAR_STRIDED stores stride bits in the min-filter field. GXM
+        // rejects SetMinFilter on those textures (movies and title PNGs).
+        // SetMagFilter controls both directions for this layout.
+        if ((sceGxmTextureGetType(&tex) != SCE_GXM_TEXTURE_LINEAR_STRIDED &&
+             sceGxmTextureSetMinFilter(&tex, flt) != 0) ||
+            sceGxmTextureSetMagFilter(&tex, flt) != 0)
+        {
+            last_nearest = -1;
+            InvalidateGxmTextureCacheId(id);
+            return false;
+        }
+        last_nearest = want_nearest;
+        InvalidateGxmTextureCacheIdExcept(id, (unsigned int)slot);
     }
-    if ((unsigned int)slot < kCachedTexUnits)
+    if (cacheable)
     {
-        const uint32_t bit = 1u << slot;
-        if ((g_dc.tex_valid & bit) && memcmp(&g_dc.tex[slot], &t.gxm_tex, sizeof(SceGxmTexture)) == 0)
-            return;
-        g_dc.tex[slot] = t.gxm_tex;
+        static_assert(sizeof(SceGxmTexture) == 16 && alignof(SceGxmTexture) >= alignof(uint32_t));
+        g_dc.tex_mono[slot] = mono != nullptr;
+        if ((g_dc.tex_valid & bit) && WordsEqual(&g_dc.tex[slot], &tex, 4))
+        {
+            g_dc.tex_id[slot] = id;
+            g_dc.tex_nearest[slot] = (int8_t)want_nearest;
+            return true;
+        }
+        if (sceGxmSetFragmentTexture(g_ctx, (unsigned int)slot, &tex) != 0)
+        {
+            ClearGxmTextureCacheSlot((unsigned int)slot);
+            return false;
+        }
+        g_dc.tex[slot] = tex;
+        g_dc.tex_id[slot] = id;
+        g_dc.tex_nearest[slot] = (int8_t)want_nearest;
         g_dc.tex_valid |= bit;
+        return true;
     }
-    sceGxmSetFragmentTexture(g_ctx, (unsigned int)slot, &t.gxm_tex);
+    return sceGxmSetFragmentTexture(g_ctx, (unsigned int)slot, &tex) == 0;
+}
+
+
+static SpotClip::Box *const g_spot_bounds = new(std::nothrow) SpotClip::Box[kMaxBuffers]();
+
+static unsigned StaticPositionStride(int pipeline)
+{
+    if (pipeline == POSITION3_NORMAL3_UV2_SOA) return 12u;
+    if (pipeline == POSITION3_NORMAL3_UV2) return 24u;
+#ifdef MIKUPAN_VITA_PACKED_PRESETS
+    if (pipeline == MIKUPAN_PACKED_PRESET_VAO) return 32u;
+#endif
+    return 0u;
 }
 
 struct PackedSpots
 {
+    SpotClip::Cone cone[2] = {};
+    SpotClip::Cone third_cone = {};
+
     int count = 0;
+    bool has_specular = false;
+    bool color_fast = false;
+    bool color_fast3 = false;
+    bool all_gray = true;
     float pos[3][4] = {};
     float dir[3][4] = {};
     float diff[3][4] = {};
@@ -1992,9 +3127,294 @@ struct PackedSpots
     float intens[3][4] = {};
 };
 
-static int PackActiveSpots(PackedSpots *out)
+static bool g_buffer_gray_color[kMaxBuffers] = {};
+
+// Match the stride-12 aColor streams in CreateVertexProgram. Slot 4 is
+// outside the four VAO streams, and buffer ID zero means missing.
+static unsigned int StaticColorSlot(const VaoEntry &v)
+{
+    if (!v.used) return 4;
+    unsigned slot;
+    switch (v.pipeline_type)
+    {
+        case POSITION3_NORMAL3_UV2: slot = 2; break;
+        case POSITION3_NORMAL3_UV2_SOA: slot = 3; break;
+#ifdef MIKUPAN_VITA_PACKED_PRESETS
+        case MIKUPAN_PACKED_PRESET_VAO: slot = 1; break;
+#endif
+        default: return 4;
+    }
+    return slot < v.num_buffers ? slot : 4;
+}
+
+static unsigned int StaticColorBuffer(const VaoEntry &v)
+{
+    const unsigned slot = StaticColorSlot(v);
+    return slot < 4 ? v.buffers[slot] : 0;
+}
+
+static inline bool RgbIsGray(const void *data)
+{
+    const auto rgb = SpotClip::Read3(data); // memcpy, also safe for unaligned uploads
+    return SpotClip::Finite(rgb.x) && SpotClip::Finite(rgb.y) && SpotClip::Finite(rgb.z) &&
+           fabsf(rgb.x - rgb.y) <= 1e-4f && fabsf(rgb.y - rgb.z) <= 1e-4f;
+}
+
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+static bool StaticColorsAreGray(const void *data, unsigned size)
+{
+    constexpr unsigned stride = 3 * sizeof(float);
+    if (!data || !size || size % stride) return false;
+    const auto *bytes = static_cast<const uint8_t *>(data);
+    for (unsigned offset = 0; offset < size; offset += stride)
+        if (!RgbIsGray(bytes + offset)) return false;
+    return true;
+}
+#endif
+
+static bool NonSpotLightsAreGray()
+{
+    static uint32_t generation = UINT32_MAX;
+    static bool gray = false;
+    if (generation == g_lights_gen)
+        return gray;
+    generation = g_lights_gen;
+    gray = RgbIsGray(g_lights.uAmbient);
+    for (int i = 0; gray && i < 3 && i < g_lights.uParCount[0]; ++i)
+        gray = RgbIsGray(g_lights.uParDiffuse[i]) && RgbIsGray(g_lights.uParSpecular[i]);
+    for (int i = 0; gray && i < 3 && i < g_lights.uPointCount[0]; ++i)
+        gray = RgbIsGray(g_lights.uPointDiffuse[i]) && RgbIsGray(g_lights.uPointSpecular[i]);
+    return gray;
+}
+
+static bool MeshLightIsGrayscale(const PackedSpots &spots)
+{
+    if (!spots.all_gray || !NonSpotLightsAreGray())
+        return false;
+    const int shader = (g_shader_override >= 0 && g_shader_override < MAX_SHADER_PROGRAMS)
+                           ? g_shader_override : g_current_shader;
+    if (shader != MESH_0x12_SHADER)
+        return shader == MESH_0x2_SHADER || shader == MESH_0xA_SHADER ||
+               shader == MESH_0x2_SKINNED_SHADER || shader == MESH_0xA_SKINNED_SHADER;
+    if (!g_bound_vao || g_bound_vao >= kMaxVaos)
+        return false;
+    const unsigned color_id = StaticColorBuffer(g_vaos[g_bound_vao]);
+    return color_id && color_id < kMaxBuffers && g_buffer_gray_color[color_id];
+}
+
+struct MonoDraw
+{
+    MonoSampler *sampler = nullptr;
+    void *colors = nullptr;
+    unsigned color_slot = 4;
+    bool lights = false;
+    bool vertex_failed = false;
+};
+
+static inline float MonoValue(const float *rgb)
+{
+    return (rgb[0] + rgb[1] + rgb[2]) * 0.3333f;
+}
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+// Optional copies must never evict a source, restart a scene or stall the GPU.
+static constexpr size_t kMonoPixelLimit = 8U << 20;
+static constexpr size_t kMonoVertexLimit = 1U << 20;
+
+// Match the heap's rounded allocation sizes, including tiny padded rows.
+static size_t MonoPixelBytes(const TextureEntry &t) { return (t.alloc_bytes / 2 + 63u) & ~size_t(63); }
+static size_t MonoVertexBytes(const BufferEntry &b) { return (b.size + 15u) & ~size_t(15); }
+
+static void DropMonoSampler(TextureEntry &t)
+{
+    if (!t.mono) return;
+    g_mono_pixels.retire(t.mono->data, MonoPixelBytes(t), t.mono->cdram);
+    delete t.mono;
+    t.mono = nullptr;
+}
+
+static void DropMonoColors(BufferEntry &b)
+{
+    if (!b.mono_rgb) return;
+    g_mono_vertices.retire(b.mono_rgb, MonoVertexBytes(b), false);
+    b.mono_rgb = nullptr;
+}
+
+static void DropAllMonoCopies()
+{
+    if (g_mono_pixels.used)
+        for (auto &t : g_textures) DropMonoSampler(t);
+    if (g_mono_vertices.used)
+        for (auto &b : g_buffers) DropMonoColors(b);
+    InvalidateGxmTextureCache();
+}
+
+[[gnu::noinline]] static MonoSampler *BakeMonoSampler(TextureEntry &t)
+{
+    if (!t.static_rgba || !t.data || t.is_render_target || t.is_r8 || t.is_depth ||
+        t.is_tiled || t.width <= 0 || t.height <= 0 || t.width > 4096 || t.height > 4096 ||
+        t.stride_px < t.width || t.stride_px > 4096 || t.byte_stride != 4u * t.stride_px ||
+        t.alloc_bytes != t.byte_stride * t.height)
+        return nullptr;
+    const size_t bytes = MonoPixelBytes(t);
+    if (bytes > kMonoPixelLimit - g_mono_pixels.used) return nullptr;
+    const auto type = sceGxmTextureGetType(&t.gxm_tex);
+    if (t.is_swizzled ? (type != SCE_GXM_TEXTURE_SWIZZLED || t.width != t.stride_px)
+                      : (type != SCE_GXM_TEXTURE_LINEAR && type != SCE_GXM_TEXTURE_LINEAR_STRIDED))
+        return nullptr;
+
+    auto *m = new(std::nothrow) MonoSampler{};
+    if (!m) return nullptr;
+    // Leave room for regular texture and mesh uploads in both heaps.
+    constexpr size_t reserve = 2U << 20;
+    if (g_cdram_heap.capacity - g_cdram_heap.used >= bytes + reserve)
+    {
+        m->data = g_cdram_heap.Alloc(bytes, 64);
+        m->cdram = m->data != nullptr;
+    }
+    if (!m->data && g_lpddr_heap.capacity - g_lpddr_heap.used >= bytes + reserve)
+        m->data = g_lpddr_heap.Alloc(bytes, 64);
+    if (!m->data)
+    {
+        delete m;
+        return nullptr;
+    }
+    // Little-endian [gray, alpha] samples as (R,R,R,G). Preserve Morton
+    // order by mapping each source element to the same physical index.
+    constexpr auto fmt = SCE_GXM_TEXTURE_FORMAT_U8U8_GRRR;
+    int rc;
+    if (t.is_swizzled)
+        rc = sceGxmTextureInitSwizzled(&m->tex, m->data, fmt, t.width, t.height, 0);
+    else if (type == SCE_GXM_TEXTURE_LINEAR)
+        rc = sceGxmTextureInitLinear(&m->tex, m->data, fmt, t.width, t.height, 0);
+    else
+        rc = sceGxmTextureInitLinearStrided(&m->tex, m->data, fmt, t.width, t.height, t.byte_stride / 2);
+    if (rc || sceGxmTextureSetUAddrMode(&m->tex, sceGxmTextureGetUAddrMode(&t.gxm_tex)) ||
+        sceGxmTextureSetVAddrMode(&m->tex, sceGxmTextureGetVAddrMode(&t.gxm_tex)))
+    {
+        FreeUnusedGpuMem(m->data, m->cdram);
+        delete m;
+        return nullptr;
+    }
+    const auto *src = static_cast<const uint8_t *>(t.data);
+    auto *dst = static_cast<uint16_t *>(m->data);
+    for (int y = 0; y < t.height; ++y)
+    {
+        for (int x = 0; x < t.width; ++x)
+        {
+            // Read the uncached backing store once per texel.
+            uint32_t rgba;
+            memcpy(&rgba, src + 4 * x, sizeof(rgba));
+            const unsigned sum = (rgba & 255) + ((rgba >> 8) & 255) + ((rgba >> 16) & 255);
+            // For sums 0..765 this is exactly round(sum * 0.3333).
+            dst[x] = (sum + 1u) / 3u | ((rgba >> 16) & 0xff00u);
+        }
+        src += t.byte_stride;
+        dst += t.stride_px;
+    }
+    g_mono_pixels.used += bytes;
+    return t.mono = m;
+}
+
+[[gnu::noinline]] static void *BakeMonoColors(unsigned id)
+{
+    BufferEntry &b = g_buffers[id];
+    if (!b.used || !b.static_rgb || !g_buffer_data[id] || b.is_streaming || !b.size ||
+        b.size % 12 || MonoVertexBytes(b) > kMonoVertexLimit - g_mono_vertices.used ||
+        g_lpddr_heap.capacity - g_lpddr_heap.used < MonoVertexBytes(b) + (2U << 20))
+        return nullptr;
+    auto *dst = static_cast<float *>(g_lpddr_heap.Alloc(b.size, 16));
+    if (!dst) return nullptr;
+    const auto *src = static_cast<const float *>(g_buffer_data[id]);
+    for (size_t i = 0; i < b.size / sizeof(float); i += 3)
+    {
+        const float gray = MonoValue(src + i);
+        if (!SpotClip::Finite(gray))
+        {
+            FreeUnusedGpuMem(dst, false);
+            return nullptr;
+        }
+        dst[i] = dst[i + 1] = dst[i + 2] = gray;
+    }
+    g_mono_vertices.used += MonoVertexBytes(b);
+    return b.mono_rgb = dst;
+}
+#endif
+
+// The engine currently supplies integer flags. Keep the eligibility test
+// independent of their storage type so fractional transitions stay in Cg.
+static bool PrepareMonoDraw(MonoDraw &draw, int shader, float texel, float light)
+{
+    if ((!texel && !light) || (texel && !(texel >= 0.999f && texel <= 1.f)) ||
+        (light && !(light >= 0.999f && light <= 1.f)) || g_target != MIKUPAN_GPU_TARGET_SCENE)
+        return false;
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    MonoDraw next;
+    if (texel)
+    {
+        const unsigned id = g_bound_tex[0];
+        if (!id || id >= kMaxTextures || !g_textures[id].used || id == g_white_tex_id)
+            return false;
+        auto &t = g_textures[id];
+        next.sampler = t.mono ? t.mono : BakeMonoSampler(t);
+        if (!next.sampler) return false;
+    }
+    next.lights = light != 0;
+    if (next.lights && shader == MESH_0x12_SHADER)
+    {
+        const unsigned id = g_bound_vao && g_bound_vao < kMaxVaos
+                              ? StaticColorBuffer(g_vaos[g_bound_vao]) : 0;
+        if (id && id < kMaxBuffers && !g_buffer_gray_color[id])
+        {
+            next.color_slot = StaticColorSlot(g_vaos[g_bound_vao]);
+            next.colors = g_buffers[id].mono_rgb ? g_buffers[id].mono_rgb : BakeMonoColors(id);
+        }
+        if (!id || id >= kMaxBuffers || (!g_buffer_gray_color[id] && !next.colors))
+        {
+            draw.vertex_failed = true;
+            return false;
+        }
+    }
+    draw = next;
+    return true;
+#else
+    return false;
+#endif
+}
+
+static bool CanUseColorSpots(const PackedSpots &spots, int n)
+{
+    // Clamp the cone contribution to zero outside either light. This
+    // replaces the branch only for a finite nonnegative cone scale. The
+    // three-spot programs drop max(gain, 0) the same way, so the same
+    // contract covers three lights.
+    for (int j = 0; j < n; ++j)
+    {
+        if (!(spots.intens[j][0] >= 0.0f && spots.intens[j][0] <= 1.0f &&
+              spots.intens[j][1] > 0.0f && spots.intens[j][1] <= 4096.0f &&
+              spots.pow[j][0] > 0.0f && spots.pow[j][0] <= 65504.0f))
+            return false;
+        for (int k = 0; k < 3; ++k)
+        {
+            if (!(fabsf(spots.dir[j][k]) <= 1.0001f &&
+                  fabsf(spots.pos[j][k]) <= 1.0e7f &&
+                  fabsf(spots.diff[j][k]) <= 4096.0f &&
+                  fabsf(spots.spec[j][k]) <= 4096.0f))
+                return false;
+        }
+    }
+    return true;
+}
+
+
+[[gnu::noinline]] static int PackActiveSpots(PackedSpots *out)
 {
     const int n = g_lights.uSpotCount[0] > 3 ? 3 : (g_lights.uSpotCount[0] < 0 ? 0 : g_lights.uSpotCount[0]);
+    if (out)
+    {
+        out->has_specular = false;
+        out->all_gray = true;
+    }
     int c = 0;
     for (int i = 0; i < n; ++i)
     {
@@ -2025,16 +3445,28 @@ static int PackActiveSpots(PackedSpots *out)
             out->dir[c][3] = 0.0f;
             memcpy(out->diff[c], g_lights.uSpotDiffuse[i], 16);
             memcpy(out->spec[c], g_lights.uSpotSpecular[i], 16);
+            out->all_gray = out->all_gray && RgbIsGray(out->diff[c]) && RgbIsGray(out->spec[c]);
+            out->has_specular |= out->spec[c][0] != 0.0f || out->spec[c][1] != 0.0f || out->spec[c][2] != 0.0f;
             out->pow[c][0] = pwr;
             out->pow[c][1] = 0.0f;
             out->pow[c][2] = 0.0f;
             out->pow[c][3] = 0.0f;
             memcpy(out->intens[c], g_lights.uSpotIntens[i], 16);
+            if (c < 2)
+                out->cone[c] = SpotClip::Prepare(out->dir[c], out->intens[c], out->pow[c],
+                                                 out->diff[c], out->spec[c]);
+            else
+                out->third_cone = SpotClip::Prepare(out->dir[c], out->intens[c], out->pow[c],
+                                                    out->diff[c], out->spec[c]);
         }
         ++c;
     }
     if (out)
+    {
         out->count = c;
+        out->color_fast = c == 2 && CanUseColorSpots(*out, 2);
+        out->color_fast3 = c == 3 && CanUseColorSpots(*out, 3);
+    }
     return c;
 }
 
@@ -2043,6 +3475,30 @@ static int PackActiveSpots(PackedSpots *out)
  * 0 .. count-1 are ever read (UploadDrawUniforms uploads count * 4 floats, or
  * entry 0 for the SPOT1 programs, which need count == 1), so the cached
  * struct is never cleared between packs. */
+static bool OutsideAllSpots(const PackedSpots &spots)
+{
+    if (spots.count == 3)
+    {
+        if (!spots.third_cone.cos_a || !g_spot_bounds || g_target != MIKUPAN_GPU_TARGET_SCENE)
+            return false;
+    }
+    else if (!g_spot_bounds || spots.count < 1 || spots.count > 2 ||
+        g_target != MIKUPAN_GPU_TARGET_SCENE || !spots.cone[spots.count - 1].cos_a)
+        return false;
+    if (g_shader_override >= 0 || g_current_shader != MESH_0x12_SHADER || g_bound_vao >= kMaxVaos)
+        return false;
+    const auto &v = g_vaos[g_bound_vao];
+    const unsigned int id = v.buffers[0];
+    if (!v.used || !v.num_buffers || !id || id >= kMaxBuffers || !g_buffers[id].used)
+        return false;
+    const auto &b = g_spot_bounds[id];
+    if (!b.stride || b.stride != StaticPositionStride(v.pipeline_type))
+        return false;
+    return spots.count == 3
+        ? SpotClip::Outside(b, g_uniforms.modelView, spots, &spots.third_cone)
+        : SpotClip::Outside(b, g_uniforms.modelView, spots);
+}
+
 static const PackedSpots g_no_spots;
 static PackedSpots g_cached_spots;
 static uint32_t g_cached_spots_gen = 0;
@@ -2052,10 +3508,10 @@ static const PackedSpots *ActiveSpots(void)
 {
     if (g_lights.uSpotCount[0] <= 0)
         return &g_no_spots;
-    if (!g_cached_spots_valid || g_cached_spots_gen != g_lights_gen)
+    if (!g_cached_spots_valid || g_cached_spots_gen != g_spots_gen)
     {
         PackActiveSpots(&g_cached_spots);
-        g_cached_spots_gen = g_lights_gen;
+        g_cached_spots_gen = g_spots_gen;
         g_cached_spots_valid = true;
     }
     return &g_cached_spots;
@@ -2076,13 +3532,11 @@ static void Mat4MulColMajor(const float *a, const float *b, float *out)
     }
 }
 
-/* True when blending the current mesh draw cannot change the result, so the
- * draw may run with blending off (keeps HSR effective on opaque geometry).
- * That holds with blending disabled, or with standard source-alpha blending
- * when every output alpha is ~1: material alpha >= 0.98, no GS FIX alpha, and
- * a texture with no semi-transparent texels. Opaque shaders do not discard,
- * so they also need a texture without cutout texels; cutout shaders discard
- * those texels themselves (cutout_discards). */
+/* Keep the existing near-opaque blend policy. The texture flags classify
+ * source texels. With linear sampling even a binary mask can interpolate
+ * alpha above the cutout discard threshold (0.004) and below one. Disabling
+ * blending then makes those edge samples opaque. Keep semi-alpha textures,
+ * GS FIX and nonstandard blend modes out of this approximation. */
 static bool MeshBlendIsNoop(bool cutout_discards)
 {
     if (!g_state.blend_enabled)
@@ -2098,28 +3552,45 @@ static bool MeshBlendIsNoop(bool cutout_discards)
     return !t.has_semi_alpha && (cutout_discards || !t.has_cutout);
 }
 
-static bool IsMeshFragmentProgram(GxmFsId fs)
+static inline bool IsFastColorSpot(GxmFsId fs)
 {
-    switch (fs)
-    {
-        case FS_MESH_OPAQUE:
-        case FS_MESH_OPAQUE_FAST:
-        case FS_MESH_OPAQUE_SPOT1:
-        case FS_MESH_OPAQUE_SPOT:
-        case FS_MESH_CUTOUT:
-        case FS_MESH_CUTOUT_FAST:
-        case FS_MESH_CUTOUT_SPOT1:
-        case FS_MESH_CUTOUT_SPOT:
-        case FS_MESH_MIRROR:
-        case FS_MESH_SHADOW_CASTER:
-            return true;
-        default:
-            return false;
-    }
+    return (unsigned int)(fs - FS_MESH_OPAQUE_SPOT2DU) <=
+           (unsigned int)(FS_MESH_CUTOUT_SPOT2SU - FS_MESH_OPAQUE_SPOT2DU);
 }
 
-static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots **out_spots)
+static inline bool IsSpotPair(GxmFsId fs)
 {
+    return (unsigned int)(fs - FS_MESH_OPAQUE_SPOT2) <=
+           (unsigned int)(FS_MESH_CUTOUT_SPOT2 - FS_MESH_OPAQUE_SPOT2) ||
+           IsFastColorSpot(fs);
+}
+
+/* The same colour-spot contract as IsFastColorSpot, with three lights. */
+static inline bool IsSpotTriple(GxmFsId fs)
+{
+    return (unsigned int)(fs - FS_MESH_OPAQUE_SPOT3DU) <=
+           (unsigned int)(FS_MESH_CUTOUT_SPOT3SU - FS_MESH_OPAQUE_SPOT3DU);
+}
+
+static inline bool IsOpaqueMeshFastFragmentProgram(GxmFsId fs)
+{
+    return GxmEnumMaskTest(kOpaqueMeshFastFsMask, (unsigned int)fs);
+}
+
+static inline bool IsCutoutMeshFragmentProgram(GxmFsId fs)
+{
+    return GxmEnumMaskTest(kCutoutMeshFsMask, (unsigned int)fs);
+}
+
+static inline bool IsMeshFragmentProgram(GxmFsId fs)
+{
+    return GxmEnumMaskTest(kMeshFsMask, (unsigned int)fs);
+}
+
+static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots **out_spots,
+                           MonoDraw *mono = nullptr)
+{
+    if (mono) *mono = {};
     *out_spots = &g_no_spots;
     const int sh = (g_shader_override >= 0 && g_shader_override < MAX_SHADER_PROGRAMS)
                        ? g_shader_override
@@ -2127,21 +3598,28 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
     switch (sh)
     {
         case MESH_0x2_SHADER:
-        case MESH_0x2_SKINNED_SHADER:
             *out_vs = VS_MESH_0x2;
             break;
+        case MESH_0x2_SKINNED_SHADER:
+            *out_vs = VS_MESH_0x2_SKIN;
+            break;
         case MESH_0xA_SHADER:
-        case MESH_0xA_SKINNED_SHADER:
             *out_vs = VS_MESH_0xA;
+            break;
+        case MESH_0xA_SKINNED_SHADER:
+            *out_vs = VS_MESH_0xA_SKIN;
             break;
         case MESH_0x12_SHADER:
             *out_vs = VS_MESH_0x12;
             break;
         case SPRITE_SHADER:
         case SPRITE_ALPHA_AS_RGB_SHADER:
+        case FINDER_DITHER_BOOST_SHADER:
         case POSTPROCESS_SHADER:
         case HEAT_HAZE_SHADER:
         case FINDER_VIEWPORT_BLUR_SHADER:
+        case FINDER_BLUR_COMPOSITE_SHADER:
+        case MOVIE_YUV_SHADER:
             *out_vs = VS_SPRITE;
             break;
         case UNTEXTURED_COLOURED_SPRITE_SHADER:
@@ -2191,7 +3669,43 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                                         (g_uniforms.uFlags1[0] == 0) &&
                                         (g_uniforms.uFlags1[1] == 0) &&
                                         (g_state.fixed_alpha < 0.0f);
-                if (needs_cutout)
+                // DU/SU omit both grayscale conversions. Commit substitutions
+                // together, only when every required input is available.
+                const auto bw_fast_ok = [out_spots, mono, sh]() {
+                    if (!g_uniforms.uFlags3[0] && (!g_uniforms.uFlags2[0] ||
+                        (g_uniforms.uFlags2[0] == 1 && MeshLightIsGrayscale(**out_spots))))
+                        return true;
+                    return mono && PrepareMonoDraw(*mono, sh, g_uniforms.uFlags3[0], g_uniforms.uFlags2[0]);
+                };
+                if (no_special && n_spots && OutsideAllSpots(**out_spots))
+                    *out_fs = needs_cutout ? FS_MESH_CUTOUT_FAST : FS_MESH_OPAQUE_FAST;
+                else if (no_special && n_spots == 2 && g_spot2_ready &&
+                    !MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_SPOT2))
+                {
+                    if (g_color_spots_ready && (*out_spots)->color_fast && bw_fast_ok())
+                    {
+                        if ((*out_spots)->has_specular)
+                            *out_fs = needs_cutout ? FS_MESH_CUTOUT_SPOT2SU : FS_MESH_OPAQUE_SPOT2SU;
+                        else
+                            *out_fs = needs_cutout ? FS_MESH_CUTOUT_SPOT2DU : FS_MESH_OPAQUE_SPOT2DU;
+                    }
+                    else
+                        *out_fs = needs_cutout ? FS_MESH_CUTOUT_SPOT2 : FS_MESH_OPAQUE_SPOT2;
+                }
+                else if (no_special && n_spots == 3 && g_spot3_ready && g_color_spots3_ready &&
+                         !MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_SPOT2) &&
+                         (*out_spots)->color_fast3 && bw_fast_ok())
+                {
+                    /* Three lights that all pass CanUseColorSpots: the count
+                     * branch, the max(gain, 0) clamp and the two grayscale
+                     * lerps are all dead, and when nothing specular is packed
+                     * the strength^8 chain goes too. */
+                    if ((*out_spots)->has_specular)
+                        *out_fs = needs_cutout ? FS_MESH_CUTOUT_SPOT3SU : FS_MESH_OPAQUE_SPOT3SU;
+                    else
+                        *out_fs = needs_cutout ? FS_MESH_CUTOUT_SPOT3DU : FS_MESH_OPAQUE_SPOT3DU;
+                }
+                else if (needs_cutout)
                 {
                     if (no_special && n_spots == 0)
                         *out_fs = FS_MESH_CUTOUT_FAST;
@@ -2218,6 +3732,10 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                     else
                         *out_fs = FS_MESH_OPAQUE;
                 }
+                if (mono && (g_uniforms.uFlags3[0] || g_uniforms.uFlags2[0]) &&
+                    (*out_fs == FS_MESH_OPAQUE_FAST || *out_fs == FS_MESH_CUTOUT_FAST ||
+                     *out_fs == FS_MESH_OPAQUE_SPOT1 || *out_fs == FS_MESH_CUTOUT_SPOT1))
+                    PrepareMonoDraw(*mono, sh, g_uniforms.uFlags3[0], g_uniforms.uFlags2[0]);
             }
             break;
         case HEAT_HAZE_SHADER:
@@ -2226,17 +3744,30 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
         case FINDER_VIEWPORT_BLUR_SHADER:
             *out_fs = FS_FINDER_BLUR;
             break;
+        case FINDER_BLUR_COMPOSITE_SHADER:
+            *out_fs = FS_FINDER_BLUR_COMPOSITE;
+            break;
         case SPRITE_SHADER:
-            if (!g_state.depth_write && g_state.blend_enabled &&
-                g_state.fixed_alpha < 0.0f &&
-                g_uniforms.uPadFlags[2] == 0 &&
+            *out_fs = FS_SPRITE;
+            if (g_state.fixed_alpha < 0.0f && g_uniforms.uPadFlags[2] == 0 &&
                 g_uniforms.uParams1[1] <= 0.001f)
-                *out_fs = FS_SPRITE_FAST;
-            else
-                *out_fs = FS_SPRITE;
+            {
+                if (!g_state.depth_write && g_state.blend_enabled)
+                    *out_fs = FS_SPRITE_FAST;
+                else if (g_sprite_cutout_ready && g_shader_override < 0 &&
+                         !MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_SPRITE_CUTOUT))
+                    *out_fs = FS_SPRITE_CUTOUT;
+            }
             break;
         case SPRITE_ALPHA_AS_RGB_SHADER:
             *out_fs = FS_SPRITE_ALPHA;
+            break;
+        case MOVIE_YUV_SHADER:
+            *out_fs = FS_MOVIE_YUV;
+            break;
+        case FINDER_DITHER_BOOST_SHADER:
+            *out_fs = g_finder_dither_boost_ready
+                          ? FS_FINDER_DITHER_BOOST : FS_SPRITE_ALPHA;
             break;
         case UNTEXTURED_COLOURED_SPRITE_SHADER:
         case BOUNDING_BOX_SHADER:
@@ -2244,16 +3775,51 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
             *out_fs = FS_UNTEX;
             break;
         case POSTPROCESS_SHADER:
+            *out_fs = FS_POSTPROCESS;
+#ifdef MIKUPAN_VITA_NATIVE_SCENE
+            if (g_target == MIKUPAN_GPU_TARGET_WINDOW &&
+                g_scene_color_id && g_bound_tex[0] == g_scene_color_id)
+            {
+                static bool logged_present = false;
+                if (!logged_present)
+                {
+                    MikuPan_DiagLog("GXM: first present %dx%d in %d,%d %dx%d on %dx%d",
+                                    g_scene_w, g_scene_h, g_viewport[0], g_viewport[1],
+                                    g_viewport[2], g_viewport[3], g_target_w, g_target_h);
+                    logged_present = true;
+                }
+            }
+#endif
             if (g_uniforms.uPadFlags[0] == 0 &&
                 g_uniforms.uFlags2[0] == 0 &&
                 g_uniforms.uFlags2[1] == 0 &&
-                g_uniforms.uScreenNegative[3] <= 0.001f &&
-                fabsf(g_uniforms.uParams0[2] - 1.0f) <= 0.005f &&
                 fabsf(g_uniforms.uParams0[3] - 1.0f) <= 0.005f &&
                 fabsf(g_uniforms.uParams1[2] - 1.0f) <= 0.005f)
-                *out_fs = FS_POSTPROCESS_FAST;
-            else
-                *out_fs = FS_POSTPROCESS;
+            {
+                if (g_uniforms.uScreenNegative[3] <= 0.001f &&
+                    fabsf(g_uniforms.uParams0[2] - 1.0f) <= 0.005f)
+                    *out_fs = FS_POSTPROCESS_FAST;
+                // The general shader always multiplies by brightness.
+                // Only omit that step for an exact multiplier of one.
+                else if (g_negative_ready && g_uniforms.uScreenNegative[3] > 0.001f &&
+                         g_uniforms.uParams0[2] == 1.0f)
+                    *out_fs = FS_POSTPROCESS_NEGATIVE;
+            }
+            if (*out_fs == FS_POSTPROCESS &&
+                g_grade_ready &&
+                g_uniforms.uPadFlags[0] == 0 &&
+                g_uniforms.uFlags2[0] == 0 &&
+                g_uniforms.uFlags2[1] == 0 &&
+                g_uniforms.uScreenNegative[3] <= 0.001f)
+            {
+                /* Brightness, contrast and/or gamma only: every feature the
+                 * general program branches on is provably off, so this pass
+                 * replaces ~50 ALU ops and two sampler bindings per pixel
+                 * with one multiply-add and a pow(). The CPU folds the two
+                 * "skip this step at 1.0" tests into uGrade; see
+                 * UploadOtherFragmentUniforms. */
+                *out_fs = FS_POSTPROCESS_GRADE;
+            }
             break;
         case SHADOW_SILHOUETTE_SHADER:
         case SHADOW_BLOB_SHADER:
@@ -2268,375 +3834,8 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
     }
 }
 
-static void UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots)
+[[gnu::noinline]] static void ApplyRasterState()
 {
-    const bool shadow_recv = (g_uniforms.uFlags1[1] == 1);
-    UniformImage *vu = nullptr;
-    if (vs != VS_SPRITE && vs != VS_UNTEX)
-    {
-        vu = &g_vs_uni[vs];
-        if (!vu->inited)
-            InitUniformImage(*vu, g_vs_progs[vs].program);
-        if (vu->size == 0)
-            vu = nullptr;
-    }
-    if (vu)
-    {
-        UniformImage &vimg = *vu;
-        const VsParams &vp = g_vs_params[vs];
-        /* Matrix and light parameters skip their UniPut calls while the
-         * image already holds what those calls would compare against: same
-         * matrix setter generation (and shadow_recv, which picks the shadow
-         * matrix put) or same light generation since the last full put. */
-        const bool mats_same = vimg.gens_valid && vimg.matrices_gen == g_matrices_gen &&
-                               vimg.matrices_shadow_recv == shadow_recv;
-        const bool lights_same = vimg.gens_valid && vimg.lights_gen == g_lights_gen;
-        if (vs == VS_MESH_0x2 || vs == VS_MESH_0xA || vs == VS_MESH_0x12)
-        {
-            if (mats_same)
-            {
-                /* Nothing to put: see mats_same. */
-            }
-            else if (vs == VS_MESH_0xA)
-            {
-                UniPut(vimg, vp.uMvp, 16, g_uniforms.viewProj);
-                UniPut(vimg, vp.uView, 16, g_uniforms.view);
-                if (shadow_recv)
-                    UniPut(vimg, vp.uShadowMatrix, 16, g_uniforms.uShadowMatrix);
-            }
-            else
-            {
-                UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
-                UniPut(vimg, vp.uModelView, 16, g_uniforms.modelView);
-                UniPut(vimg, vp.uNormalMat, 12, g_uniforms.normalMatrix);
-                if (shadow_recv)
-                {
-                    float sh_mvp[16];
-                    Mat4MulColMajor(g_uniforms.uShadowMatrix, g_uniforms.model, sh_mvp);
-                    UniPut(vimg, vp.uShadowMatrix, 16, sh_mvp);
-                }
-            }
-
-            UniPut(vimg, vp.uFog, 4, g_uniforms.uFog);
-            const int n_par = g_lights.uParCount[0] > 3 ? 3 : (g_lights.uParCount[0] < 0 ? 0 : g_lights.uParCount[0]);
-            const int n_pt = g_lights.uPointCount[0] > 3 ? 3 : (g_lights.uPointCount[0] < 0 ? 0 : g_lights.uPointCount[0]);
-            float counts[4] = {(float)n_par, (float)n_pt, shadow_recv ? 1.0f : 0.0f, 0.0f};
-            UniPut(vimg, vp.uLightCounts, 4, counts);
-            if (!lights_same)
-                UniPut(vimg, vp.uAmbient, 4, g_lights.uAmbient);
-            if (n_par > 0 && !lights_same)
-            {
-                const unsigned int nc = (unsigned int)(n_par * 4);
-                UniPut(vimg, vp.uParDir, nc, &g_lights.uParDir[0][0]);
-                UniPut(vimg, vp.uParDiffuse, nc, &g_lights.uParDiffuse[0][0]);
-                UniPut(vimg, vp.uParSpecular, nc, &g_lights.uParSpecular[0][0]);
-                UniPut(vimg, vp.uParHalfway, nc, &g_lights.uParHalfway[0][0]);
-            }
-            if (n_pt > 0 && !lights_same)
-            {
-                const unsigned int nc = (unsigned int)(n_pt * 4);
-                UniPut(vimg, vp.uPointPos, nc, &g_lights.uPointPos[0][0]);
-                UniPut(vimg, vp.uPointDiffuse, nc, &g_lights.uPointDiffuse[0][0]);
-                UniPut(vimg, vp.uPointSpecular, nc, &g_lights.uPointSpecular[0][0]);
-                UniPut(vimg, vp.uPointPower, nc, &g_lights.uPointPower[0][0]);
-            }
-        }
-        else if (vs == VS_BBOX)
-        {
-            if (!mats_same)
-            {
-                UniPut(vimg, vp.uModel, 16, g_uniforms.model);
-                UniPut(vimg, vp.uView, 16, g_uniforms.view);
-                UniPut(vimg, vp.uProjection, 16, g_uniforms.projection);
-            }
-            UniPut(vimg, vp.uColor, 4, g_uniforms.uColor);
-        }
-        else if (vs == VS_SHADOW_SIL)
-        {
-            if (!mats_same)
-                UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
-        }
-        else if (vs == VS_SHADOW_RECV)
-        {
-            if (!mats_same)
-            {
-                UniPut(vimg, vp.uModel, 16, g_uniforms.model);
-                UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
-                UniPut(vimg, vp.uShadowMatrix, 16, g_uniforms.uShadowMatrix);
-            }
-        }
-        if (!lights_same || !mats_same)
-        {
-            vimg.gens_valid = true;
-            vimg.lights_gen = g_lights_gen;
-            vimg.matrices_gen = g_matrices_gen;
-            vimg.matrices_shadow_recv = shadow_recv;
-        }
-        UniCommit(vimg, false);
-    }
-
-    UniformImage *fu = nullptr;
-    if (fs != FS_SHADOW_SIL && fs != FS_SPRITE_ALPHA && fs != FS_SPRITE_FAST && fs != FS_POSTPROCESS_FAST)
-    {
-        fu = &g_fs_uni[fs];
-        if (!fu->inited)
-            InitUniformImage(*fu, g_fs_progs[fs].program);
-        if (fu->size == 0)
-            fu = nullptr;
-    }
-    if (fu)
-    {
-        UniformImage &fimg = *fu;
-        const FsParams &fp = g_fs_params[fs];
-        float fa[4] = {g_state.fixed_alpha, 0.0f, 0.0f, 0.0f};
-        /* The packed spot data is a pure function of the spots pointer and,
-         * for the cached pack, its generation: while both match the last
-         * full put, every spot UniPut would compare equal. */
-        const uint32_t spots_gen = (&spots == &g_cached_spots) ? g_cached_spots_gen : 0U;
-        const bool spots_same = fimg.gens_valid && fimg.spots == &spots && fimg.spots_gen == spots_gen;
-
-        if (fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_CUTOUT_FAST)
-        {
-            /* Packed B&W + material alpha for the fast path: .x=uFlags2[0],
-             * .y=uFlags3[0], .z=uMaterialAlpha[0], .w=0. */
-            float bwa[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags3[0],
-                            g_lights.uMaterialAlpha[0], 0.0f};
-            UniPut(fimg, fp.uFog, 4, g_uniforms.uFog);
-            UniPut(fimg, fp.uFogColor, 4, g_uniforms.uFogColor);
-            UniPut(fimg, fp.uBwAlpha, 4, bwa);
-        }
-        else if (fs == FS_MESH_OPAQUE_SPOT1 || fs == FS_MESH_CUTOUT_SPOT1)
-        {
-            float bwa[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags3[0],
-                            g_lights.uMaterialAlpha[0], 0.0f};
-            UniPut(fimg, fp.uFog, 4, g_uniforms.uFog);
-            UniPut(fimg, fp.uFogColor, 4, g_uniforms.uFogColor);
-            UniPut(fimg, fp.uBwAlpha, 4, bwa);
-            if (!spots_same)
-            {
-                UniPut(fimg, fp.uSpot0Pos, 4, spots.pos[0]);
-                UniPut(fimg, fp.uSpot0Dir, 4, spots.dir[0]);
-                UniPut(fimg, fp.uSpot0Diff, 4, spots.diff[0]);
-                UniPut(fimg, fp.uSpot0Spec, 4, spots.spec[0]);
-                UniPut(fimg, fp.uSpot0Pow, 4, spots.pow[0]);
-                UniPut(fimg, fp.uSpot0Int, 4, spots.intens[0]);
-            }
-        }
-        else if (fs == FS_MESH_OPAQUE_SPOT || fs == FS_MESH_CUTOUT_SPOT)
-        {
-            float f2[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags2[1], (float)g_uniforms.uFlags2[2], (float)g_uniforms.uFlags2[3]};
-            float f3[4] = {(float)g_uniforms.uFlags3[0], (float)g_uniforms.uFlags3[1], (float)g_uniforms.uFlags3[2], (float)g_uniforms.uFlags3[3]};
-            UniPut(fimg, fp.uFog, 4, g_uniforms.uFog);
-            UniPut(fimg, fp.uFogColor, 4, g_uniforms.uFogColor);
-            UniPut(fimg, fp.uFlags2, 4, f2);
-            UniPut(fimg, fp.uFlags3, 4, f3);
-            UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
-            float scnt[4] = {(float)spots.count, 0.0f, 0.0f, 0.0f};
-            UniPut(fimg, fp.uSpotCount, 4, scnt);
-            if (spots.count > 0 && !spots_same)
-            {
-                const unsigned int nc = (unsigned int)(spots.count * 4);
-                UniPut(fimg, fp.uSpotPos, nc, &spots.pos[0][0]);
-                UniPut(fimg, fp.uSpotDir, nc, &spots.dir[0][0]);
-                UniPut(fimg, fp.uSpotDiff, nc, &spots.diff[0][0]);
-                UniPut(fimg, fp.uSpotSpec, nc, &spots.spec[0][0]);
-                UniPut(fimg, fp.uSpotPow, nc, &spots.pow[0][0]);
-                UniPut(fimg, fp.uSpotInt, nc, &spots.intens[0][0]);
-            }
-        }
-        else if (fs == FS_MESH_OPAQUE || fs == FS_MESH_CUTOUT)
-        {
-            float f0[4] = {(float)g_uniforms.uFlags0[0], (float)g_uniforms.uFlags0[1], (float)g_uniforms.uFlags0[2], (float)g_uniforms.uFlags0[3]};
-            float f1[4] = {(float)g_uniforms.uFlags1[0], (float)g_uniforms.uFlags1[1], (float)g_uniforms.uFlags1[2], (float)g_uniforms.uFlags1[3]};
-            float f2[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags2[1], (float)g_uniforms.uFlags2[2], (float)g_uniforms.uFlags2[3]};
-            float f3[4] = {(float)g_uniforms.uFlags3[0], (float)g_uniforms.uFlags3[1], (float)g_uniforms.uFlags3[2], (float)g_uniforms.uFlags3[3]};
-            UniPut(fimg, fp.uFog, 4, g_uniforms.uFog);
-            UniPut(fimg, fp.uFogColor, 4, g_uniforms.uFogColor);
-            UniPut(fimg, fp.uParams0, 4, g_uniforms.uParams0);
-            UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
-            UniPut(fimg, fp.uFlags0, 4, f0);
-            UniPut(fimg, fp.uFlags1, 4, f1);
-            UniPut(fimg, fp.uFlags2, 4, f2);
-            UniPut(fimg, fp.uFlags3, 4, f3);
-            UniPut(fimg, fp.uFixedAlpha, 4, fa);
-
-            float scnt[4] = {(float)spots.count, 0.0f, 0.0f, 0.0f};
-            UniPut(fimg, fp.uSpotCount, 4, scnt);
-            if (spots.count > 0 && !spots_same)
-            {
-                const unsigned int nc = (unsigned int)(spots.count * 4);
-                UniPut(fimg, fp.uSpotPos, nc, &spots.pos[0][0]);
-                UniPut(fimg, fp.uSpotDir, nc, &spots.dir[0][0]);
-                UniPut(fimg, fp.uSpotDiff, nc, &spots.diff[0][0]);
-                UniPut(fimg, fp.uSpotSpec, nc, &spots.spec[0][0]);
-                UniPut(fimg, fp.uSpotPow, nc, &spots.pow[0][0]);
-                UniPut(fimg, fp.uSpotInt, nc, &spots.intens[0][0]);
-            }
-        }
-        else if (fs == FS_MESH_SHADOW_CASTER)
-        {
-            UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
-        }
-        else if (fs == FS_MESH_MIRROR)
-        {
-            const float phys_rs[4] = {(float)g_target_w, (float)g_target_h, 0.0f, 0.0f};
-            UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
-            UniPut(fimg, fp.uRenderSize, 4, phys_rs);
-        }
-        else if (fs == FS_HEAT_HAZE)
-        {
-            const float phys_rs[4] = {(float)g_target_w, (float)g_target_h, 0.0f, 0.0f};
-            float f2[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags2[1], (float)g_uniforms.uFlags2[2], (float)g_uniforms.uFlags2[3]};
-            UniPut(fimg, fp.uRenderSize, 4, phys_rs);
-            UniPut(fimg, fp.uFramebufferUvOffset, 4, g_uniforms.uFramebufferUvOffset);
-            UniPut(fimg, fp.uFramebufferUvScale, 4, g_uniforms.uFramebufferUvScale);
-            UniPut(fimg, fp.uFramebufferContentUvMax, 4, g_uniforms.uFramebufferContentUvMax);
-            UniPut(fimg, fp.uFlags2, 4, f2);
-        }
-        else if (fs == FS_FINDER_BLUR)
-        {
-            const float phys_rs[4] = {(float)g_target_w, (float)g_target_h, 0.0f, 0.0f};
-            UniPut(fimg, fp.uRenderSize, 4, phys_rs);
-        }
-        else if (fs == FS_SPRITE)
-        {
-            float pf[4] = {(float)g_uniforms.uPadFlags[0], (float)g_uniforms.uPadFlags[1], (float)g_uniforms.uPadFlags[2], (float)g_uniforms.uPadFlags[3]};
-            UniPut(fimg, fp.uTextureSize, 4, g_uniforms.uTextureSize);
-            UniPut(fimg, fp.uParams1, 4, g_uniforms.uParams1);
-            UniPut(fimg, fp.uPadFlags, 4, pf);
-            UniPut(fimg, fp.uFixedAlpha, 4, fa);
-        }
-        else if (fs == FS_UNTEX)
-        {
-            UniPut(fimg, fp.uFixedAlpha, 4, fa);
-        }
-        else if (fs == FS_SHADOW_RECV)
-        {
-            UniPut(fimg, fp.uParams0, 4, g_uniforms.uParams0);
-        }
-        else if (fs == FS_POSTPROCESS)
-        {
-            float f2[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags2[1], (float)g_uniforms.uFlags2[2], (float)g_uniforms.uFlags2[3]};
-            float pf[4] = {(float)g_uniforms.uPadFlags[0], (float)g_uniforms.uPadFlags[1], (float)g_uniforms.uPadFlags[2], (float)g_uniforms.uPadFlags[3]};
-            UniPut(fimg, fp.uTextureSize, 4, g_uniforms.uTextureSize);
-            UniPut(fimg, fp.uPhotoNegativeContentRect, 4, g_uniforms.uPhotoNegativeContentRect);
-            UniPut(fimg, fp.uPhotoNegativeRect, 4, g_uniforms.uPhotoNegativeRect);
-            UniPut(fimg, fp.uParams0, 4, g_uniforms.uParams0);
-            UniPut(fimg, fp.uParams1, 4, g_uniforms.uParams1);
-            UniPut(fimg, fp.uPs2Feedback, 4, g_uniforms.uPs2Feedback);
-            UniPut(fimg, fp.uScreenNegative, 4, g_uniforms.uScreenNegative);
-            UniPut(fimg, fp.uFlags2, 4, f2);
-            UniPut(fimg, fp.uPadFlags, 4, pf);
-            static int s_logged_pp = 0;
-            if (s_logged_pp < 2 && (g_frame_index == 600 || g_frame_index == 2200))
-            {
-                ++s_logged_pp;
-                MikuPan_DiagLog("pp frame=%u br=%.2f gam=%.2f con=%.2f fb_en=%d fb=(%.2f,%.2f,%.2f,%.2f)",
-                                (unsigned)g_frame_index,
-                                g_uniforms.uParams0[2], g_uniforms.uParams0[3], g_uniforms.uParams1[2],
-                                g_uniforms.uPadFlags[0],
-                                g_uniforms.uPs2Feedback[0], g_uniforms.uPs2Feedback[1],
-                                g_uniforms.uPs2Feedback[2], g_uniforms.uPs2Feedback[3]);
-            }
-        }
-        if (!spots_same)
-        {
-            fimg.gens_valid = true;
-            fimg.spots = &spots;
-            fimg.spots_gen = spots_gen;
-        }
-        UniCommit(fimg, true);
-    }
-}
-
-static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_vao)
-{
-    if (!g_gxm_inited || !g_shaders_loaded || g_bound_vao == 0 || g_bound_vao >= kMaxVaos || !g_vaos[g_bound_vao].used)
-        return false;
-#ifdef MIKUPAN_VITA_PERF_PROFILE
-    bool scene_ok;
-    if (!g_in_scene || g_pending_clear_color || g_pending_clear_depth)
-    {
-        const uint64_t st0 = SDL_GetPerformanceCounter();
-        scene_ok = BeginActiveScene();
-        PerfAddTicks(g_perf.draw_prep_scene_ticks, st0, SDL_GetPerformanceCounter());
-    }
-    else
-    {
-        scene_ok = BeginActiveScene();
-    }
-#else
-    const bool scene_ok = BeginActiveScene();
-#endif
-    if (!scene_ok)
-        return false;
-
-    VaoEntry *vao = &g_vaos[g_bound_vao];
-    GxmVsId vs;
-    GxmFsId fs;
-    const PackedSpots *spots = &g_no_spots;
-    SelectPrograms(&vs, &fs, &spots);
-
-    /* The desktop mesh shader discards every fragment with
-     * tex.a * materialAlpha <= 1/255 before any GS FIX alpha applies, so a
-     * fully faded model draws no colour and writes no depth. The material
-     * alpha is uniform for the draw: skip it outright. */
-    if (IsMeshFragmentProgram(fs) && g_lights.uMaterialAlpha[0] <= (1.0f / 255.0f))
-        return false;
-
-    if (fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_OPAQUE_SPOT1 || fs == FS_MESH_OPAQUE_SPOT) ++g_perf.opaque_fast_draws;
-    else if (fs == FS_MESH_OPAQUE) ++g_perf.opaque_draws;
-    else if (fs == FS_MESH_CUTOUT_FAST || fs == FS_MESH_CUTOUT_SPOT1 || fs == FS_MESH_CUTOUT_SPOT || fs == FS_MESH_CUTOUT) ++g_perf.cutout_draws;
-    else if (fs == FS_SPRITE_FAST || fs == FS_SPRITE || fs == FS_SPRITE_ALPHA || fs == FS_UNTEX || fs == FS_HEAT_HAZE || fs == FS_FINDER_BLUR) ++g_perf.sprite_draws;
-    else ++g_perf.other_draws;
-    if (spots->count > 0) ++g_perf.spot_draws;
-    if (MikuPan_IsMirrorReflectionPass()) ++g_perf.mirror_draws;
-
-    SceGxmVertexProgram *vp = GetOrCreateVertexProgram(vs, vao->pipeline_type);
-    int eff_blend = g_state.blend_enabled;
-    if (fs == FS_POSTPROCESS_FAST || fs == FS_POSTPROCESS)
-    {
-        /* The postprocess quad covers the whole output. Desktop blends it,
-         * but its scene alpha stays 1 (alpha blend ONE, 1-SRC_ALPHA on a
-         * target cleared to 1). Here unblended opaque meshes can leave scene
-         * alpha < 1, so draw both variants unblended or non-default
-         * brightness/gamma/feedback would darken those pixels. */
-        eff_blend = 0;
-    }
-    else if (fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_OPAQUE_SPOT1 || fs == FS_MESH_OPAQUE_SPOT || fs == FS_MESH_OPAQUE)
-    {
-        if (MeshBlendIsNoop(false))
-            eff_blend = 0;
-    }
-    else if (fs == FS_MESH_CUTOUT_FAST || fs == FS_MESH_CUTOUT_SPOT1 || fs == FS_MESH_CUTOUT_SPOT || fs == FS_MESH_CUTOUT)
-    {
-        if (MeshBlendIsNoop(true))
-            eff_blend = 0;
-    }
-    SceGxmFragmentProgram *fp = GetOrCreateFragmentProgram(
-        fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
-    if (!vp || !fp)
-        return false;
-
-    for (unsigned int s = 0; s < vao->num_buffers && s < 4; ++s)
-    {
-        unsigned int bid = vao->buffers[s];
-        void *stream_ptr = nullptr;
-        if (bid > 0 && bid < kMaxBuffers && g_buffers[bid].used)
-            stream_ptr = g_buffers[bid].data;
-        if (!stream_ptr)
-        {
-            if (s == 0 || !g_zero_stream)
-                return false;
-            stream_ptr = g_zero_stream;
-        }
-        if (g_dc.streams[s] != stream_ptr)
-        {
-            sceGxmSetVertexStream(g_ctx, s, stream_ptr);
-            g_dc.streams[s] = stream_ptr;
-        }
-    }
-
     /* Cull mode (empirically verified on Vita hardware): SCE_GXM_CULL_CW culls back faces. */
     SceGxmCullMode cm = SCE_GXM_CULL_NONE;
     if (g_state.cull_mode == 1)
@@ -2690,6 +3889,955 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
             sceGxmSetFrontDepthBias(g_ctx, 0, 0);
         g_dc.depth_bias = dbias;
     }
+    g_dc.raster_has_depth = (int)g_target_has_depth;
+}
+
+// Project additive RGB terms only when writing a changed uniform image.
+// Keep alpha, directions, powers, g_lights and packed spot data untouched.
+static void PutMeshRgb(UniformImage &image, const GxmUniformParam &param,
+                       unsigned count, const float *source)
+{
+    if (!param.p) return;
+    if (!image.mono_lights)
+        return UniPut(image, param, count, source);
+    float gray[12];
+    for (unsigned i = 0; i < count; i += 4)
+    {
+        gray[i] = gray[i + 1] = gray[i + 2] = MonoValue(source + i);
+        gray[i + 3] = source[i + 3];
+    }
+    UniPut(image, param, count, gray);
+}
+
+/* Mesh uniform preparation. Keep the larger material updates and
+ * unrelated passes out of the repeated-draw path on Cortex-A9. */
+[[gnu::noinline]] static void UploadMeshLights(UniformImage &vimg, const VsParams &vp,
+                                              bool shadow_recv, bool lights_same)
+{
+    const int n_par = g_lights.uParCount[0] > 3 ? 3 : (g_lights.uParCount[0] < 0 ? 0 : g_lights.uParCount[0]);
+    const int n_pt = g_lights.uPointCount[0] > 3 ? 3 : (g_lights.uPointCount[0] < 0 ? 0 : g_lights.uPointCount[0]);
+    float counts[4] = {(float)n_par, (float)n_pt, shadow_recv ? 1.0f : 0.0f, 0.0f};
+    UniPut(vimg, vp.uLightCounts, 4, counts);
+    if (!lights_same)
+        PutMeshRgb(vimg, vp.uAmbient, 4, g_lights.uAmbient);
+    if (n_par > 0 && !lights_same)
+    {
+        const unsigned int nc = (unsigned int)(n_par * 4);
+        UniPut(vimg, vp.uParDir, nc, &g_lights.uParDir[0][0]);
+        PutMeshRgb(vimg, vp.uParDiffuse, nc, &g_lights.uParDiffuse[0][0]);
+        PutMeshRgb(vimg, vp.uParSpecular, nc, &g_lights.uParSpecular[0][0]);
+        UniPut(vimg, vp.uParHalfway, nc, &g_lights.uParHalfway[0][0]);
+    }
+    if (n_pt > 0 && !lights_same)
+    {
+        const unsigned int nc = (unsigned int)(n_pt * 4);
+        UniPut(vimg, vp.uPointPos, nc, &g_lights.uPointPos[0][0]);
+        PutMeshRgb(vimg, vp.uPointDiffuse, nc, &g_lights.uPointDiffuse[0][0]);
+        PutMeshRgb(vimg, vp.uPointSpecular, nc, &g_lights.uPointSpecular[0][0]);
+        UniPut(vimg, vp.uPointPower, nc, &g_lights.uPointPower[0][0]);
+    }
+}
+
+[[gnu::noinline]] static void UploadOneOrTwoSpots(UniformImage &fimg, const FsParams &fp,
+                                                  const PackedSpots &spots, bool spot1)
+{
+    if (spot1)
+    {
+        UniPut(fimg, fp.uSpot0Pos, 4, spots.pos[0]);
+        UniPut(fimg, fp.uSpot0Dir, 4, spots.dir[0]);
+        PutMeshRgb(fimg, fp.uSpot0Diff, 4, spots.diff[0]);
+        PutMeshRgb(fimg, fp.uSpot0Spec, 4, spots.spec[0]);
+        UniPut(fimg, fp.uSpot0Pow, 4, spots.pow[0]);
+        UniPut(fimg, fp.uSpot0Int, 4, spots.intens[0]);
+    }
+    else
+    {
+        const float params[8] = {
+            spots.intens[0][0], spots.intens[0][1], spots.pow[0][0], 0.0f,
+            spots.intens[1][0], spots.intens[1][1], spots.pow[1][0], 0.0f
+        };
+        UniPut(fimg, fp.uSpotPos, 8, &spots.pos[0][0]);
+        UniPut(fimg, fp.uSpotDir, 8, &spots.dir[0][0]);
+        PutMeshRgb(fimg, fp.uSpotDiff, 8, &spots.diff[0][0]);
+        PutMeshRgb(fimg, fp.uSpotSpec, 8, &spots.spec[0][0]);
+        UniPut(fimg, fp.uSpotInt, 8, params);
+    }
+}
+
+/* Three spots share the two-spot packing: uSpotInt[i].xyz is
+ * (cut, gain, power) with the gain already clamped and the power already in
+ * range, so the fragment programs need no uSpotPow array and no max(). The su
+ * variants also read uSpotSpec; the du ones do not declare it, and UniPut
+ * skips the parameter when the program has no such uniform. */
+[[gnu::noinline]] static void UploadThreeSpots(UniformImage &fimg, const FsParams &fp,
+                                               const PackedSpots &spots)
+{
+    const float params[12] = {
+        spots.intens[0][0], spots.intens[0][1], spots.pow[0][0], 0.0f,
+        spots.intens[1][0], spots.intens[1][1], spots.pow[1][0], 0.0f,
+        spots.intens[2][0], spots.intens[2][1], spots.pow[2][0], 0.0f
+    };
+    UniPut(fimg, fp.uSpotPos, 12, &spots.pos[0][0]);
+    UniPut(fimg, fp.uSpotDir, 12, &spots.dir[0][0]);
+    PutMeshRgb(fimg, fp.uSpotDiff, 12, &spots.diff[0][0]);
+    PutMeshRgb(fimg, fp.uSpotSpec, 12, &spots.spec[0][0]);
+    UniPut(fimg, fp.uSpotInt, 12, params);
+}
+
+[[gnu::noinline]] static void UploadOtherFragmentUniforms(
+    UniformImage &fimg, const FsParams &fp, GxmFsId fs, const PackedSpots &spots,
+    bool spots_same, const float *solid_color)
+{
+    float fa[4] = {g_state.fixed_alpha, 0.0f, 0.0f, 0.0f};
+    /* The packed spot data is a pure function of the spots pointer and,
+     * for the cached pack, its generation: while both match the last
+     * full put, every spot UniPut would compare equal. */
+    const bool generic_spot = fs == FS_MESH_OPAQUE_SPOT || fs == FS_MESH_CUTOUT_SPOT;
+    if (generic_spot || fs == FS_MESH_OPAQUE || fs == FS_MESH_CUTOUT)
+    {
+        if (!fimg.gens_valid || fimg.fog_gen != g_fog_gen)
+        {
+            UniPut(fimg, fp.uFog, 4, g_uniforms.uFog);
+            UniPut(fimg, fp.uFogColor, 4, g_uniforms.uFogColor);
+            fimg.fog_gen = g_fog_gen;
+        }
+        if (!generic_spot)
+        {
+            float f0[4] = {(float)g_uniforms.uFlags0[0], (float)g_uniforms.uFlags0[1], (float)g_uniforms.uFlags0[2], (float)g_uniforms.uFlags0[3]};
+            float f1[4] = {(float)g_uniforms.uFlags1[0], (float)g_uniforms.uFlags1[1], (float)g_uniforms.uFlags1[2], (float)g_uniforms.uFlags1[3]};
+            UniPut(fimg, fp.uParams0, 4, g_uniforms.uParams0);
+            UniPut(fimg, fp.uFlags0, 4, f0);
+            UniPut(fimg, fp.uFlags1, 4, f1);
+            UniPut(fimg, fp.uFixedAlpha, 4, fa);
+        }
+        // Other lanes of uFlags2 can change independently of g_surface_gen.
+        float f2[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags2[1], (float)g_uniforms.uFlags2[2], (float)g_uniforms.uFlags2[3]};
+        float f3[4] = {(float)g_uniforms.uFlags3[0], (float)g_uniforms.uFlags3[1], (float)g_uniforms.uFlags3[2], (float)g_uniforms.uFlags3[3]};
+        if (!fimg.gens_valid || fimg.surface_gen != g_surface_gen)
+        {
+            UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
+            fimg.surface_gen = g_surface_gen;
+        }
+        UniPut(fimg, fp.uFlags2, 4, f2);
+        UniPut(fimg, fp.uFlags3, 4, f3);
+
+        if (spots_same)
+            return;
+        float scnt[4] = {(float)spots.count, 0.0f, 0.0f, 0.0f};
+        UniPut(fimg, fp.uSpotCount, 4, scnt);
+        if (spots.count > 0)
+        {
+            const unsigned int nc = (unsigned int)(spots.count * 4);
+            UniPut(fimg, fp.uSpotPos, nc, &spots.pos[0][0]);
+            UniPut(fimg, fp.uSpotDir, nc, &spots.dir[0][0]);
+            UniPut(fimg, fp.uSpotDiff, nc, &spots.diff[0][0]);
+            UniPut(fimg, fp.uSpotSpec, nc, &spots.spec[0][0]);
+            UniPut(fimg, fp.uSpotPow, nc, &spots.pow[0][0]);
+            UniPut(fimg, fp.uSpotInt, nc, &spots.intens[0][0]);
+        }
+    }
+    else if (fs == FS_MESH_SHADOW_CASTER)
+    {
+        UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
+    }
+    else if (fs == FS_MESH_MIRROR)
+    {
+        const float phys_rs[4] = {(float)g_target_w, (float)g_target_h, 0.0f, 0.0f};
+        UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
+        UniPut(fimg, fp.uRenderSize, 4, phys_rs);
+    }
+    else if (fs == FS_HEAT_HAZE || IsHeatVariant(fs))
+    {
+        const float phys_rs[4] = {(float)g_target_w, (float)g_target_h, 0.0f, 0.0f};
+        float f2[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags2[1], (float)g_uniforms.uFlags2[2], (float)g_uniforms.uFlags2[3]};
+        UniPut(fimg, fp.uRenderSize, 4, phys_rs);
+        UniPut(fimg, fp.uFramebufferUvOffset, 4, g_uniforms.uFramebufferUvOffset);
+        UniPut(fimg, fp.uFramebufferUvScale, 4, g_uniforms.uFramebufferUvScale);
+        UniPut(fimg, fp.uFramebufferContentUvMax, 4, g_uniforms.uFramebufferContentUvMax);
+        UniPut(fimg, fp.uFlags2, 4, f2);
+    }
+    else if (fs == FS_FINDER_BLUR || fs == FS_FINDER_BLUR_COMPOSITE)
+    {
+        const float phys_rs[4] = {(float)g_target_w, (float)g_target_h, 0.0f, 0.0f};
+        UniPut(fimg, fp.uRenderSize, 4, phys_rs);
+    }
+    else if (fs == FS_MOVIE_YUV)
+    {
+        UniPut(fimg, fp.uMovieYuv, 4, g_movie_yuv);
+        UniPut(fimg, fp.uMovieYuvCoef, 4, g_movie_yuv_coef);
+    }
+    else if (fs == FS_SPRITE)
+    {
+        float pf[4] = {(float)g_uniforms.uPadFlags[0], (float)g_uniforms.uPadFlags[1], (float)g_uniforms.uPadFlags[2], (float)g_uniforms.uPadFlags[3]};
+        UniPut(fimg, fp.uTextureSize, 4, g_uniforms.uTextureSize);
+        UniPut(fimg, fp.uParams1, 4, g_uniforms.uParams1);
+        UniPut(fimg, fp.uPadFlags, 4, pf);
+        UniPut(fimg, fp.uFixedAlpha, 4, fa);
+    }
+    else if (fs == FS_CLEAR)
+    {
+        UniPut(fimg, fp.uClearColor, 4, solid_color);
+    }
+    else if (fs == FS_UNTEX)
+    {
+        UniPut(fimg, fp.uFixedAlpha, 4, fa);
+    }
+    else if (fs == FS_SHADOW_RECV)
+    {
+        UniPut(fimg, fp.uParams0, 4, g_uniforms.uParams0);
+    }
+    else if (fs == FS_POSTPROCESS_NEGATIVE)
+    {
+        UniPut(fimg, fp.uScreenNegative, 4, g_uniforms.uScreenNegative);
+    }
+    else if (fs == FS_POSTPROCESS_BAND)
+    {
+        UniPut(fimg, fp.uPhotoNegativeContentRect, 4, g_uniforms.uPhotoNegativeContentRect);
+    }
+    else if (fs == FS_POSTPROCESS)
+    {
+        float f2[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags2[1], (float)g_uniforms.uFlags2[2], (float)g_uniforms.uFlags2[3]};
+        float pf[4] = {(float)g_uniforms.uPadFlags[0], (float)g_uniforms.uPadFlags[1], (float)g_uniforms.uPadFlags[2], (float)g_uniforms.uPadFlags[3]};
+        UniPut(fimg, fp.uTextureSize, 4, g_uniforms.uTextureSize);
+        UniPut(fimg, fp.uPhotoNegativeContentRect, 4, g_uniforms.uPhotoNegativeContentRect);
+        UniPut(fimg, fp.uPhotoNegativeRect, 4, g_uniforms.uPhotoNegativeRect);
+        UniPut(fimg, fp.uParams0, 4, g_uniforms.uParams0);
+        UniPut(fimg, fp.uParams1, 4, g_uniforms.uParams1);
+        UniPut(fimg, fp.uPs2Feedback, 4, g_uniforms.uPs2Feedback);
+        UniPut(fimg, fp.uScreenNegative, 4, g_uniforms.uScreenNegative);
+        UniPut(fimg, fp.uFlags2, 4, f2);
+        UniPut(fimg, fp.uPadFlags, 4, pf);
+        static int s_logged_pp = 0;
+        if (s_logged_pp < 2 && (g_frame_index == 600 || g_frame_index == 2200))
+        {
+            ++s_logged_pp;
+            MikuPan_DiagLog("pp frame=%u br=%.2f gam=%.2f con=%.2f fb_en=%d fb=(%.2f,%.2f,%.2f,%.2f)",
+                            (unsigned)g_frame_index,
+                            g_uniforms.uParams0[2], g_uniforms.uParams0[3], g_uniforms.uParams1[2],
+                            g_uniforms.uPadFlags[0],
+                            g_uniforms.uPs2Feedback[0], g_uniforms.uPs2Feedback[1],
+                            g_uniforms.uPs2Feedback[2], g_uniforms.uPs2Feedback[3]);
+        }
+    }
+    else if (fs == FS_POSTPROCESS_GRADE)
+    {
+        /* postprocess_f.cg skips the contrast step when it is 1 and the gamma
+         * step when it is 1. Both are draw constants, so decide them here and
+         * fold the brightness multiply, the contrast scale and the inverse
+         * gamma into one float4: the fragment program is then one
+         * multiply-add and a pow(), with no compare, divide or branch. */
+        const bool contrast_on = fabsf(g_uniforms.uParams1[2] - 1.0f) > 0.005f;
+        const bool gamma_on = fabsf(g_uniforms.uParams0[3] - 1.0f) > 0.005f;
+        const float contrast = contrast_on ? (g_uniforms.uParams1[2] > 0.0f ? g_uniforms.uParams1[2] : 0.0f) : 1.0f;
+        const float grade[4] = {
+            g_uniforms.uParams0[2] * contrast,
+            0.5f - 0.5f * contrast,
+            gamma_on ? 1.0f / (g_uniforms.uParams0[3] > 0.01f ? g_uniforms.uParams0[3] : 0.01f) : 1.0f,
+            0.0f
+        };
+        UniPut(fimg, fp.uGrade, 4, grade);
+    }
+}
+
+[[gnu::noinline]] static bool UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots,
+                                                const float *solid_color, const MonoDraw &mono)
+{
+    const bool shadow_recv = (g_uniforms.uFlags1[1] == 1);
+    UniformImage *vu = nullptr;
+    if (vs != VS_SPRITE && vs != VS_UNTEX)
+    {
+        vu = &g_vs_uni[vs];
+        if (!vu->inited && !InitUniformImage(*vu, g_vs_progs[vs].program))
+            return false;
+        if (vu->size == 0)
+            vu = nullptr;
+    }
+    if (vu)
+    {
+        UniformImage &vimg = *vu;
+        const VsParams &vp = g_vs_params[vs];
+        /* Matrix and light parameters skip their UniPut calls while the
+         * image already holds what those calls would compare against: same
+         * matrix setter generation (and shadow_recv, which picks the shadow
+         * matrix put) or same light generation since the last full put. */
+        const bool mats_same = vimg.gens_valid && vimg.matrices_gen == g_matrices_gen &&
+                               vimg.matrices_shadow_recv == shadow_recv;
+        const bool lights_same = vimg.gens_valid && vimg.lights_gen == g_lights_gen &&
+                                 vimg.mono_lights == mono.lights;
+        vimg.mono_lights = mono.lights;
+        const auto matrix_same = [&vimg](GxmMatrixTrack track) {
+            return vimg.gens_valid && vimg.matrix_gen[track] == g_matrix_gen[track];
+        };
+        if (IsMeshVS(vs))
+        {
+            if (mats_same)
+            {
+                /* Nothing to put: see mats_same. */
+            }
+            else if (IsWorldSpaceMeshVS(vs))
+            {
+                if (!matrix_same(MTX_VIEW_PROJ))
+                    UniPut(vimg, vp.uMvp, 16, g_uniforms.viewProj);
+                if (!matrix_same(MTX_VIEW))
+                    UniPut(vimg, vp.uView, 16, g_uniforms.view);
+                if (shadow_recv &&
+                    (!matrix_same(MTX_SHADOW) || vimg.matrices_shadow_recv != shadow_recv))
+                    UniPut(vimg, vp.uShadowMatrix, 16, g_uniforms.uShadowMatrix);
+            }
+            else
+            {
+                if (!matrix_same(MTX_MVP))
+                    UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
+                if (!matrix_same(MTX_MODEL_VIEW))
+                    UniPut(vimg, vp.uModelView, 16, g_uniforms.modelView);
+                if (!matrix_same(MTX_NORMAL))
+                    UniPut(vimg, vp.uNormalMat, 12, g_uniforms.normalMatrix);
+                if (shadow_recv &&
+                    (!matrix_same(MTX_SHADOW) || !matrix_same(MTX_MODEL) ||
+                     vimg.matrices_shadow_recv != shadow_recv))
+                {
+                    float sh_mvp[16];
+                    Mat4MulColMajor(g_uniforms.uShadowMatrix, g_uniforms.model, sh_mvp);
+                    UniPut(vimg, vp.uShadowMatrix, 16, sh_mvp);
+                }
+            }
+
+            if (IsSkinVS(vs) && g_skin_palette && g_skin_palette_bones > 0)
+            {
+                const int bones = g_skin_palette_bones < VS_SKIN_MAX_BONES
+                                      ? g_skin_palette_bones
+                                      : VS_SKIN_MAX_BONES;
+                if (!vimg.skin_valid || vimg.skin_hash != g_skin_palette_hash ||
+                    vimg.skin_bones != bones)
+                {
+                    UniPut(vimg, vp.uBoneRows, (unsigned int)(bones * 16),
+                           (const float *)g_skin_palette);
+                    const float skin_params[4] = {(float)(4 * (bones - 1)), 0.0f, 0.0f, 0.0f};
+                    UniPut(vimg, vp.uSkinParams, 4, skin_params);
+                    vimg.skin_valid = true;
+                    vimg.skin_hash = g_skin_palette_hash;
+                    vimg.skin_bones = bones;
+                }
+            }
+
+            if (!vimg.gens_valid || vimg.fog_gen != g_fog_gen)
+            {
+                UniPut(vimg, vp.uFog, 4, g_uniforms.uFog);
+                vimg.fog_gen = g_fog_gen;
+            }
+            if (!lights_same || vimg.matrices_shadow_recv != shadow_recv)
+                UploadMeshLights(vimg, vp, shadow_recv, lights_same);
+        }
+        else if (vs == VS_BBOX)
+        {
+            if (!matrix_same(MTX_MODEL))
+                UniPut(vimg, vp.uModel, 16, g_uniforms.model);
+            if (!matrix_same(MTX_VIEW))
+                UniPut(vimg, vp.uView, 16, g_uniforms.view);
+            if (!matrix_same(MTX_PROJECTION))
+                UniPut(vimg, vp.uProjection, 16, g_uniforms.projection);
+            UniPut(vimg, vp.uColor, 4, g_uniforms.uColor);
+        }
+        else if (vs == VS_SHADOW_SIL)
+        {
+            if (!matrix_same(MTX_MVP))
+                UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
+        }
+        else if (vs == VS_SHADOW_RECV)
+        {
+            if (!matrix_same(MTX_MODEL))
+                UniPut(vimg, vp.uModel, 16, g_uniforms.model);
+            if (!matrix_same(MTX_MVP))
+                UniPut(vimg, vp.uMvp, 16, g_uniforms.mvp);
+            if (!matrix_same(MTX_SHADOW))
+                UniPut(vimg, vp.uShadowMatrix, 16, g_uniforms.uShadowMatrix);
+        }
+        if (!lights_same)
+            vimg.lights_gen = g_lights_gen;
+        if (!mats_same)
+        {
+            vimg.gens_valid = true;
+            vimg.matrices_gen = g_matrices_gen;
+            memcpy(vimg.matrix_gen, g_matrix_gen, sizeof(vimg.matrix_gen));
+            vimg.matrices_shadow_recv = shadow_recv;
+        }
+        if (!UniCommit(vimg, false))
+            return false;
+    }
+
+    UniformImage *fu = nullptr;
+    if (fs != FS_SHADOW_SIL && fs != FS_SPRITE_ALPHA && fs != FS_SPRITE_FAST &&
+        fs != FS_SPRITE_CUTOUT && fs != FS_POSTPROCESS_FAST)
+    {
+        fu = &g_fs_uni[fs];
+        if (!fu->inited && !InitUniformImage(*fu, g_fs_progs[fs].program))
+            return false;
+        if (fu->size == 0)
+            fu = nullptr;
+    }
+    if (fu)
+    {
+        UniformImage &fimg = *fu;
+        const FsParams &fp = g_fs_params[fs];
+        const uint32_t spots_gen = &spots == &g_cached_spots ? g_cached_spots_gen : 0U;
+        const bool lights_same = fimg.mono_lights == mono.lights;
+        const bool spots_same = fimg.gens_valid && lights_same &&
+                                fimg.spots == &spots && fimg.spots_gen == spots_gen;
+        fimg.mono_lights = mono.lights;
+
+        const bool spot1 = fs == FS_MESH_OPAQUE_SPOT1 || fs == FS_MESH_CUTOUT_SPOT1;
+        const bool spot2 = IsSpotPair(fs);
+        const bool spot3 = IsSpotTriple(fs);
+        if (spot1 || spot2 || spot3 || fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_CUTOUT_FAST)
+        {
+            if (!fimg.gens_valid || fimg.fog_gen != g_fog_gen)
+            {
+                UniPut(fimg, fp.uFog, 4, g_uniforms.uFog);
+                UniPut(fimg, fp.uFogColor, 4, g_uniforms.uFogColor);
+                fimg.fog_gen = g_fog_gen;
+            }
+            if (!fimg.gens_valid || fimg.surface_gen != g_surface_gen || !lights_same ||
+                fimg.mono_texel != (mono.sampler != nullptr))
+            {
+                fimg.mono_texel = mono.sampler != nullptr;
+                const float bwa[4] = {mono.lights ? 0.f : (float)g_uniforms.uFlags2[0],
+                                      mono.sampler ? 0.f : (float)g_uniforms.uFlags3[0],
+                                      g_lights.uMaterialAlpha[0], 0.0f};
+                UniPut(fimg, fp.uBwAlpha, 4, bwa);
+                fimg.surface_gen = g_surface_gen;
+            }
+            if (!spots_same && spot3)
+                UploadThreeSpots(fimg, fp, spots);
+            else if (!spots_same && (spot1 || spot2))
+                UploadOneOrTwoSpots(fimg, fp, spots, spot1);
+        }
+        else
+            UploadOtherFragmentUniforms(fimg, fp, fs, spots, spots_same, solid_color);
+
+        if (!spots_same)
+        {
+            fimg.gens_valid = true;
+            fimg.spots = &spots;
+            fimg.spots_gen = spots_gen;
+        }
+        return UniCommit(fimg, true);
+    }
+    return true;
+}
+
+// Specialization is optional. No branch of the general program used below
+// performs point-light work. The fragment program still owns all spotlights.
+static bool g_vertex_variants;
+static bool g_lights_no_par_specular = false;
+static inline bool NoParallelSpecular(int n)
+{
+    static uint32_t generation = UINT32_MAX;
+    if (generation == g_lights_gen)
+        return g_lights_no_par_specular;
+    generation = g_lights_gen;
+    g_lights_no_par_specular = true;
+    for (int i = 0; i != n; ++i)
+    {
+        if (g_lights.uParSpecular[i][0] != 0.0f || g_lights.uParSpecular[i][1] != 0.0f ||
+            g_lights.uParSpecular[i][2] != 0.0f)
+        {
+            g_lights_no_par_specular = false;
+            break;
+        }
+    }
+    return g_lights_no_par_specular;
+}
+static GxmVsId FastMeshVertex(GxmVsId base, GxmFsId fs)
+{
+    if (g_shader_override >= 0 || g_uniforms.uFlags1[0] || g_uniforms.uFlags1[1] ||
+        g_lights.uPointCount[0] != 0)
+        return base;
+    const int n = g_lights.uParCount[0];
+    if (IsSkinVS(base))
+    {
+        if (!g_skin_par_ready || n < 1 || n > 3)
+            return base;
+        return base == VS_MESH_0x2_SKIN ? VS_MESH_0x2_SKIN_PAR : VS_MESH_0xA_SKIN_PAR;
+    }
+    if (!g_vertex_variants || base < VS_MESH_0x2 || base > VS_MESH_0x12)
+        return base;
+    if (n == 0)
+        return base == VS_MESH_0x12 ? VS_MESH_0x12_AMB : base;
+    if (n < 1 || n > 3)
+        return base;
+    const bool flat = fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_CUTOUT_FAST;
+    const bool diffuse = n >= 2 && NoParallelSpecular(n);
+    const int first = flat
+        ? (diffuse ? VS_MESH_0x2_DIFFF : VS_MESH_0x2_PARF)
+        : (diffuse ? VS_MESH_0x2_DIFF : VS_MESH_0x2_PAR);
+    return (GxmVsId)(first + (int)base - VS_MESH_0x2);
+}
+
+// The all-white deformation grid can omit the discard. Preserve both
+// filtered reads and the two half lerps, including their interpolated inputs.
+// Verify the source in cached RAM as it is copied, never read back the ring.
+struct OpaqueHeatGrid {
+    static constexpr unsigned vertices = 33 * 25, indices = 32 * 24 * 6;
+    static constexpr unsigned vertex_bytes = vertices * 12 * sizeof(float);
+    static constexpr unsigned small_vertices = 25 * 17, small_indices = 24 * 16 * 6;
+    static constexpr unsigned small_vertex_bytes = small_vertices * 12 * sizeof(float);
+    const uint8_t *vb = nullptr;
+    const void *ib = nullptr;
+    uint32_t frame = 0;
+    unsigned vertex_count = 0;
+
+    static bool vertexSize(unsigned bytes)
+    {
+        return bytes == vertex_bytes || bytes == small_vertex_bytes;
+    }
+
+    unsigned indexCount() const { return vertex_count == vertices ? indices : small_indices; }
+
+    static bool white(const void *src, unsigned count)
+    {
+        const auto *p = static_cast<const uint8_t *>(src);
+        for (unsigned i = 0; i < count; ++i, p += 12 * sizeof(float))
+        {
+            // Access raw bytes. An unrelated streaming buffer may have the
+            // same length or contain a nonfinite float even under fast-math.
+            uint32_t v[12];
+            memcpy(v, p, sizeof(v));
+            constexpr uint32_t one = 0x3f800000u;
+            if (v[4] != one || v[5] != one || v[6] != one || v[7] != one || v[11] != one)
+                return false;
+            constexpr uint32_t exponent = 0x7f800000u;
+            if ((v[0] & exponent) == exponent || (v[1] & exponent) == exponent ||
+                (v[2] & exponent) == exponent || (v[3] & exponent) == exponent ||
+                (v[8] & exponent) == exponent || (v[9] & exponent) == exponent ||
+                (v[10] & exponent) == exponent)
+                return false;
+        }
+        return true;
+    }
+
+    bool inBounds(const void *src) const
+    {
+        const auto *p = static_cast<const uint8_t *>(src);
+        unsigned invalid = 0;
+        for (unsigned i = 0; i < indexCount(); ++i, p += sizeof(uint16_t))
+        {
+            uint16_t index;
+            memcpy(&index, p, sizeof(index));
+            invalid |= index >= vertex_count;
+        }
+        return invalid == 0;
+    }
+
+    void uploaded(const void *dest, unsigned size, const void *src)
+    {
+        if (vb && !ib && frame == g_frame_index && size == indexCount() * sizeof(uint16_t) &&
+            dest == vb + vertex_count * 12 * sizeof(float) && src && inBounds(src))
+        {
+            ib = dest;
+            return;
+        }
+        vb = nullptr;
+        ib = nullptr;
+        const unsigned count = size == vertex_bytes ? vertices : small_vertices;
+        if (dest && src && vertexSize(size) && g_current_shader == HEAT_HAZE_SHADER &&
+            g_uniforms.uFlags2[3] == 2 && g_heat_ready[FS_HEAT_PAIR] && white(src, count))
+        {
+            vb = static_cast<const uint8_t *>(dest);
+            vertex_count = count;
+            frame = g_frame_index;
+        }
+    }
+
+    bool matches(unsigned vao, bool triangles, int count, bool u16, const void *offset) const
+    {
+        if (!ib || !vb || frame != g_frame_index || !triangles || count != int(indexCount()) ||
+            !u16 || offset || !vao || vao >= kMaxVaos || !g_vaos[vao].used)
+            return false;
+        const unsigned v = g_vaos[vao].buffers[0], i = g_vaos[vao].ibo;
+        return v && v < kMaxBuffers && i && i < kMaxBuffers && g_buffers[v].used &&
+               g_buffers[i].used && g_buffer_data[v] == vb && g_buffer_data[i] == ib;
+    }
+};
+static OpaqueHeatGrid g_opaque_grid;
+
+static GxmFsId HeatProgram(GxmVsId vs, int pipeline, bool white_grid = false)
+{
+    if (vs != VS_SPRITE || pipeline != UV4_COLOUR4_POSITION4 ||
+        g_current_shader != HEAT_HAZE_SHADER || g_shader_override >= 0 ||
+        g_target != MIKUPAN_GPU_TARGET_SCENE || g_target_is_r8 ||
+        g_state.depth_write || !g_state.blend_enabled || !(g_state.fixed_alpha < 0.0f) ||
+        g_state.color_mask != SCE_GXM_COLOR_MASK_ALL || g_uniforms.uFlags2[0] != 0)
+        return FS_HEAT_HAZE;
+
+    const int mode = g_uniforms.uFlags2[3];
+    if (white_grid && mode == 2 &&
+        g_state.blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL && g_state.depth_test &&
+        g_state.depth_func == GL_ALWAYS && g_heat_ready[FS_HEAT_PAIR])
+        return FS_HEAT_PAIR;
+    if (mode == 2 && g_state.blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL &&
+        g_heat_ready[FS_HEAT_DEFORM_COLOR])
+        return FS_HEAT_DEFORM_COLOR;
+    if (mode == 0 && g_state.blend_mode_low == MIKUPAN_GPU_BLEND_ADDITIVE &&
+        g_heat_ready[FS_HEAT_PARTICLE_COLOR])
+        return FS_HEAT_PARTICLE_COLOR;
+    return FS_HEAT_HAZE;
+}
+
+static SceGxmFragmentProgram *FallbackHeat(GxmFsId &fs, GxmVsId vs)
+{
+    g_heat_ready[fs] = false;
+    MikuPan_DiagLog("GXM: heat fallback %s", kFsNames[fs]);
+    fs = FS_HEAT_HAZE;
+    return GetOrCreateFragmentProgram(fs, vs, g_state.blend_enabled,
+                                      g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+}
+
+// Optional fast paths for two four-vertex 2D strips. Inspect the uploaded
+// bytes, not a texture ID, descriptor capacity or remembered colour.
+static const void *PostQuad(int format, unsigned bytes)
+{
+    if (g_shader_override >= 0 || !g_bound_vao || g_bound_vao >= kMaxVaos ||
+        g_target_is_r8 || g_state.depth_test || g_state.depth_write || g_state.cull_mode ||
+        g_state.fill_line || !(g_state.fixed_alpha < 0.f) || !g_state.blend_enabled ||
+        g_state.blend_mode_low != MIKUPAN_GPU_BLEND_NORMAL ||
+        g_state.color_mask != SCE_GXM_COLOR_MASK_ALL || g_scissor_enabled)
+        return nullptr;
+    const auto &v = g_vaos[g_bound_vao];
+    const unsigned id = v.buffers[0];
+    return v.used && v.pipeline_type == format && v.num_buffers == 1 &&
+           id && id < kMaxBuffers && g_buffers[id].used && g_buffers[id].size == bytes
+        ? g_buffer_data[id] : nullptr;
+}
+
+static const void *PositiveBlackFade()
+{
+    if (g_target != MIKUPAN_GPU_TARGET_SCENE ||
+        g_current_shader != UNTEXTURED_COLOURED_SPRITE_SHADER)
+        return nullptr;
+    const void *p = PostQuad(COLOUR4_POSITION4, sizeof(float[4][8]));
+    if (!p) return nullptr;
+
+    uint32_t q[4][8];
+    memcpy(q, p, sizeof(q));
+    for (const auto &v : q)
+    {
+        // Black with one finite positive alpha in [1/256, 1), no GS FIX.
+        // Keep the vertex shader and exact interpolation even for this quad.
+        if (v[0] || v[1] || v[2] || v[3] < 0x3b800000u || v[3] >= 0x3f800000u ||
+            v[3] != q[0][3] || (v[4] & 0x7fffffffu) != 0x3f800000u ||
+            (v[5] & 0x7fffffffu) != 0x3f800000u || v[6] || v[7] != 0x3f800000u)
+            return nullptr;
+    }
+    return p;
+}
+
+/* One scene texel per display pixel: presenting it needs no resampling.
+ * Every non-native 3D Resolution fails this and keeps the general
+ * postprocess path, which is what upscales the smaller scene. */
+static inline bool SceneIsDisplaySized()
+{
+    return g_scene_w == kDispW && g_scene_h == kDispH;
+}
+
+static const void *NativeWhiteWindow()
+{
+    if (g_target != MIKUPAN_GPU_TARGET_WINDOW || g_current_shader != POSTPROCESS_SHADER ||
+        g_target_w != kDispW || g_target_h != kDispH || g_viewport[0] || g_viewport[1] ||
+        g_viewport[2] != kDispW || g_viewport[3] != kDispH || !g_scene_color_id ||
+        g_scene_color_id >= kMaxTextures || g_bound_tex[0] != g_scene_color_id ||
+        !g_textures[g_scene_color_id].used || !g_textures[g_scene_color_id].is_tiled ||
+        g_textures[g_scene_color_id].is_r8 || !SceneIsDisplaySized() ||
+        g_textures[g_scene_color_id].width != kDispW ||
+        g_textures[g_scene_color_id].height != kDispH || g_sampler_nearest_override)
+        return nullptr;
+    constexpr float quad[4][12] = {
+        {0,1,0,0, 1,1,1,1, -1,-1,0,1},
+        {1,1,0,0, 1,1,1,1,  1,-1,0,1},
+        {0,0,0,0, 1,1,1,1, -1, 1,0,1},
+        {1,0,0,0, 1,1,1,1,  1, 1,0,1},
+    };
+    const void *p = PostQuad(UV4_COLOUR4_POSITION4, sizeof(quad));
+    return p && !memcmp(p, quad, sizeof(quad)) ? p : nullptr;
+}
+
+static bool FullStrengthNegative()
+{
+    constexpr float negative[4] = {128.f/255.f, 128.f/255.f, 128.f/255.f, 1.f};
+    return !memcmp(g_uniforms.uScreenNegative, negative, sizeof(negative));
+}
+
+static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_vao,
+                              const float *solid_color = nullptr, bool photo_band = false,
+                              bool white_grid = false, bool verified_window = false)
+{
+    if (!g_gxm_inited || !g_shaders_loaded || g_bound_vao == 0 || g_bound_vao >= kMaxVaos || !g_vaos[g_bound_vao].used)
+        return false;
+#ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+    // Match ApplyRasterState. Setters alone must not end the pass.
+    if (g_grid_readonly_depth && g_state.depth_test && g_state.depth_write && !g_skip_draw)
+        EndGridReadOnlyPass();
+#endif
+#ifdef MIKUPAN_VITA_PERF_PROFILE
+    bool scene_ok;
+    if (!g_in_scene || g_pending_clear_color || g_pending_clear_depth)
+    {
+        const uint64_t st0 = SDL_GetPerformanceCounter();
+        scene_ok = BeginActiveScene();
+        PerfAddTicks(g_perf.draw_prep_scene_ticks, st0, SDL_GetPerformanceCounter());
+    }
+    else
+    {
+        scene_ok = BeginActiveScene();
+    }
+#else
+    const bool scene_ok = BeginActiveScene();
+#endif
+    if (!scene_ok)
+        return false;
+
+    VaoEntry *vao = &g_vaos[g_bound_vao];
+    GxmVsId vs;
+    GxmFsId fs;
+    const PackedSpots *spots = &g_no_spots;
+    MonoDraw mono;
+    SelectPrograms(&vs, &fs, &spots, &mono);
+    const GxmVsId original_vs = vs;
+    const bool opaque_fast = IsOpaqueMeshFastFragmentProgram(fs);
+    const bool cutout = IsCutoutMeshFragmentProgram(fs);
+    bool native_present_1to1 = false;
+    int eff_blend = g_state.blend_enabled;
+    if (!IsMeshVS(vs))
+    {
+        if (photo_band)
+        {
+            if (fs != FS_POSTPROCESS_NEGATIVE || !g_band_ready)
+                return false;
+            fs = FS_POSTPROCESS_BAND;
+        }
+        native_present_1to1 = (vs == VS_SPRITE &&
+            (fs == FS_POSTPROCESS_FAST || fs == FS_POSTPROCESS_GRADE ||
+             fs == FS_POSTPROCESS_NEGATIVE)) && (verified_window || NativeWhiteWindow() != nullptr);
+        if (fs == FS_POSTPROCESS_NEGATIVE && vs == VS_SPRITE &&
+            g_post_ready[FS_POSTPROCESS_INVERT128] && FullStrengthNegative() && native_present_1to1)
+            fs = FS_POSTPROCESS_INVERT128;
+
+        // The mask and additive contrast pass supply the same opaque colour at
+        // every vertex. The clear fragment program writes it without a discard.
+        // Normal blending with alpha exactly one replaces both RGB and A.
+        // Destination-dependent contrast modes must retain their blend.
+        if (solid_color && solid_color[3] == 1.0f && g_solid_color_ready &&
+            fs == FS_UNTEX && vs == VS_UNTEX && g_shader_override < 0 &&
+            g_state.fixed_alpha < 0.0f && !g_target_is_r8)
+        {
+            fs = FS_CLEAR;
+            if (g_state.blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL)
+                eff_blend = 0;
+        }
+        else if (fs == FS_UNTEX && vs == VS_UNTEX && g_post_ready[FS_UNTEX_POSITIVE] &&
+                 PositiveBlackFade())
+            fs = FS_UNTEX_POSITIVE;
+
+        if (GxmEnumMaskTest(kSpritePerfFsMask, (unsigned int)fs))
+            ++g_perf.sprite_draws;
+        else
+            ++g_perf.other_draws;
+        if (fs == FS_HEAT_HAZE)
+        {
+            fs = HeatProgram(vs, vao->pipeline_type, white_grid);
+            // Both mode 2 variants return alpha 1 for every surviving fragment.
+            // Normal blending would multiply src by 1 and dst by 0.
+            if (fs == FS_HEAT_PAIR || fs == FS_HEAT_DEFORM_COLOR)
+                eff_blend = 0;
+        }
+        else if (fs == FS_FINDER_BLUR_COMPOSITE)
+        {
+            // Only used at full mask opacity.
+            eff_blend = 0;
+        }
+        else if (fs == FS_POSTPROCESS_FAST || fs == FS_POSTPROCESS ||
+                 fs == FS_POSTPROCESS_GRADE || fs == FS_POSTPROCESS_NEGATIVE ||
+                 fs == FS_POSTPROCESS_BAND || fs == FS_POSTPROCESS_INVERT128)
+        {
+            /* The postprocess quad covers the whole output. Desktop blends it,
+             * but its scene alpha stays 1 (alpha blend ONE, 1-SRC_ALPHA on a
+             * target cleared to 1). Here unblended opaque meshes can leave scene
+             * alpha < 1, so draw both variants unblended or non-default
+             * brightness/gamma/feedback would darken those pixels. */
+            eff_blend = 0;
+        }
+    }
+    else
+    {
+        /* The desktop mesh shader discards every fragment with
+         * tex.a * materialAlpha <= 1/255 before any GS FIX alpha applies, so a
+         * fully faded model draws no colour and writes no depth. The material
+         * alpha is uniform for the draw: skip it outright. */
+        if (IsMeshFragmentProgram(fs) && g_lights.uMaterialAlpha[0] <= (1.0f / 255.0f))
+            return false;
+
+        if (opaque_fast) ++g_perf.opaque_fast_draws;
+        else if (fs == FS_MESH_OPAQUE) ++g_perf.opaque_draws;
+        else if (cutout) ++g_perf.cutout_draws;
+        else ++g_perf.other_draws;
+
+        vs = FastMeshVertex(original_vs, fs);
+        if (eff_blend && (opaque_fast || fs == FS_MESH_OPAQUE || cutout) && MeshBlendIsNoop(cutout))
+            eff_blend = 0;
+    }
+    if (MikuPan_IsMirrorReflectionPass()) ++g_perf.mirror_draws;
+
+    SceGxmVertexProgram *vp = GetOrCreateVertexProgram(vs, vao->pipeline_type);
+    SceGxmFragmentProgram *fp = GetOrCreateFragmentProgram(
+        fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    if ((!vp || !fp) && vs != original_vs)
+    {
+        MikuPan_DiagLog("GXM: mesh VS %d unavailable, using %d", (int)vs, (int)original_vs);
+        if (IsSkinVS(vs))
+            g_skin_par_ready = false;
+        else
+            g_vertex_variants = false;
+        vs = original_vs;
+        vp = GetOrCreateVertexProgram(vs, vao->pipeline_type);
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && fs == FS_POSTPROCESS_BAND)
+    {
+        // Only the review code can restore the scene and auxiliary bindings
+        // for the original full-screen pass.
+        g_band_ready = false;
+        return false;
+    }
+    if (!fp && IsHeatVariant(fs))
+        fp = FallbackHeat(fs, vs);
+    if (!fp && fs == FS_POSTPROCESS_INVERT128)
+    {
+        g_post_ready[FS_POSTPROCESS_INVERT128] = false;
+        fs = FS_POSTPROCESS_NEGATIVE;
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && fs == FS_POSTPROCESS_NEGATIVE)
+    {
+        g_negative_ready = false;
+        fs = FS_POSTPROCESS;
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && fs == FS_POSTPROCESS_GRADE)
+    {
+        g_grade_ready = false;
+        fs = FS_POSTPROCESS;
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && IsSpotTriple(fs))
+    {
+        /* A three-spot program can only fall back to the full three-light
+         * program: the two-spot one would drop the third light. */
+        g_color_spots3_ready = false;
+        mono = {};
+        fs = cutout ? FS_MESH_CUTOUT_SPOT : FS_MESH_OPAQUE_SPOT;
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && IsFastColorSpot(fs))
+    {
+        g_color_spots_ready = false;
+        mono = {};
+        fs = cutout ? FS_MESH_CUTOUT_SPOT2 : FS_MESH_OPAQUE_SPOT2;
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && (fs == FS_MESH_OPAQUE_SPOT2 || fs == FS_MESH_CUTOUT_SPOT2))
+    {
+        g_spot2_ready = false;
+        fs = cutout ? FS_MESH_CUTOUT_SPOT : FS_MESH_OPAQUE_SPOT;
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && fs == FS_SPRITE_CUTOUT)
+    {
+        g_sprite_cutout_ready = false;
+        fs = FS_SPRITE;
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && fs == FS_UNTEX_POSITIVE)
+    {
+        g_post_ready[FS_UNTEX_POSITIVE] = false;
+        fs = FS_UNTEX;
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && fs == FS_CLEAR)
+    {
+        g_solid_color_ready = false;
+        fs = FS_UNTEX;
+        eff_blend = g_state.blend_enabled;
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && fs == FS_FINDER_DITHER_BOOST)
+    {
+        g_finder_dither_boost_ready = false;
+        fs = FS_SPRITE_ALPHA;
+        fp = GetOrCreateFragmentProgram(
+            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!vp || !fp)
+        return false;
+    if (!IsMeshVS(original_vs))
+    {
+        if (fs == FS_FINDER_DITHER_BOOST)
+            ++g_perf.finder_dither_boosts;
+        if (fs == FS_CLEAR)
+            ++g_perf.solid_draws;
+        if (fs == FS_SPRITE_CUTOUT)
+            ++g_perf.sprite_cutouts;
+        if (fs == FS_POSTPROCESS_NEGATIVE || fs == FS_POSTPROCESS_BAND || fs == FS_POSTPROCESS_INVERT128)
+            ++g_perf.negative_draws;
+    }
+    else if (opaque_fast || fs == FS_MESH_OPAQUE || cutout)
+    {
+        ++g_perf.mesh_spots[spots->count];
+        g_perf.blended_meshes += (eff_blend != 0);
+        g_perf.specialized_pairs += IsSpotPair(fs) || IsSpotTriple(fs);
+        g_perf.specular_pairs += spots->count >= 2 && spots->has_specular;
+    }
+
+#ifdef MIKUPAN_VITA_PACKED_PRESETS
+    // Match CreateVertexProgram. Leave unused bindings and their cached
+    // addresses intact for the next program that actually consumes them.
+    unsigned int stream_count = vao->num_buffers;
+    if (stream_count > 1 && PositionStreamOnly(vs))
+        stream_count = 1;
+    for (unsigned int s = 0; s < stream_count && s < 4; ++s)
+#else
+    for (unsigned int s = 0; s < vao->num_buffers && s < 4; ++s)
+#endif
+    {
+        unsigned int bid = vao->buffers[s];
+        void *stream_ptr = s == mono.color_slot ? mono.colors : g_buffer_data[bid];
+        if (!stream_ptr)
+        {
+            if (s == 0 || !g_zero_stream)
+                return false;
+            stream_ptr = g_zero_stream;
+        }
+        if (g_dc.streams[s] != stream_ptr)
+        {
+            if (sceGxmSetVertexStream(g_ctx, s, stream_ptr) != 0)
+            {
+                g_dc.streams[s] = nullptr;
+                return false;
+            }
+            g_dc.streams[s] = stream_ptr;
+        }
+    }
+
+    if (g_dc.raster_has_depth != (int)g_target_has_depth)
+        ApplyRasterState();
 
     /* A program switch also drops the cached uniform buffer binding, so the
      * new program always gets its own default uniform buffer bound. */
@@ -2708,12 +4856,48 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
 
     /* Bind fragment textures using pre-cached resource units (zero string lookups!) */
     const FsParams &fparams = g_fs_params[fs];
-    if (fparams.tex0_unit >= 0)
-        BindSamplerSlot(fparams.tex0_unit, g_bound_tex[0], false);
-    if (fparams.tex1_unit >= 0)
-        BindSamplerSlot(fparams.tex1_unit, g_bound_tex[1], false);
+    const bool force_nearest_slot0 = native_present_1to1 &&
+                                     (fs == FS_POSTPROCESS_FAST || fs == FS_POSTPROCESS_GRADE ||
+                                      fs == FS_POSTPROCESS_INVERT128 || fs == FS_POSTPROCESS_NEGATIVE);
+    if (fparams.tex0_unit >= 0 && !BindSamplerSlot(fparams.tex0_unit, g_bound_tex[0], force_nearest_slot0, mono.sampler))
+        return false;
+    if (fparams.tex1_unit >= 0 && !BindSamplerSlot(fparams.tex1_unit, g_bound_tex[1], false))
+        return false;
+    if (fparams.tex2_unit >= 0 && !BindSamplerSlot(fparams.tex2_unit, g_bound_tex[2], false))
+        return false;
 
-    UploadDrawUniforms(vs, fs, *spots);
+    if (!UploadDrawUniforms(vs, fs, *spots, solid_color, mono))
+    {
+        if (!IsHeatVariant(fs))
+            return false;
+        // These programs share VS_SPRITE and sampler zero. A new fragment
+        // binding must also force a new default uniform buffer.
+        fp = FallbackHeat(fs, vs);
+        if (!fp)
+            return false;
+        sceGxmSetFragmentProgram(g_ctx, fp);
+        g_dc.fp = fp;
+        g_dc.fs_uniforms = nullptr;
+        if (!UploadDrawUniforms(vs, fs, *spots, solid_color, mono))
+            return false;
+    }
+#if defined(MIKUPAN_VITA_PERF_PROFILE) || defined(MIKUPAN_VITA_QA)
+    ++g_program_draws[fs];
+    if (fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_CUTOUT_FAST)
+        ++g_clipped_spots[spots->count];
+    else if (spots->count == 2 && !IsFastColorSpot(fs))
+    {
+        auto &p = g_pair_detail;
+        if (fs == FS_MESH_OPAQUE || fs == FS_MESH_CUTOUT) ++p.special;
+        else if (fs == FS_MESH_OPAQUE_SPOT || fs == FS_MESH_CUTOUT_SPOT) ++p.loop;
+        else if (!g_color_spots_ready) ++p.unavailable;
+        else if (!spots->color_fast) ++p.params;
+        else if (mono.vertex_failed) ++p.vertex;
+        else if (g_uniforms.uFlags3[0]) ++p.texel;
+        else if (!spots->all_gray || !NonSpotLightsAreGray()) ++p.light;
+        else ++p.vertex;
+    }
+#endif
     *out_vs = vs;
     *out_fs = fs;
     *out_vao = vao;
@@ -2797,6 +4981,7 @@ static constexpr uint32_t kCacheMaxAge = 8;
 static constexpr uint32_t kPendingTimeoutFrames = 60;
 static constexpr unsigned int kNotifSlot = 64;
 static_assert(kNotifSlot != kTraceNotifSlot);
+static_assert(kPhotoNotifSlot != kTraceNotifSlot && kPhotoNotifSlot != kNotifSlot);
 static constexpr unsigned int kQuadBytes = 4U * 8U;            /* 4 verts, float2 clip xy */
 static constexpr int kDebugProbes = 2;                         /* probes echoed in first_batch */
 /* Control draws issued once, on the first batch that carries a probe of the
@@ -3141,7 +5326,8 @@ static void BeginFrame()
 static inline bool HasWork()
 {
     return g_dq && g_dq->request_count > 0 && g_dq->cur_bank >= 0 &&
-           g_dq->banks[g_dq->cur_bank].count < kKeySlots;
+           g_dq->banks[g_dq->cur_bank].count < kKeySlots &&
+           !MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_DQ);
 }
 
 static void SnapshotSceneViewport()
@@ -3172,7 +5358,7 @@ static void DrawProbeQuad(const void *verts, float depth,
     }
     else if (p_color)
         ++g_dq->uniform_failures;
-    sceGxmDraw(g_ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, g_clear_quad_idx, 6);
+    DrawGxm(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, g_clear_quad_idx, 6);
 }
 
 /* Draws every queued point into the bound bank. Requires an open scene on the
@@ -3400,6 +5586,7 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     g_vsync = vsync ? 1 : 0;
     g_skip_draw = false;
     g_present_interval = 1;
+    g_adaptive.reset();
     g_flips_pending.store(0, std::memory_order_relaxed);
     g_backoff_requested.store(0, std::memory_order_relaxed);
     g_backoff_recovered.store(0, std::memory_order_relaxed);
@@ -3419,16 +5606,23 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     g_flip_backoff_epoch = 0;
     ResetVcountWindow();
     g_last_frame_draws = 0;
-    MikuPan_DiagLog("GXM: init vcount=%d", sceDisplayGetVcount());
+#ifdef MIKUPAN_VITA_PERF_PROFILE
+    constexpr int draw_timers = 1;
+#else
+    constexpr int draw_timers = 0;
+#endif
+    MikuPan_DiagLog("GXM: init vcount=%d draw_timers=%d", sceDisplayGetVcount(), draw_timers);
     g_uniforms.uParams0[2] = 1.0f; /* uBrightness */
     g_uniforms.uParams0[3] = 1.0f; /* uGamma */
     g_uniforms.uParams1[2] = 1.0f; /* uContrast */
-    /* Use CPU skinning (sgsu.cpp) on Vita until dedicated GPU skinning shaders exist.
-     * Disable heavyweight multi-pass projector shadow maps by default on Vita to avoid
-     * 10+ mid-frame tile-buffer flushes/reloads per frame on SGX543. */
+    /* CPU skinning (sgsu.cpp) until MikuPan_InitShaders has proved that the
+     * vertex-stage skinning programs load, reflect uBoneRows and accept a
+     * full-length uniform write.
+     * Safe default until MikuPan_UiSettingsInit() applies renderer.vita_shadows.
+     * Mode 0 is OFF; modes 1 and 2 keep only Miku's pre-scene shadow map. */
     MikuPan_SetGpuSkinningEnabled(0);
     MikuPan_SetGpuWeightedSkinningEnabled(0);
-    MikuPan_SetShadowEnabled(0);
+    MikuPan_SetShadowMode(MIKUPAN_SHADOW_MODE_OFF);
     MikuPan_DiagLogMemoryAndClocks("gxm_before_init");
 
     SceGxmInitializeParams init_params;
@@ -3592,8 +5786,17 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     memcpy(g_clear_quad_idx, kQIdx, sizeof(kQIdx));
 
     dq::Init();
+    if (volatile unsigned int *region = sceGxmGetNotificationRegion())
+    {
+        g_photo_notif_addr = region + kPhotoNotifSlot;
+        *g_photo_notif_addr = 0;
+        g_photo_notif_serial = 0;
+    }
 
     g_gxm_inited = true;
+    g_live_textures = 0;
+    g_next_proactive_evict_frame = 0;
+    g_movie_yuv_ring = MovieYuvRing{};
 
     /* 1x1 white fallback texture */
     static const uint32_t kWhitePx = 0xFFFFFFFFu;
@@ -3606,15 +5809,24 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
 
 void MikuPan_GPUShutdown(void)
 {
+    ResetDeferredSceneClear();
+    memset(g_buffer_gray_color, 0, sizeof(g_buffer_gray_color));
     if (!g_gxm_inited)
         return;
     MikuPan_GPUFlushRenderPass();
     sceGxmFinish(g_ctx);
     sceGxmDisplayQueueFinish();
     StopTraceGpu();
+    g_photo_notif_addr = nullptr;
+    g_preview_readback = {};
+    g_fade_readback = {};
+    g_composition_serial = 0;
 
+    DropAllMonoCopies();
     for (int i = 0; i < kRingSlots; ++i)
         FlushDeferredFrees((uint32_t)i);
+
+    g_cached_spots_valid = false;
 
     for (unsigned int i = 1; i < kMaxTextures; ++i)
     {
@@ -3625,11 +5837,16 @@ void MikuPan_GPUShutdown(void)
         }
         g_textures[i].used = false;
     }
+    g_live_textures = 0;
+    g_next_proactive_evict_frame = 0;
+    g_movie_yuv_ring = MovieYuvRing{};
 
     for (auto &e : g_fp_cache)
         if (e.fp)
             sceGxmShaderPatcherReleaseFragmentProgram(g_patcher, e.fp);
     g_fp_cache.clear();
+    memset(g_fp_hash, 0, sizeof(g_fp_hash));
+    memset(g_rgba_fp, 0, sizeof(g_rgba_fp));
     g_fp_mru = nullptr;
 
     for (int v = 0; v < VS_COUNT; ++v)
@@ -3726,8 +5943,19 @@ float MikuPan_GPUGetHdrSdrWhiteLevel(void) { return 1.0f; }
 float MikuPan_GPUGetHdrHeadroom(void) { return 1.0f; }
 const char *MikuPan_GPUGetDriverName(void) { return "sceGxm"; }
 
+static void MaybeProactiveTextureEvict(void);
+
 void MikuPan_GPUBeginFrame(void)
 {
+    ResetDeferredSceneClear();
+    if (g_gpu_skin_pending >= 0)
+    {
+        const int req = g_gpu_skin_pending;
+        g_gpu_skin_pending = -1;
+        ApplyGpuSkinningState(req);
+    }
+    g_opaque_grid = {};
+    g_trace_room_meshes = g_trace_char_meshes = 0;
     ++g_stats.frames;
     g_frame_draw_start = g_stats.draw_arrays_calls + g_stats.draw_elements_calls;
     g_frame_begin_ticks = SDL_GetPerformanceCounter();
@@ -3735,6 +5963,10 @@ void MikuPan_GPUBeginFrame(void)
     g_window_sync_used_this_frame = false;
     FlushDeferredFrees(g_frame_index % kRingSlots);
     SweepRetiredBlocks();
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+    MikuPan_MeshCache_CollectRefresh(0);
+#endif
+    MaybeProactiveTextureEvict();
     dq::BeginFrame();
 }
 
@@ -3751,6 +5983,10 @@ void MikuPan_GPUSetSkipDraw(int skip)
         else
             trace->tick1_end = SDL_GetPerformanceCounter();
     }
+#ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+    if (skip && g_grid_readonly_depth)
+        MikuPan_GPUFlushRenderPass();
+#endif
     g_skip_draw = skip != 0;
 }
 void MikuPan_GPUSetPresentInterval(int interval) { g_present_interval = interval == 2 ? 2 : 1; }
@@ -3769,6 +6005,11 @@ void MikuPan_GPURecordGameTicks(int ticks, uint64_t tick1)
     g_stats.game_ticks += ticks;
     g_stats.skipped_ticks += ticks == 2;
     g_stats.tick1_counter += tick1;
+}
+
+int MikuPan_GPUAdaptiveTick(int eligible, int room)
+{
+    return g_adaptive.begin(eligible != 0, room, MikuPan_PowerGetResumeEpoch());
 }
 
 int MikuPan_GPUFullSpeedInBackoff(int enabled, int room)
@@ -3817,7 +6058,7 @@ int MikuPan_GPUFullSpeedInBackoff(int enabled, int room)
 /* Late depth queries (queued after the scene was resolved): reopen the scene
  * target once, draw them against its depth, then put the previous target
  * state back so the frame boundary looks the same as before. */
-static void FlushRenderPassWithTrace(TraceScene *trace);
+static int FlushRenderPassWithTrace(TraceScene *trace, const SceGxmNotification *photo = nullptr);
 
 static void SubmitLateDepthQueries(TraceScene *trace)
 {
@@ -3833,6 +6074,8 @@ static void SubmitLateDepthQueries(TraceScene *trace)
     const bool saved_is_r8 = g_target_is_r8;
     const bool saved_clear_color = g_pending_clear_color;
     const bool saved_clear_depth = g_pending_clear_depth;
+    const bool saved_pass_failed = g_pass_failed;
+    const bool saved_pass_completed = g_pass_completed;
 
     MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE, 0);
     if (BeginActiveScene())
@@ -3848,15 +6091,18 @@ static void SubmitLateDepthQueries(TraceScene *trace)
     g_target_is_r8 = saved_is_r8;
     g_pending_clear_color = saved_clear_color;
     g_pending_clear_depth = saved_clear_depth;
+    g_pass_failed = saved_pass_failed;
+    g_pass_completed = saved_pass_completed;
 }
 
 void MikuPan_GPUEndFrame(void)
 {
     MikuPan_TraceFrame *trace = MikuPan_TraceCurrent();
     TraceScene scene;
+    TraceScene *legacy = trace && !g_trace_mark_scenes ? &scene : nullptr;
     if (g_gxm_inited && g_ctx)
     {
-        SubmitLateDepthQueries(trace ? &scene : nullptr);
+        SubmitLateDepthQueries(legacy);
         /* Callers re-queue every frame with fresh positions, as on desktop. */
         if (dq::g_dq)
             dq::g_dq->request_count = 0;
@@ -3866,7 +6112,7 @@ void MikuPan_GPUEndFrame(void)
             MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_WINDOW, 0);
             BeginActiveScene();
         }
-        FlushRenderPassWithTrace(trace ? &scene : nullptr);
+        FlushRenderPassWithTrace(legacy);
         sceGxmPadHeartbeat(&g_disp_surfaces[g_back_idx], g_disp_syncs[g_back_idx]);
     }
 
@@ -3882,11 +6128,12 @@ void MikuPan_GPUEndFrame(void)
     {
         const uint64_t st0 = SDL_GetPerformanceCounter();
         GxmDisplayData dd = {g_disp_ptrs[g_back_idx],
-                             g_vsync || g_present_interval == 2, g_present_interval,
-                             trace ? trace->tag : 0, g_backoff_epoch};
+                             g_vsync || g_present_interval == 2 || g_adaptive.ticket(), g_present_interval,
+                             trace ? trace->tag : 0, g_backoff_epoch, g_adaptive.ticket()};
         if (trace)
         {
             trace->interval = dd.interval;
+            if (dd.adaptive_ticket) trace->flags |= MIKUPAN_TRACE_ADAPTIVE;
             if (dd.vsync)
                 trace->flags |= MIKUPAN_TRACE_VSYNC;
             if (g_full_speed_backoff > 0)
@@ -3898,9 +6145,14 @@ void MikuPan_GPUEndFrame(void)
                 trace->ticks = 1;
                 trace->flags |= MIKUPAN_TRACE_UI_ONLY;
             }
-            trace->scene_submit = scene.submit;
-            if (ObserveTraceScene(scene, trace->tag))
-                trace->flags |= MIKUPAN_TRACE_GPU_NOTIFICATION;
+            if (g_trace_mark_scenes)
+                MikuPan_TraceFinalizeScenes();
+            else
+            {
+                trace->scene_submit = scene.submit;
+                if (ObserveTraceScene(scene, trace->tag))
+                    trace->flags |= MIKUPAN_TRACE_GPU_NOTIFICATION;
+            }
         }
         const int pending = g_flips_pending.fetch_add(1, std::memory_order_relaxed) + 1;
         if (trace)
@@ -3952,6 +6204,8 @@ void MikuPan_GPUEndFrame(void)
             g_gate_timeout_logged = true;
             MikuPan_DiagLogDeferred("GXM: latency gate timed out after 100 ms");
         }
+        if (g_trace_mark_scenes && trace && rc == 0)
+            LogFinderSceneWindow((trace->flags & MIKUPAN_TRACE_FINDER) != 0, trace->tag - 1);
         PerfAddTicks(g_perf.swap_wait_ticks, st0, gate_end);
         g_last_frame_draws = g_stats.draw_arrays_calls + g_stats.draw_elements_calls - g_frame_draw_start;
         if (g_uni_ring_frame == g_frame_index && g_uni_ring_offset > g_perf.uni_hwm)
@@ -3960,32 +6214,44 @@ void MikuPan_GPUEndFrame(void)
     }
 }
 
-static void FlushRenderPassWithTrace(TraceScene *trace)
+static int FlushRenderPassWithTrace(TraceScene *trace, const SceGxmNotification *photo)
 {
     if (g_skip_draw)
-        return;
+        return -1;
+    // A clear-only texture pass must still overwrite last frame's pixels.
+    // The main scene keeps its deferred clear across target switches.
+    if (!g_in_scene && g_pending_clear_color &&
+        (g_target == MIKUPAN_GPU_TARGET_MIRROR || g_target == MIKUPAN_GPU_TARGET_SHADOW ||
+         g_target == MIKUPAN_GPU_TARGET_SCREEN_COPY) && !BeginActiveScene())
+    {
+        g_pass_failed = true;
+        g_pending_clear_color = g_pending_clear_depth = false;
+        return -1;
+    }
     if (g_in_scene && g_ctx)
     {
         const uint64_t et0 = SDL_GetPerformanceCounter();
-        /* A depth-query batch drawn in this scene completes with it. */
-        SceGxmNotification marker;
-        const SceGxmNotification *notif = dq::g_armed ? &dq::g_arm_notif : nullptr;
-        if (trace && !notif && g_trace_notif_addr)
-        {
-            marker = {g_trace_notif_addr, ++g_trace_notif_serial};
-            notif = &marker;
-        }
-        const int rc = sceGxmEndScene(g_ctx, nullptr, notif);
-        if (trace)
-        {
-            trace->submit = et0;
-            trace->notif = rc == 0 && notif ? *notif : SceGxmNotification{};
-        }
+        const int rc = EndGxmScene(et0, g_target, dq::g_armed ? &dq::g_arm_notif : nullptr, trace, photo);
         dq::g_armed = false;
         InvalidateDrawCache();
         PerfAddTicks(g_perf.end_scene_ticks, et0, SDL_GetPerformanceCounter());
         g_in_scene = false;
+#ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+        g_grid_readonly_depth = false;
+#endif
+        g_pass_failed |= rc != 0;
+        g_pass_completed = true;
+        return rc;
     }
+    return -1;
+}
+
+int MikuPan_GPUFinishOffscreenPass(MikuPan_GPUTarget target, unsigned int texture_id)
+{
+    if (g_skip_draw || target != g_target || !texture_id || texture_id != g_target_color_id)
+        return 0;
+    MikuPan_GPUFlushRenderPass();
+    return g_pass_completed && !g_pass_failed && !g_in_scene && !g_pending_clear_color;
 }
 
 void MikuPan_GPUFlushRenderPass(void)
@@ -4005,12 +6271,16 @@ void MikuPan_GPUBeginRenderPass(void)
             if (!begin && (trace->ticks != 2 || trace->tick1_end))
                 begin = SDL_GetPerformanceCounter();
         }
-        BeginActiveScene();
+        g_black_scene_serial = 0;
+        // The mirror can run first. Keep the scene closed until its first draw or read.
+        g_scene_clear_check_pending = g_target == MIKUPAN_GPU_TARGET_SCENE && g_scene_color_id &&
+                                      g_target_color_id == g_scene_color_id && g_pending_clear_color;
     }
 }
 
 void MikuPan_GPUResolveSceneForSampling(void)
 {
+    EnsureSceneClear();
     MikuPan_GPUFlushRenderPass();
 }
 
@@ -4028,6 +6298,7 @@ void MikuPan_GPUResolveSceneForPresent(void)
      * restores its own state. If the pass was already ended, the scene target
      * is reopened (depth is force-loaded) only when depth queries are
      * waiting. */
+    EnsureSceneClear();
     dq::SnapshotSceneViewport();
     if (dq::HasWork() && g_target == MIKUPAN_GPU_TARGET_SCENE && g_target_has_depth &&
         BeginActiveScene())
@@ -4037,6 +6308,25 @@ void MikuPan_GPUResolveSceneForPresent(void)
     MikuPan_GPUFlushRenderPass();
 }
 
+/* Physical scene size for the current 3D Resolution setting. One place,
+ * so the allocation and the size the renderer polls cannot disagree. */
+static void SceneTargetSizeForSetting(int *out_w, int *out_h)
+{
+    int rw = kDispW;
+    int rh = kDispH;
+    MikuPan_VitaRenderResSize(mikupan_configuration.renderer.vita_render_res, &rw, &rh);
+    if (!MikuPan_VitaRenderResIsTileAligned(rw, rh))
+    {
+        // Never ask GXM for a partial tile; the native pair is always valid.
+        rw = kDispW;
+        rh = kDispH;
+    }
+    *out_w = rw;
+    *out_h = rh;
+}
+
+static void ReclaimGpuMemory();
+
 void MikuPan_GPUCreateInternalBuffer(int width, int height, int msaa)
 {
     (void)msaa;
@@ -4044,27 +6334,82 @@ void MikuPan_GPUCreateInternalBuffer(int width, int height, int msaa)
     if (height <= 0) height = 448;
     g_logical_scene_w = width;
     g_logical_scene_h = height;
-    /* Render internally at 672x384 (exact 21x12 32x32 tiles, ~16:9 square pixels, 1.75x pixel count
-     * over 512x288 while keeping SGX543 comfortably at 35-48 FPS including Camera Obscura). */
-    int rw = 672;
-    int rh = 384;
+    // Keep the logical viewport, photo coordinates and final presentation
+    // independent of the scene size. The physical size follows the 3D
+    // Resolution setting and always uses whole 32x32 tiles.
+    int rw = kDispW, rh = kDispH;
+    SceneTargetSizeForSetting(&rw, &rh);
 
     if (g_scene_color_id && g_scene_w == rw && g_scene_h == rh)
         return;
+    // Only a second call can be a resize; the first one allocates.
+    static bool s_scene_allocated = false;
+    if (s_scene_allocated)
+    {
+        MikuPan_DiagLog("GXM: scene resize preset=%d %dx%d -> %dx%d",
+                        MikuPan_VitaRenderResClamp(
+                            mikupan_configuration.renderer.vita_render_res),
+                        g_scene_w, g_scene_h, rw, rh);
+    }
     MikuPan_GPUDestroyInternalBuffer();
+    if (s_scene_allocated)
+        ReclaimGpuMemory();
     g_scene_w = rw;
     g_scene_h = rh;
     g_scene_color_id = MikuPan_GPUCreateRenderTextureRGBA8(rw, rh);
     g_scene_depth_id = MikuPan_GPUCreateDepthTexture(rw, rh);
+    if ((!g_scene_color_id || !g_scene_depth_id) &&
+        (rw != MikuPan_VitaRenderResWidth(MIKUPAN_VITA_RENDER_RES_COMPACT) ||
+         rh != MikuPan_VitaRenderResHeight(MIKUPAN_VITA_RENDER_RES_COMPACT)))
+    {
+        MikuPan_DiagLog("GXM: scene target %dx%d alloc failed (c=%u d=%u), falling back to Compact",
+                        rw, rh, g_scene_color_id, g_scene_depth_id);
+        MikuPan_GPUDestroyInternalBuffer();
+        ReclaimGpuMemory();
+        mikupan_configuration.renderer.vita_render_res = MIKUPAN_VITA_RENDER_RES_COMPACT;
+        rw = MikuPan_VitaRenderResWidth(MIKUPAN_VITA_RENDER_RES_COMPACT);
+        rh = MikuPan_VitaRenderResHeight(MIKUPAN_VITA_RENDER_RES_COMPACT);
+        g_scene_w = rw;
+        g_scene_h = rh;
+        g_scene_color_id = MikuPan_GPUCreateRenderTextureRGBA8(rw, rh);
+        g_scene_depth_id = MikuPan_GPUCreateDepthTexture(rw, rh);
+    }
+    if (!g_scene_color_id || !g_scene_depth_id)
+    {
+        MikuPan_DiagLog("GXM: Compact scene target %dx%d allocation failed (color=%u depth=%u)",
+                        rw, rh, g_scene_color_id, g_scene_depth_id);
+        MikuPan_GPUDestroyInternalBuffer();
+        ReclaimGpuMemory();
+        g_scene_w = g_scene_h = 0; // Retry on the next frame's size check.
+        s_scene_allocated = false;
+        return;
+    }
+    s_scene_allocated = true;
     MikuPan_DiagLog("GXM: scene target %dx%d (logical %dx%d) color=%u depth=%u",
                     rw, rh, g_logical_scene_w, g_logical_scene_h, g_scene_color_id, g_scene_depth_id);
 }
 
 void MikuPan_GPUDestroyInternalBuffer(void)
 {
+    ResetDeferredSceneClear();
     MikuPan_GPUFlushRenderPass();
+    if (g_finder_blur_id) { MikuPan_GPUReleaseTexture(g_finder_blur_id); g_finder_blur_id = 0; }
     if (g_scene_color_id) { MikuPan_GPUReleaseTexture(g_scene_color_id); g_scene_color_id = 0; }
     if (g_scene_depth_id) { MikuPan_GPUReleaseTexture(g_scene_depth_id); g_scene_depth_id = 0; }
+    /* Everything below names the scene targets or one of their writers,
+     * and the next MikuPan_GPUCreateRenderTextureRGBA8 takes the slot
+     * that was just released: same id, different size. Drop them all so
+     * no fast path can accept a rectangle measured on the old target. */
+    g_last_copy = LastCopy{};
+    g_composition = PhotoComposition{};
+    g_prefetched_composition = PhotoComposition{};
+    g_composition_serial = 0;
+    g_black_scene_serial = 0;
+    g_check_scene_clear = false;
+#ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+    g_grid_readonly_depth = false;
+    g_grid_depth_miss = 0u - kGridDepthRetryFrames;
+#endif
 }
 
 unsigned int MikuPan_GPUGetSceneTextureId(void) { return g_scene_color_id; }
@@ -4076,7 +6421,25 @@ extern "C" int MikuPan_VitaGpuIsSceneTargetActive(void)
     return (g_target == MIKUPAN_GPU_TARGET_SCENE && g_scene_color_id != 0) ? 1 : 0;
 }
 
+extern "C" int MikuPan_VitaGpuGetSceneClip(int viewport[4], int scissor[4])
+{
+    if (g_target != MIKUPAN_GPU_TARGET_SCENE || g_scene_color_id == 0 ||
+        g_target_w <= 0 || g_target_h <= 0)
+        return -1;
+    if (viewport)
+        memcpy(viewport, g_viewport, sizeof(g_viewport));
+    if (scissor)
+        memcpy(scissor, g_scissor, sizeof(g_scissor));
+    return g_scissor_enabled ? 1 : 0;
+}
+
 /* Screen-copy reuse support for mikupan_sprite.cpp. */
+extern "C" void MikuPan_VitaGpuPrepareRenderTarget(unsigned int texture_id)
+{
+    if (texture_id && texture_id < kMaxTextures && g_textures[texture_id].is_render_target)
+        EnsureRenderTargetCreated(&g_textures[texture_id]);
+}
+
 extern "C" unsigned int MikuPan_VitaGpuTextureWriteSerial(unsigned int texture_id)
 {
     if (texture_id == 0 || texture_id >= kMaxTextures || !g_textures[texture_id].used)
@@ -4093,6 +6456,9 @@ extern "C" int MikuPan_VitaGpuCopyIsCurrent(unsigned int src, unsigned int dst)
         return 0;
     if (g_pending_clear_color && src == g_target_color_id)
         return 0;
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+    if (g_last_copy.partial) return 0;
+#endif
     return (g_last_copy.src == src && g_last_copy.dst == dst &&
             g_last_copy.src_serial == g_textures[src].write_serial &&
             g_last_copy.dst_serial == g_textures[dst].write_serial) ? 1 : 0;
@@ -4138,6 +6504,20 @@ extern "C" void MikuPan_VitaGpuSceneNdcBoxToUv(const float ndc[4], float out[4])
 
 unsigned int MikuPan_GPUGetSceneWidth(void) { return (unsigned int)g_scene_w; }
 unsigned int MikuPan_GPUGetSceneHeight(void) { return (unsigned int)g_scene_h; }
+unsigned int MikuPan_GPUGetRequestedSceneWidth(void)
+{
+    int width = kDispW;
+    int height = kDispH;
+    SceneTargetSizeForSetting(&width, &height);
+    return (unsigned int)width;
+}
+unsigned int MikuPan_GPUGetRequestedSceneHeight(void)
+{
+    int width = kDispW;
+    int height = kDispH;
+    SceneTargetSizeForSetting(&width, &height);
+    return (unsigned int)height;
+}
 int MikuPan_GPUGetSceneMSAA(void) { return 1; }
 
 unsigned int MikuPan_GPUCreateBuffer(unsigned int size, MikuPan_GPUBufferKind kind)
@@ -4146,7 +6526,7 @@ unsigned int MikuPan_GPUCreateBuffer(unsigned int size, MikuPan_GPUBufferKind ki
     unsigned int id = AllocBufferSlot();
     if (!id)
         return 0;
-    g_buffers[id].kind = kind;
+    (void)kind;
     g_buffers[id].capacity = size;
     /* Defer allocation until MikuPan_GPUUploadBuffer so 4 MiB desktop streaming buffers
      * never waste persistent GPU RAM. */
@@ -4162,10 +6542,14 @@ void MikuPan_GPUReleaseBuffer(unsigned int id)
 {
     if (id == 0 || id >= kMaxBuffers || !g_buffers[id].used)
         return;
-    if (!g_buffers[id].is_streaming && g_buffers[id].data)
-        DeferFreeGpuMem(g_buffers[id].data, g_buffers[id].is_cdram);
+    DropMonoColors(g_buffers[id]);
+    if (!g_buffers[id].is_streaming && g_buffer_data[id])
+        DeferFreeGpuMem(g_buffer_data[id], g_buffers[id].is_cdram);
     DropRetiredBlocks(g_buffers[id], false);
+    g_buffer_data[id] = nullptr;
     g_buffers[id] = BufferEntry{};
+    g_buffer_gray_color[id] = false;
+    if (g_spot_bounds) g_spot_bounds[id].stride = 0;
     if (g_live_buffers > 0)
         --g_live_buffers;
 }
@@ -4174,17 +6558,300 @@ unsigned int MikuPan_GPUGetLiveBufferCount(void) { return g_live_buffers; }
 unsigned int MikuPan_GPUGetFreeBufferSlotCount(void) { return (kMaxBuffers - 1) - g_live_buffers; }
 unsigned int MikuPan_GPUGetMaxBufferCount(void) { return kMaxBuffers - 1; }
 
-void MikuPan_GPUUploadBuffer(unsigned int id, unsigned int size, const void *data)
+static void FlushAllDeferredFreesNow()
+{
+    for (int s = 0; s < kRingSlots; ++s)
+        FlushDeferredFrees((uint32_t)s);
+}
+
+void MikuPan_VitaGpuTouchTexture(unsigned int id)
+{
+    if (id > 0 && id < kMaxTextures && g_textures[id].used)
+        g_textures[id].last_used_frame = g_frame_index;
+}
+
+int MikuPan_VitaGpuGetTextureUsage(unsigned int id, uint32_t *out_last_frame,
+                                   size_t *out_bytes, int *out_is_cdram)
+{
+    if (id == 0 || id >= kMaxTextures || !g_textures[id].used)
+        return 0;
+    const TextureEntry &t = g_textures[id];
+    if (out_last_frame) *out_last_frame = t.last_used_frame;
+    if (out_bytes) *out_bytes = t.alloc_bytes;
+    if (out_is_cdram) *out_is_cdram = t.is_cdram ? 1 : 0;
+    return 1;
+}
+
+uint32_t MikuPan_VitaGpuGetFrameIndex(void)
+{
+    return g_frame_index;
+}
+
+static size_t EvictCachedTextures(size_t target_bytes, uint32_t min_age,
+                                  bool cdram_only, unsigned int min_slots,
+                                  const char *reason,
+                                  unsigned int *out_count = nullptr)
+{
+    static bool s_in_evict = false;
+    if (out_count) *out_count = 0;
+    if (s_in_evict || !g_gxm_inited)
+        return 0;
+    s_in_evict = true;
+
+    struct CollectCtx
+    {
+        std::vector<gxm_tex_evict::Candidate> *list;
+        uint32_t now_frame;
+        uint32_t min_age;
+        bool cdram_only;
+        gxm_tex_evict::CacheKind kind;
+    };
+
+    static std::vector<gxm_tex_evict::Candidate> s_candidates;
+    s_candidates.clear();
+
+    const size_t prepared_freed =
+        MikuPan_BakedTexture_DiscardPreparedForEviction(min_age <= 1U ? 1 : 0);
+    size_t remaining_bytes =
+        target_bytes > prepared_freed ? (target_bytes - prepared_freed) : 0U;
+
+    auto collect = [](uint32_t key, unsigned int gpu_id, void *userdata) {
+        const auto *ctx = static_cast<const CollectCtx *>(userdata);
+        if (gpu_id == 0 || gpu_id >= kMaxTextures || !g_textures[gpu_id].used)
+            return;
+        const TextureEntry &t = g_textures[gpu_id];
+        if (t.is_render_target || t.is_depth)
+            return;
+        if (gpu_id == g_bound_tex[0] || gpu_id == g_bound_tex[1] ||
+            gpu_id == g_bound_tex[2])
+            return;
+        if (ctx->cdram_only && !t.is_cdram)
+            return;
+        const uint32_t age = (uint32_t)(ctx->now_frame - t.last_used_frame);
+        if (age < ctx->min_age)
+            return;
+        ctx->list->push_back({key, age, t.alloc_bytes, gpu_id, ctx->kind, t.is_cdram});
+    };
+
+    gxm_tex_evict::Result res{};
+    if (remaining_bytes > 0 || min_slots > 0)
+    {
+        CollectCtx ctx3d{&s_candidates, g_frame_index, min_age, cdram_only,
+                         gxm_tex_evict::CacheKind::kBaked3D};
+        MikuPan_BakedTexture_CollectEvictable(collect, &ctx3d);
+
+        CollectCtx ctx2d{&s_candidates, g_frame_index, min_age, cdram_only,
+                         gxm_tex_evict::CacheKind::kSlot2D};
+        MikuPan_TexSlots_CollectEvictable(collect, &ctx2d);
+
+        res = gxm_tex_evict::SelectAndEvict(
+            s_candidates, remaining_bytes, min_slots,
+            [](const gxm_tex_evict::Candidate &c) {
+                if (c.kind == gxm_tex_evict::CacheKind::kBaked3D)
+                    return MikuPan_BakedTexture_EvictOwner(c.key) != 0;
+                return MikuPan_TexSlots_EvictKey(c.key) != 0;
+            });
+
+        if (res.evicted_baked_3d)
+            MikuPan_BakedTexture_ClearEvictedAliases();
+    }
+
+    const size_t total_freed = prepared_freed + res.freed_bytes;
+    if (total_freed > 0 || res.freed_count > 0)
+    {
+        MikuPan_ResetGLBindCache();
+        MikuPan_DiagLogDeferred(
+            "tex_evict[%s] count=%u bytes=%.2fMiB prepared=%.2fMiB age>=%u cdram_only=%d",
+            reason ? reason : "evict", res.freed_count,
+            res.freed_bytes / (1024.0 * 1024.0),
+            prepared_freed / (1024.0 * 1024.0),
+            (unsigned)min_age, cdram_only ? 1 : 0);
+    }
+
+    if (out_count) *out_count = res.freed_count;
+    s_in_evict = false;
+    return total_freed;
+}
+
+static void MaybeProactiveTextureEvict(void)
+{
+    if (!g_gxm_inited)
+        return;
+    if ((int32_t)(g_frame_index - g_next_proactive_evict_frame) < 0)
+        return;
+
+    const size_t cdram_free =
+        g_cdram_heap.capacity > g_cdram_heap.used ? (g_cdram_heap.capacity - g_cdram_heap.used) : 0U;
+    const size_t lpddr_free =
+        g_lpddr_heap.capacity > g_lpddr_heap.used ? (g_lpddr_heap.capacity - g_lpddr_heap.used) : 0U;
+    const unsigned int free_slots =
+        (kMaxTextures - 1U) > g_live_textures ? ((kMaxTextures - 1U) - g_live_textures) : 0U;
+
+    size_t cdram_largest = cdram_free;
+    size_t lpddr_largest = lpddr_free;
+    size_t dummy_blocks = 0;
+    if (cdram_free < gxm_tex_evict::Policy::kCdramTargetFree)
+        g_cdram_heap.Stats(&cdram_largest, &dummy_blocks);
+    if (lpddr_free < gxm_tex_evict::Policy::kLpddrTargetFree)
+        g_lpddr_heap.Stats(&lpddr_largest, &dummy_blocks);
+
+    const gxm_tex_evict::Plan plan = gxm_tex_evict::DecideProactive(
+        cdram_free, cdram_largest, lpddr_free, lpddr_largest, free_slots);
+    if (!plan.needed())
+        return;
+
+    unsigned int count = 0;
+    const size_t freed = EvictCachedTextures(
+        plan.target_bytes, gxm_tex_evict::Policy::kProactiveMinAge,
+        plan.cdram_only, plan.target_slots, "proactive", &count);
+    if (freed > 0 || count > 0)
+        g_next_proactive_evict_frame = g_frame_index + (uint32_t)kRingSlots + 1U;
+    else
+        g_next_proactive_evict_frame = g_frame_index + gxm_tex_evict::Policy::kProactiveCooldown;
+}
+
+static void ReclaimGpuMemory()
+{
+    MikuPan_GPUFlushRenderPass();
+    TimedGxmFinish();
+    // Shed optional duplicates before evicting source textures or meshes.
+    if (g_mono_pixels.used || g_mono_vertices.used)
+        DropAllMonoCopies();
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+    // Drop unused models before draining their deferred blocks. The entry
+    // currently being rebuilt has already cleared its rebuild flag.
+    MikuPan_MeshCache_CollectRefresh(1);
+#endif
+    FlushAllDeferredFreesNow();
+    ReleaseAllRetiredBlocksGpuIdle();
+}
+
+static void *AllocTextureMem(size_t bytes, bool prefer_cdram, size_t align,
+                             bool *is_cdram, bool prefer_cdram_strongly = false)
+{
+    if (prefer_cdram_strongly && prefer_cdram)
+    {
+        if (void *p = g_cdram_heap.Alloc(bytes, align))
+        {
+            *is_cdram = true;
+            return p;
+        }
+        if (g_gxm_inited)
+        {
+            ReclaimGpuMemory();
+            if (void *p = g_cdram_heap.Alloc(bytes, align))
+            {
+                *is_cdram = true;
+                return p;
+            }
+            const size_t want =
+                bytes * 2U > 4U * 1024U * 1024U ? bytes * 2U : 4U * 1024U * 1024U;
+            if (EvictCachedTextures(want, 1U, true, 0U, "rt_cdram") > 0)
+            {
+                FlushAllDeferredFreesNow();
+                if (void *p = g_cdram_heap.Alloc(bytes, align))
+                {
+                    *is_cdram = true;
+                    return p;
+                }
+            }
+            if (EvictCachedTextures(std::numeric_limits<size_t>::max(), 1U, true, 0U,
+                                    "rt_cdram_all") > 0)
+            {
+                FlushAllDeferredFreesNow();
+                if (void *p = g_cdram_heap.Alloc(bytes, align))
+                {
+                    *is_cdram = true;
+                    return p;
+                }
+            }
+        }
+    }
+
+    void *p = AllocGpuMem(bytes, prefer_cdram, align, is_cdram);
+    if (!p && g_gxm_inited)
+    {
+        ReclaimGpuMemory();
+        p = AllocGpuMem(bytes, prefer_cdram, align, is_cdram);
+        if (!p)
+        {
+            const size_t want =
+                bytes * 4U > 6U * 1024U * 1024U ? bytes * 4U : 6U * 1024U * 1024U;
+            if (EvictCachedTextures(want, 1U, false, 0U, "tex_alloc") > 0)
+            {
+                FlushAllDeferredFreesNow();
+                p = AllocGpuMem(bytes, prefer_cdram, align, is_cdram);
+            }
+        }
+        if (!p)
+        {
+            EvictCachedTextures(std::numeric_limits<size_t>::max(), 1U, false, 0U,
+                                "tex_alloc_all");
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+            // Small vertex buffers can separate the free ranges. We are
+            // still GPU-idle, so these evictions can be reclaimed now.
+            MikuPan_MeshCache_TrimIdle();
+#endif
+            FlushAllDeferredFreesNow();
+            p = AllocGpuMem(bytes, prefer_cdram, align, is_cdram);
+        }
+    }
+    return p;
+}
+
+static unsigned int AllocTextureSlotOrEvict()
+{
+    unsigned int id = AllocTextureSlot();
+    if (!id && g_gxm_inited)
+    {
+        ReclaimGpuMemory();
+        EvictCachedTextures(0U, 1U, false, 64U, "tex_slots");
+        FlushAllDeferredFreesNow();
+        id = AllocTextureSlot();
+    }
+    return id;
+}
+
+static void RestartStreamRing()
+{
+    g_opaque_grid = {};
+    ++g_perf.ring_overflows;
+    MikuPan_GPUFlushRenderPass();
+    TimedGxmFinish();
+    g_ring_offset = 0;
+}
+
+int MikuPan_GPUPrepareIndexedStream(unsigned int vertex_bytes, unsigned int index_bytes)
+{
+    // Both uploads use 16-byte alignment. A wrap between them would fence
+    // earlier draws, but not the draw that still needs these vertices.
+    if (!g_ring_base || !vertex_bytes || !index_bytes || vertex_bytes > kRingSliceBytes)
+        return 0;
+    const size_t padded = (vertex_bytes + 15U) & ~15U;
+    if (index_bytes > kRingSliceBytes - padded)
+        return 0;
+    const size_t start = (g_ring_offset + 15U) & ~(size_t)15U;
+    if (start + padded + index_bytes > kRingSliceBytes)
+        RestartStreamRing();
+    return 1;
+}
+
+static bool TryUploadBuffer(unsigned int id, unsigned int size, const void *data,
+                            unsigned int mesh_vao)
 {
     if (id == 0 || id >= kMaxBuffers || !g_buffers[id].used || !data || size == 0)
-        return;
+        return false;
     ++g_stats.buffer_uploads;
     ++g_perf.buffer_uploads;
     g_stats.buffer_upload_bytes += size;
     g_perf.buffer_upload_bytes += size;
 
+    DropMonoColors(g_buffers[id]);
+    g_buffers[id].static_rgb = false;
+    g_buffer_gray_color[id] = false;
+    if (g_spot_bounds) g_spot_bounds[id].stride = 0;
+    void *&current = g_buffer_data[id];
     BufferEntry &b = g_buffers[id];
-    ++b.upload_count;
 
     /* ONLY huge shared template streaming buffers (>= 512 KiB, always re-uploaded immediately
      * before drawing via MikuPan_StreamUploadFull) may live in the ephemeral per-frame ring.
@@ -4192,10 +6859,10 @@ void MikuPan_GPUUploadBuffer(unsigned int id, unsigned int size, const void *dat
      * hash-dedupes unchanged frames and skips re-uploading across many frames! */
     if (!b.is_streaming && b.capacity >= 512U * 1024U)
     {
-        if (b.data)
+        if (current)
         {
-            DeferFreeGpuMem(b.data, b.is_cdram);
-            b.data = nullptr;
+            DeferFreeGpuMem(current, b.is_cdram);
+            current = nullptr;
         }
         DropRetiredBlocks(b, false);
         b.block_cap = 0;
@@ -4208,20 +6875,20 @@ void MikuPan_GPUUploadBuffer(unsigned int id, unsigned int size, const void *dat
         if (!dst)
         {
             /* Emergency flush if a huge frame fills the 2 MiB slice. */
-            ++g_perf.ring_overflows;
-            MikuPan_GPUFlushRenderPass();
-            TimedGxmFinish();
-            g_ring_offset = 0;
+            RestartStreamRing();
             dst = AllocRing(size, 16U);
         }
         if (dst)
         {
-            memcpy(dst, data, size);
-            b.data = dst;
+            CopyToGpuMemory(dst, data, size);
+            if (g_trace_mark_scenes)
+                MikuPan_TraceUpload(0, size);
+            current = dst;
             b.size = size;
-            b.last_ring_frame = g_frame_index;
         }
-        return;
+        if (g_opaque_grid.vb || OpaqueHeatGrid::vertexSize(size))
+            g_opaque_grid.uploaded(dst, size, data);
+        return dst != nullptr;
     }
 
     /* Persistent buffer (MeshCache VBO/IBO/stream VBO): the new bytes always go
@@ -4229,9 +6896,9 @@ void MikuPan_GPUUploadBuffer(unsigned int id, unsigned int size, const void *dat
      * every earlier draw keeps its data (two uploads in one frame included).
      * The previous block is retired, not freed: once the GPU window has
      * passed, this buffer's next upload writes it again in place. */
-    /* The current block is retired only once the replacement exists: on
-     * allocation failure the buffer keeps its previous contents instead of
-     * losing them (and the GPU-idle release below cannot free it). */
+    /* Keep the current block until the replacement exists. The only
+     * exception is an undersized mesh buffer after the GPU is idle:
+     * the mesh caller can explicitly cancel its draw on failure. */
     bool is_cdram = false;
     size_t dst_cap = 0;
     void *dst = TakeRetiredBlock(b, size, &dst_cap, &is_cdram);
@@ -4245,42 +6912,145 @@ void MikuPan_GPUUploadBuffer(unsigned int id, unsigned int size, const void *dat
         dst_cap = want;
         if (!dst)
         {
-            MikuPan_GPUFlushRenderPass();
-            TimedGxmFinish();
-            for (int s = 0; s < kRingSlots; ++s)
-                FlushDeferredFrees((uint32_t)s);
-            ReleaseAllRetiredBlocksGpuIdle();
+            ReclaimGpuMemory();
+            if (mesh_vao && current && size > b.block_cap)
+            {
+                FreeUnusedGpuMem(current, b.is_cdram);
+                current = nullptr;
+                b.size = 0;
+                b.block_cap = 0;
+            }
             dst = AllocGpuMem(size, false, 16U, &is_cdram);
             if (!dst)
                 dst = AllocGpuMem(size, true, 16U, &is_cdram);
+            if (!dst && g_gxm_inited)
+            {
+                const size_t want =
+                    (size_t)size * 4U > 4U * 1024U * 1024U ? (size_t)size * 4U : 4U * 1024U * 1024U;
+                if (EvictCachedTextures(want, 1U, false, 0U, "buf_alloc") > 0)
+                {
+                    FlushAllDeferredFreesNow();
+                    dst = AllocGpuMem(size, false, 16U, &is_cdram);
+                    if (!dst)
+                        dst = AllocGpuMem(size, true, 16U, &is_cdram);
+                }
+                if (!dst)
+                {
+                    EvictCachedTextures(std::numeric_limits<size_t>::max(), 1U, false, 0U,
+                                        "buf_alloc_all");
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+                    MikuPan_MeshCache_TrimIdle();
+#endif
+                    FlushAllDeferredFreesNow();
+                    dst = AllocGpuMem(size, false, 16U, &is_cdram);
+                    if (!dst)
+                        dst = AllocGpuMem(size, true, 16U, &is_cdram);
+                }
+            }
             dst_cap = size;
-            if (!dst && b.data && size <= b.block_cap)
+            if (!dst && current && size <= b.block_cap)
             {
                 /* The GPU is idle after sceGxmFinish, so the current block
                  * can be rewritten in place. */
-                memcpy(b.data, data, size);
+                CopyToGpuMemory(current, data, size);
+                if (g_trace_mark_scenes)
+                    MikuPan_TraceUpload(0, size);
                 b.size = size;
-                return;
+                return true;
             }
         }
     }
     if (!dst)
     {
+        // ReclaimGpuMemory has just finished the GPU and drained retired
+        // blocks. A checked upload failure invalidates this entire private
+        // VAO. Let the individual retries see the original free spans before
+        // they place any smaller allocations. Keep the IDs for cache cleanup.
+        if (mesh_vao && mesh_vao < kMaxVaos && g_vaos[mesh_vao].used)
+        {
+            const VaoEntry &v = g_vaos[mesh_vao];
+            auto release = [](unsigned int slot) {
+                if (!slot || slot >= kMaxBuffers || !g_buffer_data[slot]) return;
+                BufferEntry &buf = g_buffers[slot];
+                if (!buf.used || buf.is_streaming) return;
+                DropMonoColors(buf);
+                g_buffer_gray_color[slot] = false;
+                FreeUnusedGpuMem(g_buffer_data[slot], buf.is_cdram);
+                g_buffer_data[slot] = nullptr;
+                buf.size = buf.block_cap = 0;
+            };
+            for (unsigned int i = 0; i < v.num_buffers; ++i) release(v.buffers[i]);
+            release(v.ibo);
+        }
         static unsigned int s_upload_fail_logs = 0;
         if (s_upload_fail_logs < 16U)
         {
             ++s_upload_fail_logs;
-            MikuPan_DiagLog("GXM: buffer %u upload of %u B failed (LPDDR and CDRAM full); keeping previous %lu B",
-                            id, size, (unsigned long)b.size);
+            MikuPan_DiagLogDeferred("GXM: buffer %u upload of %u B failed (LPDDR and CDRAM full); retained %lu B",
+                                    id, size, (unsigned long)b.size);
         }
-        return;
+        return false;
     }
     RetireCurrentBlock(id, b);
-    memcpy(dst, data, size);
-    b.data = dst;
+    CopyToGpuMemory(dst, data, size);
+    if (g_trace_mark_scenes)
+        MikuPan_TraceUpload(0, size);
+    current = dst;
     b.size = size;
     b.block_cap = dst_cap;
     b.is_cdram = is_cdram;
+    b.static_rgb = mesh_vao && mesh_vao < kMaxVaos && StaticColorBuffer(g_vaos[mesh_vao]) == id;
+    return true;
+}
+
+void MikuPan_GPUUploadBuffer(unsigned int id, unsigned int size, const void *data)
+{
+    TryUploadBuffer(id, size, data, 0);
+}
+
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+int MikuPan_GPUUploadMeshBuffer(unsigned int id, unsigned int size, const void *data,
+                                unsigned int mesh_vao)
+{
+    if (!TryUploadBuffer(id, size, data, mesh_vao)) return 0;
+    if (mesh_vao && mesh_vao < kMaxVaos)
+    {
+        const auto &v = g_vaos[mesh_vao];
+        if (StaticColorBuffer(v) == id)
+            g_buffer_gray_color[id] = StaticColorsAreGray(data, size);
+        if (g_spot_bounds && v.used && v.num_buffers && v.buffers[0] == id)
+        {
+            const unsigned stride = StaticPositionStride(v.pipeline_type);
+            if (stride) SpotClip::Build(g_spot_bounds[id], data, size, stride);
+        }
+    }
+    return 1;
+}
+#endif
+
+// The two light sections contain 27 and 19 vectors. Compare their raw
+// bytes, including signed zeros and NaN payloads, before advancing their
+// independent generation counters. The packed source can be unaligned.
+template<size_t Bytes>
+static inline bool LightSectionChanged(const uint8_t *dst, const uint8_t *src)
+{
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    static_assert(Bytes % 32 == 16);
+    uint8x16_t a = veorq_u8(vld1q_u8(dst), vld1q_u8(src));
+    uint8x16_t b = vdupq_n_u8(0);
+    for (size_t i = 16; i < Bytes; i += 32)
+    {
+        const auto x = vld1q_u8_x2(dst + i);
+        const auto y = vld1q_u8_x2(src + i);
+        a = vorrq_u8(a, veorq_u8(x.val[0], y.val[0]));
+        b = vorrq_u8(b, veorq_u8(x.val[1], y.val[1]));
+    }
+    const uint32x4_t diff = vreinterpretq_u32_u8(vorrq_u8(a, b));
+    const uint32x2_t pair = vorr_u32(vget_low_u32(diff), vget_high_u32(diff));
+    return vget_lane_u32(vpmax_u32(pair, pair), 0) != 0;
+#else
+    return memcmp(dst, src, Bytes) != 0;
+#endif
 }
 
 void MikuPan_GPUUpdateUniformCPUBuffer(unsigned int id, unsigned int size, const void *data)
@@ -4290,50 +7060,29 @@ void MikuPan_GPUUpdateUniformCPUBuffer(unsigned int id, unsigned int size, const
         return;
     if (size == sizeof(MikuPan_LightData))
     {
-        /* Material alpha changes per model; it is uploaded on every draw that
-         * reads it, so only the other light fields drive the generation. */
-        if (memcmp(&g_lights, data, offsetof(MikuPan_LightData, uMaterialAlpha)) != 0)
+        constexpr size_t spots = offsetof(MikuPan_LightData, uSpotCount);
+        constexpr size_t alpha = offsetof(MikuPan_LightData, uMaterialAlpha);
+        static_assert(alpha + sizeof(g_lights.uMaterialAlpha) == sizeof(g_lights));
+        const auto *src = static_cast<const uint8_t *>(data);
+        auto *dst = reinterpret_cast<uint8_t *>(&g_lights);
+        if (LightSectionChanged<spots>(dst, src))
+        {
             ++g_lights_gen;
-        memcpy(&g_lights, data, size);
+            memcpy(dst, src, spots);
+        }
+        if (LightSectionChanged<alpha - spots>(dst + spots, src + spots))
+        {
+            ++g_spots_gen;
+            memcpy(dst + spots, src + spots, alpha - spots);
+        }
+        if (memcmp(dst + alpha, src + alpha, sizeof(g_lights.uMaterialAlpha)))
+        {
+            ++g_surface_gen;
+            memcpy(dst + alpha, src + alpha, sizeof(g_lights.uMaterialAlpha));
+        }
     }
     else if (size == sizeof(MikuPan_MaterialData))
         memcpy(&g_material, data, size);
-}
-
-static inline uint32_t GxmCompact1By1(uint32_t v)
-{
-    v &= 0x55555555u;
-    v = (v ^ (v >> 1)) & 0x33333333u;
-    v = (v ^ (v >> 2)) & 0x0F0F0F0Fu;
-    v = (v ^ (v >> 4)) & 0x00FF00FFu;
-    v = (v ^ (v >> 8)) & 0x0000FFFFu;
-    return v;
-}
-
-static void SwizzleRgba8Pot(uint32_t *dst, const uint8_t *src, size_t src_pitch,
-                            uint32_t width, uint32_t height)
-{
-    const uint32_t min_dim = (width < height) ? width : height;
-    unsigned k = 0;
-    while ((1u << k) < min_dim)
-        ++k;
-    const uint32_t mask = min_dim - 1u;
-    const uint32_t shift = 2u * k;
-    const uint32_t total = width * height;
-    const bool wide = (width >= height);
-    for (uint32_t i = 0; i < total; ++i)
-    {
-        uint32_t lx = GxmCompact1By1(i >> 1) & mask;
-        uint32_t ly = GxmCompact1By1(i) & mask;
-        const uint32_t upper = (i >> shift) << k;
-        if (wide)
-            lx |= upper;
-        else
-            ly |= upper;
-        uint32_t px;
-        memcpy(&px, src + (size_t)ly * src_pitch + (size_t)lx * 4U, 4U);
-        dst[i] = px;
-    }
 }
 
 /* Classify RGBA8 alpha for blend/shader selection: has_cutout when any texel
@@ -4371,14 +7120,23 @@ static void ScanRgba8AlphaFlags(const uint8_t *src, size_t src_pitch, int width,
     *out_semi = any_semi;
 }
 
+struct GxmIndexedImage
+{
+    const uint32_t *palette;
+    int width;
+    int height;
+    bool packed;
+};
+
 static unsigned int CreateTextureInternal(int width, int height, const void *pixels, int pitch,
-                                          int repeat, bool is_r8, bool is_render_target)
+                                          int repeat, bool is_r8, bool is_render_target,
+                                          const GxmIndexedImage *indexed = nullptr)
 {
     if (width <= 0 || height <= 0)
         return 0;
     ++g_stats.texture_creates;
     ++g_perf.texture_creates;
-    unsigned int id = AllocTextureSlot();
+    unsigned int id = AllocTextureSlotOrEvict();
     if (!id)
         return 0;
 
@@ -4408,24 +7166,48 @@ static unsigned int CreateTextureInternal(int width, int height, const void *pix
 
     t.byte_stride = (size_t)t.stride_px * bpp;
     const size_t total_bytes = t.byte_stride * (size_t)height;
+    t.alloc_bytes = total_bytes;
+    t.last_used_frame = g_frame_index;
 
-    t.data = AllocGpuMem(total_bytes, true, (is_render_target || use_pot_swizzled) ? 64U : 16U, &t.is_cdram);
+    t.data = AllocTextureMem(total_bytes, true, (is_render_target || use_pot_swizzled) ? 64U : 16U,
+                             &t.is_cdram, is_render_target);
     if (!t.data)
     {
-        MikuPan_DiagLog("GXM: texture alloc %dx%d (%lu B) failed!", width, height, (unsigned long)total_bytes);
+        static unsigned int s_tex_alloc_fails = 0;
+        static uint32_t s_last_tex_fail_log_frame = 0;
+        ++s_tex_alloc_fails;
+        if (s_tex_alloc_fails <= 8U || (uint32_t)(g_frame_index - s_last_tex_fail_log_frame) >= 300U)
+        {
+            s_last_tex_fail_log_frame = g_frame_index;
+            MikuPan_DiagLogDeferred("GXM: texture alloc %dx%d (%lu B) failed! (total=%u)",
+                                    width, height, (unsigned long)total_bytes, s_tex_alloc_fails);
+        }
         t.used = false;
+        if (g_live_textures > 0)
+            --g_live_textures;
         return 0;
     }
 
     if (pixels)
     {
+        if (g_trace_mark_scenes)
+            MikuPan_TraceUpload(1, (size_t)width * height * bpp);
         const uint8_t *src = (const uint8_t *)pixels;
         const size_t src_pitch = (pitch > 0) ? (size_t)pitch : (size_t)width * bpp;
         bool any_cutout = false;
         bool any_semi = false;
-        if (!is_r8)
+        if (!is_r8 && !indexed)
             ScanRgba8AlphaFlags(src, src_pitch, width, height, &any_cutout, &any_semi);
-        if (use_pot_swizzled)
+        if (indexed)
+        {
+            if (indexed->packed)
+                GxmSwizzleIndexed<true>((uint32_t *)t.data, src, indexed->palette, width, height,
+                                         &any_cutout, &any_semi, indexed->width, indexed->height);
+            else
+                GxmSwizzleIndexed<false>((uint32_t *)t.data, src, indexed->palette, width, height,
+                                          &any_cutout, &any_semi, indexed->width, indexed->height);
+        }
+        else if (use_pot_swizzled)
         {
             SwizzleRgba8Pot((uint32_t *)t.data, src, src_pitch, (uint32_t)width, (uint32_t)height);
         }
@@ -4434,7 +7216,7 @@ static unsigned int CreateTextureInternal(int width, int height, const void *pix
             uint8_t *dst = (uint8_t *)t.data;
             const size_t row_bytes = (size_t)width * bpp;
             for (int y = 0; y < height; ++y)
-                memcpy(dst + (size_t)y * t.byte_stride, src + (size_t)y * src_pitch, row_bytes);
+                CopyToGpuMemory(dst + (size_t)y * t.byte_stride, src + (size_t)y * src_pitch, row_bytes);
         }
         t.has_cutout = is_r8 ? false : any_cutout;
         t.has_semi_alpha = is_r8 ? false : any_semi;
@@ -4484,7 +7266,9 @@ static unsigned int CreateTextureInternal(int width, int height, const void *pix
     {
         MikuPan_DiagLog("GXM: TextureInit(%dx%d r8=%d) failed: 0x%08x", width, height, is_r8 ? 1 : 0, (unsigned)rc);
     }
-    sceGxmTextureSetMinFilter(&t.gxm_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    t.static_rgba = rc == 0 && pixels && !is_render_target && !is_r8;
+    if (use_rt_tiled || use_pot_swizzled || use_pot_linear)
+        sceGxmTextureSetMinFilter(&t.gxm_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetMagFilter(&t.gxm_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
 
     if (is_render_target)
@@ -4513,11 +7297,44 @@ unsigned int MikuPan_GPUCreateTextureFromSurface(SDL_Surface *surface)
     return id;
 }
 
+int MikuPan_VitaGpuCanPreloadTexture(int width, int height)
+{
+    // Called immediately before CreateTextureInternal on the render thread.
+    // Leave at least a full 512x512 RGBA upload and spare slots for the HUD.
+    // A fitting CDRAM block also avoids a synchronous GPU idle or eviction.
+    const size_t bytes = (size_t)((width + 7) & ~7) * height * 4;
+    size_t largest, blocks;
+    g_cdram_heap.Stats(&largest, &blocks);
+    if (largest < bytes + 1024U * 1024U)
+        return 0;
+
+    unsigned int free_slots = 0;
+    for (unsigned int i = 1; i < kMaxTextures; ++i)
+        if (!g_textures[i].used && ++free_slots > 16)
+            return 1;
+    return 0;
+}
+
 unsigned int MikuPan_GPUCreateTextureRGBA8(int width, int height, const void *pixels,
                                            int pitch, int repeat, int mipmaps)
 {
     (void)mipmaps;
     return CreateTextureInternal(width, height, pixels, pitch, repeat, false, false);
+}
+
+unsigned int MikuPan_GPUCreateTextureIndexed(int width, int height, const uint8_t *indices,
+                                               const uint32_t *palette, int colors,
+                                               int image_width, int image_height)
+{
+    if (!indices || !palette || (colors != 16 && colors != 256) ||
+        width < 16 || height < 16 || width > 4096 || height > 4096 ||
+        !IsPot(width) || !IsPot(height) ||
+        image_width <= 0 || image_height <= 0 || image_width > width || image_height > height ||
+        (colors == 16 && (image_width & 1)))
+        return 0;
+    const GxmIndexedImage image{palette, image_width, image_height, colors == 16};
+    const int pitch = image.packed ? image_width / 2 : image_width;
+    return CreateTextureInternal(width, height, indices, pitch, 1, false, false, &image);
 }
 
 unsigned int MikuPan_GPUCreateTextureR8Target(int width, int height)
@@ -4536,7 +7353,7 @@ unsigned int MikuPan_GPUCreateDepthTexture(int width, int height)
         return 0;
     ++g_stats.texture_creates;
     ++g_perf.texture_creates;
-    unsigned int id = AllocTextureSlot();
+    unsigned int id = AllocTextureSlotOrEvict();
     if (!id)
         return 0;
 
@@ -4549,10 +7366,14 @@ unsigned int MikuPan_GPUCreateDepthTexture(int width, int height)
     t.stride_px = sw;
     t.byte_stride = (size_t)sw * 4U;
     const size_t total = (size_t)sw * (size_t)sh * 4U;
-    t.data = AllocGpuMem(total, true, 64U, &t.is_cdram);
+    t.alloc_bytes = total;
+    t.last_used_frame = g_frame_index;
+    t.data = AllocTextureMem(total, true, 64U, &t.is_cdram, true);
     if (!t.data)
     {
         t.used = false;
+        if (g_live_textures > 0)
+            --g_live_textures;
         return 0;
     }
     sceGxmDepthStencilSurfaceInit(&t.depth_surf,
@@ -4570,6 +7391,7 @@ void MikuPan_GPUReleaseTexture(unsigned int id)
     if (id == 0 || id >= kMaxTextures || !g_textures[id].used)
         return;
     TextureEntry &t = g_textures[id];
+    DropMonoSampler(t);
     if (t.rt)
     {
         MikuPan_GPUFlushRenderPass();
@@ -4579,7 +7401,15 @@ void MikuPan_GPUReleaseTexture(unsigned int id)
     }
     if (t.data)
         DeferFreeGpuMem(t.data, t.is_cdram);
+    for (int s = 0; s < 3; ++s)
+    {
+        if (g_bound_tex[s] == id)
+            g_bound_tex[s] = 0;
+    }
+    InvalidateGxmTextureCacheId(id);
     t = TextureEntry{};
+    if (g_live_textures > 0)
+        --g_live_textures;
 }
 
 void *MikuPan_GPUGetTextureHandle(unsigned int id)
@@ -4600,12 +7430,12 @@ static bool ReinitLinearTexture(TextureEntry &t, void *mem)
 {
     const SceGxmTextureAddrMode u = sceGxmTextureGetUAddrMode(&t.gxm_tex);
     const SceGxmTextureAddrMode v = sceGxmTextureGetVAddrMode(&t.gxm_tex);
-    const SceGxmTextureFilter fmin = sceGxmTextureGetMinFilter(&t.gxm_tex);
     const SceGxmTextureFilter fmag = sceGxmTextureGetMagFilter(&t.gxm_tex);
     const SceGxmTextureFormat tfmt = SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR;
     SceGxmTexture tex;
     int rc;
-    if (IsPot(t.width) && IsPot(t.height) && t.width >= 8)
+    const bool linear = IsPot(t.width) && IsPot(t.height) && t.width >= 8;
+    if (linear)
         rc = sceGxmTextureInitLinear(&tex, mem, tfmt, (unsigned int)t.width, (unsigned int)t.height, 0);
     else
         rc = sceGxmTextureInitLinearStrided(&tex, mem, tfmt, (unsigned int)t.width, (unsigned int)t.height,
@@ -4614,7 +7444,8 @@ static bool ReinitLinearTexture(TextureEntry &t, void *mem)
         return false;
     sceGxmTextureSetUAddrMode(&tex, u);
     sceGxmTextureSetVAddrMode(&tex, v);
-    sceGxmTextureSetMinFilter(&tex, fmin);
+    if (linear)
+        sceGxmTextureSetMinFilter(&tex, sceGxmTextureGetMinFilter(&t.gxm_tex));
     sceGxmTextureSetMagFilter(&tex, fmag);
     t.gxm_tex = tex;
     /* Force BindSamplerSlot to reapply the nearest override on next use. */
@@ -4630,8 +7461,14 @@ static void UploadTextureRGBA8(unsigned int id, int width, int height,
     ++g_stats.texture_uploads;
     ++g_perf.texture_uploads;
     TextureEntry &t = g_textures[id];
+    t.last_used_frame = g_frame_index;
     if (width != t.width || height != t.height || !t.data)
         return;
+    DropMonoSampler(t);
+    t.static_rgba = false; // subsequent uploads, including movie frames, are dynamic
+    InvalidateGxmTextureCacheId(id);
+    if (g_trace_mark_scenes)
+        MikuPan_TraceUpload(1, (size_t)width * height * 4U);
     MarkTextureWritten(id);
     const uint8_t *src = (const uint8_t *)pixels;
     const size_t src_pitch = (pitch > 0) ? (size_t)pitch : (size_t)width * 4U;
@@ -4660,7 +7497,7 @@ static void UploadTextureRGBA8(unsigned int id, int width, int height,
     if (!t.is_render_target && !t.is_depth && !t.is_r8 && !t.is_tiled)
     {
         bool nb_cdram = false;
-        void *nb = AllocGpuMem(total_bytes, t.is_cdram, 64U, &nb_cdram);
+        void *nb = AllocTextureMem(total_bytes, true, 64U, &nb_cdram, false);
         if (nb)
         {
             dst_mem = nb;
@@ -4730,10 +7567,10 @@ static void UploadTextureRGBA8(unsigned int id, int width, int height,
     uint8_t *dst = (uint8_t *)dst_mem;
     const size_t row_bytes = (size_t)width * 4U;
     if (src_pitch == row_bytes && t.byte_stride == row_bytes)
-        memcpy(dst, src, row_bytes * (size_t)height);
+        CopyToGpuMemory(dst, src, row_bytes * (size_t)height);
     else
         for (int y = 0; y < height; ++y)
-            memcpy(dst + (size_t)y * t.byte_stride, src + (size_t)y * src_pitch, row_bytes);
+            CopyToGpuMemory(dst + (size_t)y * t.byte_stride, src + (size_t)y * src_pitch, row_bytes);
 
     if (orphaned)
     {
@@ -4757,6 +7594,179 @@ extern "C" void MikuPan_VitaGpuUploadTextureRGBA8Opaque(unsigned int id, int wid
     UploadTextureRGBA8(id, width, height, pixels, pitch, true);
 }
 
+/* --- GPU YUV420p movie path ---------------------------------------------- */
+static bool UploadTextureR8Plane(unsigned int id, const void *src, int pitch,
+                                 int width, int height)
+{
+    if (id == 0 || id >= kMaxTextures || !src || pitch <= 0 || width <= 0 ||
+        height <= 0)
+        return false;
+
+    TextureEntry &t = g_textures[id];
+    if (!t.used || !t.is_r8 || !t.data || width != t.width || height != t.height ||
+        (size_t)pitch < (size_t)width)
+        return false;
+
+    t.last_used_frame = g_frame_index;
+    MarkTextureWritten(id);
+
+    const uint8_t *s = (const uint8_t *)src;
+    const size_t row_bytes = (size_t)width;
+
+    if ((size_t)pitch == row_bytes && t.byte_stride == row_bytes)
+    {
+        memcpy(t.data, s, row_bytes * (size_t)height);
+        return true;
+    }
+
+    uint8_t *d = (uint8_t *)t.data;
+    for (int y = 0; y < height; ++y)
+        memcpy(d + (size_t)y * t.byte_stride, s + (size_t)y * pitch, row_bytes);
+    return true;
+}
+
+int MikuPan_VitaGpuMovieYuvCreateRing(int width, int height)
+{
+    if (width <= 0 || height <= 0 || (width & 1) || (height & 1))
+        return 0;
+    if (!g_gxm_inited || !g_ctx)
+        return 0;
+    if (!g_movie_yuv_ready)
+    {
+        MikuPan_DiagLog("GXM: movie YUV ring unavailable (movie_yuv_f.gxp)");
+        return 0;
+    }
+
+    if (g_movie_yuv_ring.ready)
+    {
+        if (g_movie_yuv_ring.width == width && g_movie_yuv_ring.height == height)
+            return 1;
+        MikuPan_VitaGpuMovieYuvDestroyRing();
+    }
+
+    const int planes[3][2] = {{width, height},
+                              {width / 2, height / 2},
+                              {width / 2, height / 2}};
+
+    for (int s = 0; s < kMovieYuvRingSlots; ++s)
+    {
+        for (int p = 0; p < 3; ++p)
+        {
+            const unsigned int id = CreateTextureInternal(
+                planes[p][0], planes[p][1], nullptr, 0, 0, true, false);
+            if (!id)
+            {
+                MikuPan_DiagLog("GXM: movie YUV ring alloc failed at slot %d plane %d",
+                                s, p);
+                MikuPan_VitaGpuMovieYuvDestroyRing();
+                return 0;
+            }
+            g_movie_yuv_ring.ids[s][p] = id;
+        }
+    }
+
+    g_movie_yuv_ring.width = width;
+    g_movie_yuv_ring.height = height;
+    g_movie_yuv_ring.slot = 0;
+    g_movie_yuv_ring.ready = true;
+
+    const size_t frame_bytes =
+        (size_t)width * (size_t)height + 2U * (size_t)planes[1][0] * (size_t)planes[1][1];
+    MikuPan_DiagLog("GXM: movie YUV ring %dx%d, %d slots, %.2f MiB (RGBA ring was %.2f MiB)",
+                    width, height, kMovieYuvRingSlots,
+                    (double)(frame_bytes * kMovieYuvRingSlots) / (1024.0 * 1024.0),
+                    (double)((size_t)width * (size_t)height * 4U * kMovieYuvRingSlots) /
+                        (1024.0 * 1024.0));
+    return 1;
+}
+
+void MikuPan_VitaGpuMovieYuvDestroyRing(void)
+{
+    for (int s = 0; s < kMovieYuvRingSlots; ++s)
+    {
+        for (int p = 0; p < 3; ++p)
+        {
+            if (g_movie_yuv_ring.ids[s][p])
+            {
+                MikuPan_GPUReleaseTexture(g_movie_yuv_ring.ids[s][p]);
+                g_movie_yuv_ring.ids[s][p] = 0;
+            }
+        }
+    }
+
+    g_movie_yuv_ring.ready = false;
+    g_movie_yuv_ring.width = 0;
+    g_movie_yuv_ring.height = 0;
+    g_movie_yuv_ring.slot = 0;
+}
+
+int MikuPan_VitaGpuMovieYuvUploadFrame(const void *y, int y_stride,
+                                       const void *u, int u_stride,
+                                       const void *v, int v_stride,
+                                       unsigned int out_ids[3])
+{
+    if (!out_ids || !g_movie_yuv_ring.ready)
+        return 0;
+
+    const int slot = g_movie_yuv_ring.slot;
+    const int chroma_w = g_movie_yuv_ring.width / 2;
+    const int chroma_h = g_movie_yuv_ring.height / 2;
+
+    if (!UploadTextureR8Plane(g_movie_yuv_ring.ids[slot][0], y, y_stride,
+                              g_movie_yuv_ring.width, g_movie_yuv_ring.height) ||
+        !UploadTextureR8Plane(g_movie_yuv_ring.ids[slot][1], u, u_stride,
+                              chroma_w, chroma_h) ||
+        !UploadTextureR8Plane(g_movie_yuv_ring.ids[slot][2], v, v_stride,
+                              chroma_w, chroma_h))
+        return 0;
+
+    ++g_stats.texture_uploads;
+    ++g_perf.texture_uploads;
+    if (g_trace_mark_scenes)
+        MikuPan_TraceUpload(1, (size_t)g_movie_yuv_ring.width *
+                                   (size_t)g_movie_yuv_ring.height * 3U / 2U);
+
+    out_ids[0] = g_movie_yuv_ring.ids[slot][0];
+    out_ids[1] = g_movie_yuv_ring.ids[slot][1];
+    out_ids[2] = g_movie_yuv_ring.ids[slot][2];
+
+    g_movie_yuv_ring.slot = (slot + 1) % kMovieYuvRingSlots;
+    return 1;
+}
+
+void MikuPan_VitaGpuMovieYuvSetColorimetry(int full_range, int bt709)
+{
+    if (full_range)
+    {
+        g_movie_yuv[0] = 1.0f;
+        g_movie_yuv[1] = 0.0f;
+        g_movie_yuv[2] = 1.0f;
+        g_movie_yuv[3] = -128.0f / 255.0f;
+    }
+    else
+    {
+        g_movie_yuv[0] = 255.0f / 219.0f;
+        g_movie_yuv[1] = -16.0f / 219.0f;
+        g_movie_yuv[2] = 255.0f / 224.0f;
+        g_movie_yuv[3] = -128.0f / 224.0f;
+    }
+
+    if (bt709)
+    {
+        g_movie_yuv_coef[0] = 1.5748f;
+        g_movie_yuv_coef[1] = 0.187324f;
+        g_movie_yuv_coef[2] = 0.468124f;
+        g_movie_yuv_coef[3] = 1.8556f;
+    }
+    else
+    {
+        g_movie_yuv_coef[0] = 1.402f;
+        g_movie_yuv_coef[1] = 0.344136f;
+        g_movie_yuv_coef[2] = 0.714136f;
+        g_movie_yuv_coef[3] = 1.772f;
+    }
+}
+
 struct ScopedCapture
 {
     const bool was_skipping = g_skip_draw;
@@ -4778,16 +7788,80 @@ struct ScopedCapture
     }
 };
 
+static GxmFsId DrawArraysInternal(unsigned int gl_mode, int first, int count,
+                                  const float *solid_color, bool photo_band);
+
+// A previous capture can still be in the target after a failed draw. Only
+// a submitted scene may be read, even when notifications are unavailable.
+int MikuPan_VitaGpuSubmitPhoto(unsigned int source, unsigned int id,
+                               const float *vertices, unsigned int *token)
+{
+    if (token)
+        *token = 0;
+    if (!g_ctx || g_skip_draw || g_target != MIKUPAN_GPU_TARGET_SCREEN_COPY ||
+        g_target_color_id != id || !id || id >= kMaxTextures ||
+        g_bound_tex[0] != source || !source || source >= kMaxTextures ||
+        !g_textures[source].used || source == id ||
+        !MikuPan_VitaGpuMatchesSpriteUpload(UV4_COLOUR4_POSITION4, vertices, sizeof(float[4][12])))
+        return 0;
+    const auto &t = g_textures[id];
+    if (!t.used || !t.data || t.is_r8 || t.is_depth ||
+        DrawArraysInternal(GL_TRIANGLE_STRIP, 0, 4, nullptr, false) == FS_COUNT)
+        return 0;
+    if (!token || !g_photo_notif_addr || dq::g_armed || !t.is_tiled)
+        return FlushRenderPassWithTrace(nullptr) == 0;
+    const auto notif = NextPhotoNotification();
+    if (FlushRenderPassWithTrace(nullptr, &notif) != 0)
+        return 0;
+    g_preview_readback = {id, t.write_serial, notif.value};
+    *token = notif.value;
+    return 1;
+}
+
+// 1 complete, 0 still in flight, -1 source no longer available.
+static int ReadPhotoPixels(const PhotoReadback &job, int width, int height,
+                           unsigned char *out, int wait)
+{
+    if (!g_photo_notif_addr || !job.completion || !job.texture || job.texture >= kMaxTextures ||
+        !out || width <= 0 || height <= 0)
+        return -1;
+    const auto &t = g_textures[job.texture];
+    if (!t.used || !t.data || !t.is_tiled || t.is_r8 || t.is_depth ||
+        width > t.width || height > t.height || t.write_serial != job.version)
+        return -1;
+    if (uint32_t(*g_photo_notif_addr - job.completion) >= 0x80000000u)
+    {
+        if (!wait)
+            return 0;
+        return MikuPan_GPUReadTextureRGBA8(job.texture, width, height, out) ? 1 : -1;
+    }
+    __sync_synchronize();
+    ++g_stats.read_rgba8_calls;
+    ++g_perf.readbacks;
+    GxmReadTiledRgba8((const uint8_t *)t.data, t.stride_px, width, height, out, width);
+    return 1;
+}
+
+int MikuPan_VitaGpuReadPhoto(unsigned int token, int width, int height,
+                             unsigned char *out, int wait)
+{
+    if (token != g_preview_readback.completion)
+        return -1;
+    return ReadPhotoPixels(g_preview_readback, width, height, out, wait);
+}
+
 int MikuPan_GPUReadTextureRGBA8(unsigned int texture_id, int width, int height,
                                 unsigned char *out_rgba)
 {
     ScopedCapture capture;
     ++g_stats.read_rgba8_calls;
     ++g_perf.readbacks;
-    if (!out_rgba || texture_id == 0 || texture_id >= kMaxTextures || !g_textures[texture_id].used)
+    if (!out_rgba || width <= 0 || height <= 0 || texture_id == 0 || texture_id >= kMaxTextures || !g_textures[texture_id].used)
         return 0;
     TextureEntry &t = g_textures[texture_id];
     if (!t.data || t.is_r8 || t.is_depth)
+        return 0;
+    if (texture_id == g_scene_color_id && !EnsureSceneClear())
         return 0;
     MikuPan_GPUFlushRenderPass();
     TimedGxmFinish();
@@ -4796,19 +7870,7 @@ int MikuPan_GPUReadTextureRGBA8(unsigned int texture_id, int width, int height,
     const uint8_t *src = (const uint8_t *)t.data;
     if (t.is_tiled)
     {
-        const uint32_t *src32 = (const uint32_t *)src;
-        const int tiles_x = t.stride_px >> 5;
-        for (int y = 0; y < ch; ++y)
-        {
-            uint32_t *drow = (uint32_t *)(out_rgba + (size_t)y * (size_t)width * 4U);
-            const int ty = y >> 5;
-            const int iy = (y & 31) << 5;
-            for (int x = 0; x < cw; ++x)
-            {
-                const size_t tidx = ((size_t)(ty * tiles_x + (x >> 5)) << 10) + (size_t)(iy + (x & 31));
-                drow[x] = src32[tidx];
-            }
-        }
+        GxmReadTiledRgba8(src, t.stride_px, cw, ch, out_rgba, width);
         return 1;
     }
     if (t.is_swizzled)
@@ -4846,8 +7908,70 @@ int MikuPan_GPUReadTextureRGBA8(unsigned int texture_id, int width, int height,
     return 1;
 }
 
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+// The previous 1:1 copy is complete. If its only subsequent scene write
+// is an indexed parts grid, only tiles under that grid need refreshing.
+// Keep the full quad and viewport so texture interpolation is unchanged.
+extern "C" void MikuPan_VitaGpuNoteGridWrite(unsigned int vao, int vertices, int indices, const float box[4])
+{
+    LastCopy &c = g_last_copy;
+    c.grid_serial = 0;
+    if (!box || c.partial || !g_in_scene || g_skip_draw || g_target != MIKUPAN_GPU_TARGET_SCENE ||
+        g_pending_clear_color || g_pending_clear_depth || g_sampler_nearest_override ||
+        !c.src || !c.dst || c.src >= kMaxTextures || c.dst >= kMaxTextures || c.src == c.dst ||
+        c.src != g_target_color_id || c.src != g_scene_color_id ||
+        c.dst != g_bound_tex[0] || !c.dst_serial || c.dst_serial == UINT32_MAX ||
+        g_textures[c.src].write_serial != c.dst_serial + 1u ||
+        g_textures[c.dst].write_serial != c.dst_serial || g_textures[c.src].last_nearest != 0 ||
+        g_current_shader != HEAT_HAZE_SHADER || g_shader_override >= 0 ||
+        !vao || vao >= kMaxVaos || vao != g_bound_vao || !g_vaos[vao].used ||
+        g_vaos[vao].pipeline_type != UV4_COLOUR4_POSITION4 ||
+        c.w != g_scene_w || c.h != g_scene_h || ((c.w | c.h) & 31) ||
+        g_textures[c.src].width != c.w || g_textures[c.src].height != c.h ||
+        // The tracked box clamps NDC before projection. Require a full viewport.
+        g_viewport[0] || g_viewport[1] || g_viewport[2] != g_logical_scene_w ||
+        g_viewport[3] != g_logical_scene_h || g_logical_scene_w <= 0 || g_logical_scene_h <= 0 ||
+        vertices < 3 || vertices > 289 || indices < 3 || indices > 1536 ||
+        !g_textures[c.src].is_tiled || !g_textures[c.dst].is_tiled)
+        return;
+
+    // GPUPrepareIndexedStream reserves space for these adjacent uploads.
+    // Reject stale handles or failed uploads without reading uncached RAM.
+    const unsigned vb = g_vaos[vao].buffers[0], ib = g_vaos[vao].ibo;
+    const size_t vbytes = vertices * sizeof(float[12]), ibytes = indices * sizeof(uint16_t);
+    if (!vb || !ib || vb >= kMaxBuffers || ib >= kMaxBuffers ||
+        !g_buffers[vb].used || !g_buffers[ib].used ||
+        !g_buffers[vb].is_streaming || !g_buffers[ib].is_streaming ||
+        g_buffers[vb].size != vbytes || g_buffers[ib].size != ibytes ||
+        !g_ring_base || g_ring_offset < vbytes + ibytes)
+        return;
+    const auto *end = g_ring_base + (g_frame_index % kRingSlots) * kRingSliceBytes + g_ring_offset;
+    if (g_buffer_data[ib] != end - ibytes || g_buffer_data[vb] != end - ibytes - vbytes)
+        return;
+
+    // The tracked box already includes one raster pixel. Allow two more
+    // texels for the bilinear footprint and round out to whole 32x32 tiles.
+    for (int i = 0; i < 2; ++i)
+    {
+        const int n = i ? c.h : c.w;
+        if (!(box[i] >= -1.0f && box[i] < box[i + 2] && box[i + 2] <= 2.0f))
+            return;
+        const int lo = (int)fmaxf(0.0f, box[i] * n - 2.0f) & ~31;
+        const int hi = (int)fminf((float)n - 1.0f, box[i + 2] * n + 2.0f) | 31;
+        if (lo >= n || hi < lo)
+            return;
+        c.grid_tiles[i] = (uint16_t)lo;
+        c.grid_tiles[i + 2] = (uint16_t)hi;
+    }
+    c.grid_serial = g_textures[c.src].write_serial;
+}
+#endif
+
 static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float v1,
-                       unsigned int dst_id, int dst_w, int dst_h, bool nearest)
+                       unsigned int dst_id, int dst_w, int dst_h, bool nearest,
+                       GxmFsId shader = FS_POSTPROCESS_FAST,
+                       const SceGxmNotification *photo = nullptr,
+                       const uint16_t *read_tiles = nullptr)
 {
     if (src_id == 0 || src_id >= kMaxTextures || !g_textures[src_id].used)
         return 0;
@@ -4857,7 +7981,15 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
     if (!dst.is_render_target || !EnsureRenderTargetCreated(&dst))
         return 0;
 
-    MikuPan_GPUFlushRenderPass();
+    // Both full scene copies and cropped readbacks reach this flush.
+    if (src_id == g_scene_color_id && !EnsureSceneClear())
+        return 0;
+
+    // A speculative copy may certify a source only after a successful
+    // submission. Ordinary blits can also start outside a render pass.
+    const int flush_rc = FlushRenderPassWithTrace(nullptr);
+    if (flush_rc != 0 && (photo || read_tiles))
+        return 0;
 
     /* Time this scene's begin/end CPU cost: a render target that is out of
      * free scene slots makes sceGxmBeginScene wait for the GPU, and none of
@@ -4875,6 +8007,8 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
         }
         return 0;
     }
+    if (g_trace_mark_scenes)
+        TraceSceneBegin(ct0);
     ++g_perf.scenes_begun;
     InvalidateDrawCache();
     bool drew = false;
@@ -4893,42 +8027,94 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
             {{u1, v1, 0, 0}, {1, 1, 1, 1}, {   x1,   y1, 0.0f, 1.0f}},
             {{u0, v1, 0, 0}, {1, 1, 1, 1}, {-1.0f,   y1, 0.0f, 1.0f}},
         };
-        memcpy(verts, q, sizeof(q));
+        CopyToGpuMemory(verts, q, sizeof(q));
 
         SceGxmVertexProgram *vp = GetOrCreateVertexProgram(VS_SPRITE, UV4_COLOUR4_POSITION4);
-        SceGxmFragmentProgram *fp = GetOrCreateFragmentProgram(FS_POSTPROCESS_FAST, VS_SPRITE, 0, 0, SCE_GXM_COLOR_MASK_ALL, dst.is_r8);
+        SceGxmFragmentProgram *fp = GetOrCreateFragmentProgram(shader, VS_SPRITE, 0, 0, SCE_GXM_COLOR_MASK_ALL, dst.is_r8);
         if (vp && fp)
         {
             sceGxmSetViewport(g_ctx,
                               0.5f * (float)dst.width, 0.5f * (float)dst.width,
                               0.5f * (float)dst.height, -0.5f * (float)dst.height,
                               0.0f, 1.0f);
-            sceGxmSetRegionClip(g_ctx, SCE_GXM_REGION_CLIP_OUTSIDE,
-                                0, 0, (unsigned int)(dst.width - 1), (unsigned int)(dst.height - 1));
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+            const LastCopy &c = g_last_copy;
+            if (read_tiles)
+                sceGxmSetRegionClip(g_ctx, SCE_GXM_REGION_CLIP_OUTSIDE,
+                                    read_tiles[0], read_tiles[1], read_tiles[2], read_tiles[3]);
+            else if (flush_rc == 0 && !c.partial && c.grid_serial && c.src == src_id && c.dst == dst_id &&
+                c.grid_serial == g_textures[src_id].write_serial && c.dst_serial == dst.write_serial &&
+                dst_w == c.w && dst_h == c.h && dst.width == c.w && dst.height == c.h &&
+                !nearest && !g_sampler_nearest_override && !photo && shader == FS_POSTPROCESS_FAST &&
+                u0 == 0.0f && v0 == 0.0f && u1 == 1.0f && v1 == 1.0f)
+                sceGxmSetRegionClip(g_ctx, SCE_GXM_REGION_CLIP_OUTSIDE,
+                                    c.grid_tiles[0], c.grid_tiles[1], c.grid_tiles[2], c.grid_tiles[3]);
+            else
+#endif
+                sceGxmSetRegionClip(g_ctx, SCE_GXM_REGION_CLIP_OUTSIDE,
+                                    0, 0, (unsigned int)(dst.width - 1), (unsigned int)(dst.height - 1));
             sceGxmSetCullMode(g_ctx, SCE_GXM_CULL_NONE);
             sceGxmSetFrontDepthFunc(g_ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
             sceGxmSetFrontDepthWriteEnable(g_ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
             sceGxmSetVertexProgram(g_ctx, vp);
             sceGxmSetFragmentProgram(g_ctx, fp);
-            BindSamplerSlot(0, src_id, nearest);
-            sceGxmSetVertexStream(g_ctx, 0, verts);
-            sceGxmDraw(g_ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, g_clear_quad_idx, 6);
-            drew = true;
+            bool uniforms_ok = true;
+            if (shader == FS_FINDER_BLUR_PREFILTER)
+            {
+                const TextureEntry &src = g_textures[src_id];
+                const float source_size[4] = {(float)src.width, (float)src.height, 0.0f, 0.0f};
+                const SceGxmProgramParameter *p = g_fs_params[shader].uTextureSize.p;
+                void *uniforms = nullptr;
+                uniforms_ok = p && sceGxmReserveFragmentDefaultUniformBuffer(g_ctx, &uniforms) == 0 &&
+                              sceGxmSetUniformDataF(uniforms, p, 0, 4, source_size) == 0;
+            }
+            if (uniforms_ok && BindSamplerSlot(0, src_id, nearest))
+            {
+                if (sceGxmSetVertexStream(g_ctx, 0, verts) == 0)
+                    drew = DrawGxm(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, g_clear_quad_idx, 6) == 0;
+            }
         }
     }
-    sceGxmEndScene(g_ctx, nullptr, nullptr);
+    const int end_rc = g_trace_mark_scenes || photo
+        ? EndGxmScene(SDL_GetPerformanceCounter(), MIKUPAN_GPU_TARGET_SCREEN_COPY, nullptr, nullptr, photo)
+        : sceGxmEndScene(g_ctx, nullptr, nullptr);
     InvalidateDrawCache();
     /* Without the draw the copy did not happen: reporting success would let
      * MikuPan_GPUCopyTexture record it in g_last_copy and skip the retry. */
     if (drew)
         MarkTextureWritten(dst_id);
     PerfAddTicks(g_perf.copy_scene_ticks, ct0, SDL_GetPerformanceCounter());
-    return drew ? 1 : 0;
+    return drew && !end_rc ? 1 : 0;
 }
 
-int MikuPan_GPUBlitTextureRegion(unsigned int src_texture_id, int src_x, int src_y,
-                                 int src_w, int src_h, unsigned int dst_texture_id,
-                                 int dst_w, int dst_h)
+extern "C" unsigned int MikuPan_VitaGpuPrefilterFinderBlur(unsigned int src_id)
+{
+    if (g_skip_draw || !src_id || src_id != g_scene_color_id || !g_in_scene ||
+        g_pending_clear_color || g_target != MIKUPAN_GPU_TARGET_SCENE ||
+        g_shader_override >= 0 || g_sampler_nearest_override || !g_finder_blur_ready)
+        return 0;
+
+    const int w = (g_scene_w + 1) / 2;
+    const int h = (g_scene_h + 1) / 2;
+    if (g_finder_blur_id == 0)
+        g_finder_blur_id = MikuPan_GPUCreateRenderTextureRGBA8(w, h);
+    if (g_finder_blur_id == 0)
+        return 0;
+
+    if (!BlitTexQuad(src_id, 0.0f, 0.0f, 1.0f, 1.0f, g_finder_blur_id, w, h, false,
+                     FS_FINDER_BLUR_PREFILTER))
+        return 0;
+
+    // This replaces the ordinary finder scene copy, not the shared aura snapshot.
+    ++g_stats.copy_tex_calls;
+    ++g_perf.copy_reasons[MIKUPAN_SCREEN_COPY_REASON_FINDER];
+    ++g_perf.finder_blur_prefilters;
+    return g_finder_blur_id;
+}
+
+static int BlitRegion(unsigned int src_texture_id, int src_x, int src_y,
+                      int src_w, int src_h, unsigned int dst_texture_id,
+                      int dst_w, int dst_h, const SceGxmNotification *photo)
 {
     /* This crop feeds the RGBA8 readback, which counts the capture. */
     ScopedCapture capture(false);
@@ -4941,7 +8127,51 @@ int MikuPan_GPUBlitTextureRegion(unsigned int src_texture_id, int src_x, int src
     return BlitTexQuad(src_texture_id,
                        (float)src_x / (float)s.width, (float)src_y / (float)s.height,
                        (float)(src_x + src_w) / (float)s.width, (float)(src_y + src_h) / (float)s.height,
-                       dst_texture_id, dst_w, dst_h, true);
+                       dst_texture_id, dst_w, dst_h, true, FS_POSTPROCESS_FAST, photo);
+}
+
+int MikuPan_GPUBlitTextureRegion(unsigned int src, int x, int y, int w, int h,
+                                 unsigned int dst, int width, int height)
+{
+    return BlitRegion(src, x, y, w, h, dst, width, height, nullptr);
+}
+
+// The last unblurred review frames can already contain the exact picture
+// used for the fade. Prepare the crop early, but never touch shared PS2
+// work memory until the original capture tick. A changed source, expired
+// target or different drawing state takes the normal synchronous path.
+int MikuPan_VitaGpuPhotoFade(unsigned int src, int x, int y, int w, int h,
+                             unsigned int dst, int width, int height, unsigned char *work)
+{
+    const int crop[6] = {x, y, w, h, width, height};
+    const bool verified = g_photo_notif_addr && g_composition_serial &&
+        g_in_scene && !g_skip_draw && g_target == MIKUPAN_GPU_TARGET_SCENE &&
+        src == g_scene_color_id && src == g_target_color_id && src == g_composition.scene &&
+        g_textures[src].write_serial == g_composition_serial &&
+        dst && dst < kMaxTextures && g_textures[dst].used && g_textures[dst].is_tiled;
+    const bool match = verified && g_fade_readback.texture == dst &&
+        g_textures[dst].write_serial == g_fade_readback.version &&
+        memcmp(crop, g_prefetched_crop, sizeof(crop)) == 0 &&
+        memcmp(&g_composition, &g_prefetched_composition, sizeof(g_composition)) == 0;
+    if (!work)
+    {
+        if (!verified || match)
+            return 0;
+        const auto notif = NextPhotoNotification();
+        if (!BlitRegion(src, x, y, w, h, dst, width, height, &notif))
+            return 0;
+        g_prefetched_composition = g_composition;
+        memcpy(g_prefetched_crop, crop, sizeof(crop));
+        g_fade_readback = {dst, g_textures[dst].write_serial, notif.value};
+        return 1;
+    }
+
+    const auto pending = g_fade_readback;
+    g_fade_readback = {};
+    if (match && ReadPhotoPixels(pending, width, height, work, 1) == 1)
+        return 1;
+    return BlitRegion(src, x, y, w, h, dst, width, height, nullptr) &&
+           MikuPan_GPUReadTextureRGBA8(dst, width, height, work);
 }
 
 int MikuPan_GPUReadTextureR8(unsigned int texture_id, int size, unsigned char *out_r8)
@@ -4976,6 +8206,9 @@ int MikuPan_GPUDepthQueryPointVisibleWorldScreenQueued(int kind, int object_id, 
 {
     ++g_stats.depth_query_calls;
     (void)screen_x; (void)screen_y;   /* the point is re-projected at submit time */
+    /* Treat probes as unresolved, not as a request for the legacy CPU fallback. */
+    if (MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_DQ))
+        return MIKUPAN_GPU_DEPTH_QUERY_PENDING;
     if (!world_pos || !g_gxm_inited || !dq::g_dq)
         return -1;
     if (!g_skip_draw)
@@ -5014,6 +8247,72 @@ int MikuPan_GPUDepthQueryPointVisibleWorldScreenQueued(int kind, int object_id, 
     return visible;
 }
 
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+// Keep the full-viewport quad and UVs. The caller has included the filter
+// footprint of both vertex UVs and destination samples. Round outwards by
+// another three texels and to complete tiles. Invalid bounds require a full copy.
+static bool GridReadTiles(uint16_t tiles[4], const float box[4], int w, int h)
+{
+    if (!box || w < 32 || h < 32 || ((w | h) & 31) || w > 4096 || h > 4096)
+        return false;
+    for (int i = 0; i < 2; ++i)
+    {
+        const int n = i ? h : w;
+        if (!(box[i] >= -1.0f && box[i] < box[i + 2] && box[i + 2] <= 2.0f))
+            return false;
+        const int lo = (int)fmaxf(0.0f, box[i] * n - 3.0f) & ~31;
+        const int hi = (int)fminf((float)n - 1.0f, box[i + 2] * n + 3.0f) | 31;
+        if (hi < lo || lo >= n) return false;
+        tiles[i] = (uint16_t)lo;
+        tiles[i + 2] = (uint16_t)hi;
+    }
+    const int pixels = (tiles[2] - tiles[0] + 1) * (tiles[3] - tiles[1] + 1);
+    return 4 * pixels <= 3 * w * h;
+}
+
+// Private scratch texture. A partial result can still open a read-only
+// depth pass, but cannot satisfy an ordinary copy, phase snapshot or the
+// dirty-grid optimisation, all of which require complete content.
+extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst,
+                                          int w, int h, const float box[4])
+{
+    uint16_t tiles[4];
+    if (!src || src >= kMaxTextures || !dst || dst >= kMaxTextures || src == dst ||
+        !g_in_scene || g_target != MIKUPAN_GPU_TARGET_SCENE || g_skip_draw ||
+        g_pending_clear_color || g_pending_clear_depth || g_sampler_nearest_override ||
+        g_shader_override >= 0 || src != g_target_color_id || src != g_scene_color_id ||
+        w != g_scene_w || h != g_scene_h || g_viewport[0] || g_viewport[1] ||
+        g_viewport[2] != g_logical_scene_w || g_viewport[3] != g_logical_scene_h ||
+        g_logical_scene_w <= 0 || g_logical_scene_h <= 0 ||
+        !g_textures[src].used || !g_textures[dst].used ||
+        !g_textures[src].is_tiled || !g_textures[dst].is_tiled ||
+        g_textures[src].width != w || g_textures[src].height != h ||
+        g_textures[dst].width != w || g_textures[dst].height != h ||
+        g_textures[dst].repeat || g_textures[dst].is_depth || g_textures[dst].is_r8 ||
+        MikuPan_VitaGpuCopyIsCurrent(src, dst) || !GridReadTiles(tiles, box, w, h))
+        return 0;
+
+    // Prefer updating a previously complete texture. It stays reusable.
+    const LastCopy &c = g_last_copy;
+    if (!c.partial && c.grid_serial && c.src == src && c.dst == dst &&
+        c.grid_serial == g_textures[src].write_serial &&
+        c.dst_serial == g_textures[dst].write_serial)
+        return 0;
+
+    if (!BlitTexQuad(src, 0, 0, 1, 1, dst, w, h, false, FS_POSTPROCESS_FAST, nullptr, tiles))
+    {
+        g_last_copy = LastCopy{};
+        return 0;
+    }
+    ++g_stats.copy_tex_calls;
+    ++g_perf.copy_reasons[g_copy_reason];
+    g_copy_reason = 0;
+    g_last_copy = {src, dst, w, h, g_textures[src].write_serial, g_textures[dst].write_serial};
+    g_last_copy.partial = true;
+    return 1;
+}
+#endif
+
 void MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_texture_id, int width, int height)
 {
     ScopedCapture capture;
@@ -5036,6 +8335,10 @@ void MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_textur
     const bool dst_ok = dst_texture_id > 0 && dst_texture_id < kMaxTextures &&
                         g_textures[dst_texture_id].used;
     if (src_ok && dst_ok &&
+        !(src_texture_id == g_target_color_id && (g_pending_clear_color || g_pending_clear_depth)) &&
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+        !g_last_copy.partial &&
+#endif
         g_last_copy.src == src_texture_id && g_last_copy.dst == dst_texture_id &&
         g_last_copy.w == dw && g_last_copy.h == dh &&
         g_last_copy.src_serial == g_textures[src_texture_id].write_serial &&
@@ -5050,6 +8353,10 @@ void MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_textur
     if (BlitTexQuad(src_texture_id, 0.0f, 0.0f, 1.0f, 1.0f, dst_texture_id, dw, dh, false) &&
         src_ok && dst_ok)
     {
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+        g_last_copy.grid_serial = 0;
+        g_last_copy.partial = false;
+#endif
         g_last_copy.src = src_texture_id;
         g_last_copy.dst = dst_texture_id;
         g_last_copy.w = dw;
@@ -5073,8 +8380,8 @@ unsigned int MikuPan_GPURegisterVertexArray(int pipeline_type, unsigned int num_
     v.pipeline_type = pipeline_type;
     v.num_buffers = (num_buffers <= 4) ? num_buffers : 4;
     for (unsigned int i = 0; i < v.num_buffers; ++i)
-        v.buffers[i] = buffers ? buffers[i] : 0;
-    v.ibo = ibo;
+        v.buffers[i] = buffers ? BufferSlot(buffers[i]) : 0;
+    v.ibo = BufferSlot(ibo);
     return id;
 }
 
@@ -5086,8 +8393,8 @@ void MikuPan_GPUUpdateVertexArrayBuffers(unsigned int vao, unsigned int num_buff
     VaoEntry &v = g_vaos[vao];
     v.num_buffers = (num_buffers <= 4) ? num_buffers : 4;
     for (unsigned int i = 0; i < v.num_buffers; ++i)
-        v.buffers[i] = buffers ? buffers[i] : 0;
-    v.ibo = ibo;
+        v.buffers[i] = buffers ? BufferSlot(buffers[i]) : 0;
+    v.ibo = BufferSlot(ibo);
 }
 
 void MikuPan_GPUBindVertexArray(unsigned int vao) { g_bound_vao = vao; }
@@ -5104,6 +8411,7 @@ void MikuPan_GPUInvalidatePipelines(void) { ++g_shader_gen; }
 
 void MikuPan_GPUSetRenderState3D(void)
 {
+    g_dc.raster_has_depth = -1;
     g_state.depth_test = 1;
     g_state.depth_write = 1;
     g_state.depth_func = GL_LEQUAL;
@@ -5124,6 +8432,7 @@ void MikuPan_GPUSetRenderState3DMirror(void)
 
 void MikuPan_GPUSetRenderState2D(void)
 {
+    g_dc.raster_has_depth = -1;
     g_state.depth_test = 0;
     g_state.depth_write = 0;
     g_state.blend_enabled = 1;
@@ -5153,6 +8462,7 @@ void MikuPan_GPUSetRenderStateSprite3D(void)
 
 void MikuPan_GPUSetRenderStateShadow(void)
 {
+    g_dc.raster_has_depth = -1;
     g_state.depth_test = 0;
     g_state.depth_write = 0;
     g_state.blend_enabled = 0;
@@ -5171,8 +8481,26 @@ void MikuPan_GPUSetRenderStateShadowReceiver(void)
     g_state.depth_bias = 1;
 }
 
-void MikuPan_GPUSetDepthWrite(int enabled) { g_state.depth_write = enabled ? 1 : 0; }
-void MikuPan_GPUSetDepthFunc(unsigned int gl_func) { g_state.depth_func = gl_func; }
+// Reasserting the current value needs no raster walk. A pending program,
+// scene or target invalidation still wins because we never mark it clean here.
+template<typename T>
+static inline void SetRasterValue(T &current, T value)
+{
+    if (current != value)
+    {
+        current = value;
+        g_dc.raster_has_depth = -1;
+    }
+}
+
+void MikuPan_GPUSetDepthWrite(int enabled)
+{
+    SetRasterValue(g_state.depth_write, enabled ? 1 : 0);
+}
+void MikuPan_GPUSetDepthFunc(unsigned int gl_func)
+{
+    SetRasterValue(g_state.depth_func, gl_func);
+}
 
 void MikuPan_GPUSetBlendMode(int enabled, MikuPan_GPUBlendMode mode)
 {
@@ -5184,9 +8512,18 @@ void MikuPan_GPUSetBlendMode(int enabled, MikuPan_GPUBlendMode mode)
         g_state.fixed_alpha = -1.0f;
 }
 
-void MikuPan_GPUSetCullBack(void) { g_state.cull_mode = 1; }
-void MikuPan_GPUSetCullFront(void) { g_state.cull_mode = 2; }
-void MikuPan_GPUSetCullNone(void) { g_state.cull_mode = 0; }
+void MikuPan_GPUSetCullBack(void)
+{
+    SetRasterValue(g_state.cull_mode, 1);
+}
+void MikuPan_GPUSetCullFront(void)
+{
+    SetRasterValue(g_state.cull_mode, 2);
+}
+void MikuPan_GPUSetCullNone(void)
+{
+    SetRasterValue(g_state.cull_mode, 0);
+}
 
 void MikuPan_GPUSetColorWriteMask(int r, int g, int b, int a)
 {
@@ -5198,7 +8535,10 @@ void MikuPan_GPUSetColorWriteMask(int r, int g, int b, int a)
     g_state.color_mask = m;
 }
 
-void MikuPan_GPUSetFillLine(int enabled) { g_state.fill_line = enabled ? 1 : 0; }
+void MikuPan_GPUSetFillLine(int enabled)
+{
+    SetRasterValue(g_state.fill_line, enabled ? 1 : 0);
+}
 
 void MikuPan_GPUSetViewport(int x, int y, int w, int h)
 {
@@ -5227,6 +8567,15 @@ void MikuPan_GPUDisableScissor(void)
 
 void MikuPan_GPUClearDepth(void)
 {
+#ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+    if (g_grid_readonly_depth)
+    {
+        EndGridReadOnlyPass();
+        // Keep the normal depth load even if the clear shader is missing.
+        // The clear itself never advances the colour serial.
+        BeginActiveScene(true);
+    }
+#endif
     if (g_in_scene)
         DrawClearQuad(false, true);
     else
@@ -5243,7 +8592,10 @@ void MikuPan_GPUSetTarget(MikuPan_GPUTarget target, int clear)
         (target == MIKUPAN_GPU_TARGET_WINDOW || target == MIKUPAN_GPU_TARGET_SCENE))
         return;
 
+    // A no-clear rebind can also precede the first scene draw.
+    SavePendingSceneClear();
     MikuPan_GPUFlushRenderPass();
+    g_pass_failed = g_pass_completed = false;
     g_target = target;
     g_pending_clear_color = (clear != 0);
     g_pending_clear_depth = (clear != 0);
@@ -5264,9 +8616,21 @@ void MikuPan_GPUSetTarget(MikuPan_GPUTarget target, int clear)
         g_target_h = g_scene_h;
         g_target_has_depth = (g_scene_depth_id != 0);
         g_target_is_r8 = false;
-        /* A pending clear changes the target even if nothing is drawn. */
         if (clear)
+        {
+            ResetDeferredSceneClear();
+            // A pending clear changes the target even if nothing is drawn.
             MarkTextureWritten(g_target_color_id);
+        }
+        else if (g_deferred_scene_clear_color || g_deferred_scene_clear_depth)
+        {
+            g_pending_clear_color = g_deferred_scene_clear_color;
+            g_pending_clear_depth = g_deferred_scene_clear_depth;
+            g_scene_clear_check_pending = g_deferred_scene_clear_check;
+            g_deferred_scene_clear_color = false;
+            g_deferred_scene_clear_depth = false;
+            g_deferred_scene_clear_check = false;
+        }
     }
 }
 
@@ -5275,7 +8639,9 @@ void MikuPan_GPUSetShadowTarget(unsigned int texture_id, int size, int clear)
     if (g_skip_draw)
         ++g_stats.skip_offscreen;
     ++g_stats.target_switches;
+    SavePendingSceneClear();
     MikuPan_GPUFlushRenderPass();
+    g_pass_failed = g_pass_completed = false;
     g_target = MIKUPAN_GPU_TARGET_SHADOW;
     g_target_color_id = texture_id;
     g_target_depth_id = 0;
@@ -5294,7 +8660,9 @@ void MikuPan_GPUSetScreenCopyTarget(unsigned int texture_id, int width, int heig
     if (g_skip_draw)
         ++g_stats.skip_offscreen;
     ++g_stats.target_switches;
+    SavePendingSceneClear();
     MikuPan_GPUFlushRenderPass();
+    g_pass_failed = g_pass_completed = false;
     g_target = MIKUPAN_GPU_TARGET_SCREEN_COPY;
     g_target_color_id = texture_id;
     g_target_depth_id = 0;
@@ -5313,7 +8681,9 @@ void MikuPan_GPUSetMirrorTarget(unsigned int color_id, unsigned int depth_id, in
     if (g_skip_draw)
         ++g_stats.skip_offscreen;
     ++g_stats.target_switches;
+    SavePendingSceneClear();
     MikuPan_GPUFlushRenderPass();
+    g_pass_failed = g_pass_completed = false;
     g_target = MIKUPAN_GPU_TARGET_MIRROR;
     g_target_color_id = color_id;
     g_target_depth_id = depth_id;
@@ -5329,19 +8699,29 @@ void MikuPan_GPUSetMirrorTarget(unsigned int color_id, unsigned int depth_id, in
 
 void MikuPan_GPUBindTextureSlot(int slot, unsigned int texture_id)
 {
-    if (slot == 0 || slot == 1)
+    if (slot >= 0 && slot <= 2)
         g_bound_tex[slot] = texture_id;
+    if (texture_id > 0 && texture_id < kMaxTextures && g_textures[texture_id].used)
+        g_textures[texture_id].last_used_frame = g_frame_index;
 }
 
 unsigned int MikuPan_GPUGetBoundTexture0(void) { return g_bound_tex[0]; }
 void MikuPan_GPUSetVertexStorageBuffer(unsigned int buffer_id) { (void)buffer_id; }
 
-void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
+void MikuPan_GPUSetSkinPalette(const void *palette, int bones, unsigned long long hash)
+{
+    g_skin_palette = (palette && bones > 0) ? palette : nullptr;
+    g_skin_palette_bones = (palette && bones > 0) ? bones : 0;
+    g_skin_palette_hash = (palette && bones > 0) ? (uint64_t)hash : 0ULL;
+}
+
+static GxmFsId DrawArraysInternal(unsigned int gl_mode, int first, int count,
+                                  const float *solid_color, bool photo_band = false)
 {
     if (count <= 0 || first < 0)
-        return;
+        return FS_COUNT;
     if (g_skip_draw)
-        return;
+        return FS_COUNT;
     ++g_stats.draw_arrays_calls;
     g_stats.total_vertices += (uint64_t)count;
 
@@ -5372,8 +8752,41 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
     GxmVsId vs;
     GxmFsId fs;
     VaoEntry *vao = nullptr;
-    if (!PrepareDrawCommon(&vs, &fs, &vao))
-        return;
+#ifdef MIKUPAN_VITA_NATIVE_SCENE
+    // The verified strip covers every display sample. All window post
+    // programs (including fallback) write RGBA without discard or blending,
+    // even when scene alpha is below one. WINDOW has no depth attachment.
+    // Omit the clear on successful submission. On failure restore the
+    // black background before any overlays draw.
+    if (g_pending_clear_color && g_target == MIKUPAN_GPU_TARGET_WINDOW &&
+        !g_in_scene && !g_target_has_depth && gl_mode == GL_TRIANGLE_STRIP &&
+        !first && count == 4 && g_seq_indices && !photo_band && !solid_color &&
+        !g_uniforms.uFlags2[1] && NativeWhiteWindow())
+    {
+        const bool depth = g_pending_clear_depth;
+        g_pending_clear_color = g_pending_clear_depth = false;
+        if (PrepareDrawCommon(&vs, &fs, &vao, nullptr, false, false, true))
+        {
+#ifdef MIKUPAN_VITA_PERF_PROFILE
+            draw_timer.tg = SDL_GetPerformanceCounter();
+#endif
+            if (!DrawGxm(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, g_seq_indices, 4, vs))
+            {
+#if defined(MIKUPAN_VITA_PERF_PROFILE) || defined(MIKUPAN_VITA_QA)
+                ++g_window_clears_saved;
+#endif
+                return fs;
+            }
+        }
+        g_pending_clear_color = true;
+        g_pending_clear_depth = depth;
+        if (g_in_scene)
+            ApplyPendingClear();
+        return FS_COUNT;
+    }
+#endif
+    if (!PrepareDrawCommon(&vs, &fs, &vao, solid_color, photo_band))
+        return FS_COUNT;
 
     /* GL_LINE_STRIP expansion if debug/bbox lines use it. */
     if (gl_mode == GL_LINE_STRIP && count >= 2)
@@ -5381,7 +8794,7 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
         const unsigned int seg_idx_count = (unsigned int)(count - 1) * 2U;
         uint16_t *idx = (uint16_t *)AllocRing(seg_idx_count * sizeof(uint16_t), 4U);
         if (!idx)
-            return;
+            return FS_COUNT;
         for (int i = 0; i < count - 1; ++i)
         {
             idx[i * 2 + 0] = (uint16_t)(first + i);
@@ -5390,8 +8803,8 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
 #ifdef MIKUPAN_VITA_PERF_PROFILE
         draw_timer.tg = SDL_GetPerformanceCounter();
 #endif
-        sceGxmDraw(g_ctx, SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16, idx, seg_idx_count);
-        return;
+        return DrawGxm(SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16, idx, seg_idx_count, vs)
+                   ? FS_COUNT : fs;
     }
 
     if (first + count <= 65536 && g_seq_indices)
@@ -5403,22 +8816,158 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
 #ifdef MIKUPAN_VITA_PERF_PROFILE
             draw_timer.tg = SDL_GetPerformanceCounter();
 #endif
-            sceGxmDraw(g_ctx, PrimFromGL(gl_mode), SCE_GXM_INDEX_FORMAT_U16,
-                       g_seq_indices + first, (unsigned int)count);
+            return DrawGxm(PrimFromGL(gl_mode), SCE_GXM_INDEX_FORMAT_U16,
+                           g_seq_indices + first, (unsigned int)count, vs) ? FS_COUNT : fs;
         }
         else
         {
             uint32_t *u32 = (uint32_t *)AllocRing((size_t)count * sizeof(uint32_t), 4U);
             if (!u32)
-                return;
+                return FS_COUNT;
             for (int i = 0; i < count; ++i)
                 u32[i] = (uint32_t)(first + i);
 #ifdef MIKUPAN_VITA_PERF_PROFILE
             draw_timer.tg = SDL_GetPerformanceCounter();
 #endif
-            sceGxmDraw(g_ctx, PrimFromGL(gl_mode), SCE_GXM_INDEX_FORMAT_U32, u32, (unsigned int)count);
+            return DrawGxm(PrimFromGL(gl_mode), SCE_GXM_INDEX_FORMAT_U32, u32, (unsigned int)count, vs)
+                       ? FS_COUNT : fs;
         }
     }
+    return FS_COUNT;
+}
+
+// A failed allocation can leave the preceding upload bound. Validate the
+// actual stream before reusing a result based on the submitted colours.
+int MikuPan_VitaGpuMatchesSpriteUpload(int pipeline, const float *vertices, unsigned int bytes)
+{
+    if (!g_bound_vao || g_bound_vao >= kMaxVaos || !vertices || !bytes)
+        return 0;
+    const auto &vao = g_vaos[g_bound_vao];
+    const auto buffer = vao.buffers[0];
+    return vao.used && vao.pipeline_type == pipeline && buffer && buffer < kMaxBuffers &&
+           g_buffers[buffer].used && g_buffer_data[buffer] && g_buffers[buffer].size == bytes &&
+           memcmp(g_buffer_data[buffer], vertices, bytes) == 0;
+}
+
+void MikuPan_VitaGpuDrawPhotoPreview(unsigned int texture, unsigned int black,
+                                    const float *vertices)
+{
+    g_composition_serial = 0;
+    const bool base = black && g_in_scene && g_target == MIKUPAN_GPU_TARGET_SCENE &&
+        g_scene_color_id && g_target_color_id == g_scene_color_id &&
+        g_textures[g_scene_color_id].write_serial == black &&
+        !g_pending_clear_color && !g_pending_clear_depth;
+    const GxmFsId fs = DrawArraysInternal(GL_TRIANGLES, 0, 6, nullptr);
+    if (!base || fs != FS_SPRITE_FAST || g_current_shader != SPRITE_SHADER ||
+        g_shader_override >= 0 || g_bound_tex[0] != texture || !texture ||
+        texture >= kMaxTextures || !g_textures[texture].used ||
+        g_scissor_enabled || g_sampler_nearest_override ||
+        g_viewport[0] || g_viewport[1] ||
+        g_viewport[2] != g_logical_scene_w || g_viewport[3] != g_logical_scene_h ||
+        g_state.depth_test || g_state.depth_write || g_state.cull_mode || g_state.fill_line ||
+        g_state.color_mask != SCE_GXM_COLOR_MASK_ALL || !g_state.blend_enabled ||
+        g_state.blend_mode_low != MIKUPAN_GPU_BLEND_NORMAL)
+        return;
+    if (!MikuPan_VitaGpuMatchesSpriteUpload(UV4_COLOUR4_POSITION4, vertices,
+                                            sizeof(g_composition.vertices)))
+        return;
+
+    g_composition = {texture, g_textures[texture].write_serial, g_scene_color_id,
+                     g_logical_scene_w, g_logical_scene_h, g_scene_w, g_scene_h, {}};
+    memcpy(g_composition.vertices, vertices, sizeof(g_composition.vertices));
+    g_composition_serial = g_textures[g_scene_color_id].write_serial;
+}
+
+// The last photo pass draws the scene unmodified except for the negative
+// around the picture. Avoid evaluating the general postprocessor (including
+// a dependent texture fetch) for every display pixel. The first draw keeps
+// the original alpha, flash and side bars. The second writes RGB only.
+static bool TryPhotoNegativeWindow(unsigned int mode, int first, int count)
+{
+    if (mode != GL_TRIANGLE_STRIP || first || count != 4 ||
+        g_target != MIKUPAN_GPU_TARGET_WINDOW || g_current_shader != POSTPROCESS_SHADER ||
+        g_skip_draw || g_shader_override >= 0 || !g_negative_ready ||
+        g_scissor_enabled || g_sampler_nearest_override ||
+        g_state.depth_test || g_state.depth_write || g_state.cull_mode || g_state.fill_line ||
+        g_state.color_mask != SCE_GXM_COLOR_MASK_ALL ||
+        g_uniforms.uPadFlags[0] || g_uniforms.uFlags2[0] || g_uniforms.uFlags2[1] != 1 ||
+        !(g_uniforms.uScreenNegative[3] <= 0.001f) || g_uniforms.uParams0[2] != 1.0f ||
+        !(fabsf(g_uniforms.uParams0[3] - 1.0f) <= 0.005f) ||
+        !(fabsf(g_uniforms.uParams1[2] - 1.0f) <= 0.005f))
+        return false;
+
+    const bool auxiliary = g_uniforms.uFlags2[2] > 0;
+    const float strength = g_uniforms.uParams1[1];
+    // Partial strength with two sources needs the general two-texture lerp.
+    if (!(strength > 0.001f) || (auxiliary && (strength < 1.0f || !g_band_ready)))
+        return false;
+    const unsigned int scene = g_bound_tex[0];
+    const unsigned int source = auxiliary ? g_bound_tex[1] : scene;
+    if (!scene || scene >= kMaxTextures || !g_textures[scene].used ||
+        !source || source >= kMaxTextures || !g_textures[source].used ||
+        g_textures[source].repeat || g_textures[source].is_depth || g_textures[source].is_r8)
+        return false;
+
+    static constexpr float quad[4][12] = {
+        {0,1,0,0, 1,1,1,1, -1,-1,0,1},
+        {1,1,0,0, 1,1,1,1,  1,-1,0,1},
+        {0,0,0,0, 1,1,1,1, -1, 1,0,1},
+        {1,0,0,0, 1,1,1,1,  1, 1,0,1}
+    };
+    if (!MikuPan_VitaGpuMatchesSpriteUpload(UV4_COLOUR4_POSITION4, quad[0], sizeof(quad)))
+        return false;
+
+    gxm_photo::Vertex bands[gxm_photo::kMaxVertices];
+    const int n = gxm_photo::NegativeBands(bands, g_uniforms.uPhotoNegativeContentRect,
+                                           g_uniforms.uPhotoNegativeRect,
+                                           g_viewport[2], g_viewport[3]);
+    if (!n)
+        return false;
+    const size_t bytes = n * sizeof(bands[0]);
+    void *stream = AllocRing(bytes, 16U);
+    if (!stream)
+        return false;
+    CopyToGpuMemory(stream, bands, bytes);
+
+    const unsigned int buffer = g_vaos[g_bound_vao].buffers[0];
+    void *saved = g_buffer_data[buffer];
+    float negative[4];
+    memcpy(negative, g_uniforms.uScreenNegative, sizeof(negative));
+    g_uniforms.uFlags2[1] = 0;
+    bool ok = DrawArraysInternal(GL_TRIANGLE_STRIP, 0, 4, nullptr) == FS_POSTPROCESS_FAST;
+    if (ok)
+    {
+        g_buffer_data[buffer] = stream;
+        g_bound_tex[0] = source;
+        g_state.color_mask = SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B;
+        for (int i = 0; i < 3; ++i)
+            g_uniforms.uScreenNegative[i] = 96.0f / 255.0f;
+        g_uniforms.uScreenNegative[3] = strength;
+        const GxmFsId expected = auxiliary ? FS_POSTPROCESS_BAND : FS_POSTPROCESS_NEGATIVE;
+        ok = DrawArraysInternal(GL_TRIANGLES, 0, n, nullptr, auxiliary) == expected;
+        memcpy(g_uniforms.uScreenNegative, negative, sizeof(negative));
+        g_state.color_mask = SCE_GXM_COLOR_MASK_ALL;
+        g_bound_tex[0] = scene;
+        g_buffer_data[buffer] = saved;
+    }
+    g_uniforms.uFlags2[1] = 1;
+    // The full unblended draw overwrites a partial result on failure.
+    return ok;
+}
+
+void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
+{
+    if (g_uniforms.uFlags2[1] && g_current_shader == POSTPROCESS_SHADER &&
+        TryPhotoNegativeWindow(gl_mode, first, count))
+        return;
+    if (DrawArraysInternal(gl_mode, first, count, nullptr) == FS_COUNT && count > 0)
+        g_pass_failed = true;
+}
+
+extern "C" void MikuPan_VitaGpuDrawSolidTriangles(const float *rgba, int count)
+{
+    if (DrawArraysInternal(GL_TRIANGLES, 0, count, rgba) == FS_COUNT && count > 0)
+        g_pass_failed = true;
 }
 
 void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_index_type, const void *indices)
@@ -5436,20 +8985,29 @@ void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_in
     GxmVsId vs;
     GxmFsId fs;
     VaoEntry *vao = nullptr;
-    if (!PrepareDrawCommon(&vs, &fs, &vao))
+    bool white_grid = false;
+    if (g_opaque_grid.vb)
+    {
+        white_grid = g_opaque_grid.matches(g_bound_vao, gl_mode == GL_TRIANGLES, count,
+                                           gl_index_type == GL_UNSIGNED_SHORT, indices);
+        g_opaque_grid = {};
+    }
+    if (!PrepareDrawCommon(&vs, &fs, &vao, nullptr, false, white_grid) ||
+        !g_buffer_data[vao->ibo])
+    {
+        g_pass_failed = true;
         return;
-    if (vao->ibo == 0 || vao->ibo >= kMaxBuffers || !g_buffers[vao->ibo].used || !g_buffers[vao->ibo].data)
-        return;
+    }
 
     const uintptr_t byte_off = (uintptr_t)indices;
-    const uint8_t *idx_ptr = (const uint8_t *)g_buffers[vao->ibo].data + byte_off;
+    const uint8_t *idx_ptr = (const uint8_t *)g_buffer_data[vao->ibo] + byte_off;
     const SceGxmIndexFormat fmt = (gl_index_type == GL_UNSIGNED_SHORT)
                                       ? SCE_GXM_INDEX_FORMAT_U16
                                       : SCE_GXM_INDEX_FORMAT_U32;
 #ifdef MIKUPAN_VITA_PERF_PROFILE
     const uint64_t dtg = SDL_GetPerformanceCounter();
 #endif
-    sceGxmDraw(g_ctx, PrimFromGL(gl_mode), fmt, idx_ptr, (unsigned int)count);
+    DrawGxm(PrimFromGL(gl_mode), fmt, idx_ptr, (unsigned int)count, vs);
 #ifdef MIKUPAN_VITA_PERF_PROFILE
     PerfAddTicks(g_perf.draw_prep_ticks, dt0, dtg);
     PerfAddTicks(g_perf.draw_gxm_ticks, dtg, SDL_GetPerformanceCounter());
@@ -5460,13 +9018,17 @@ void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_in
 MikuPan_GPUUniformBlock *MikuPan_GPUUniforms(void)
 {
     /* The caller may write the matrices through the pointer. */
-    ++g_matrices_gen;
+    NoteAllMatrixWrites();
+    ++g_fog_gen;
+    ++g_surface_gen;
     return &g_uniforms;
 }
 MikuPan_LightData *MikuPan_GPULightData(void)
 {
     /* The caller may write through the pointer. */
     ++g_lights_gen;
+    ++g_spots_gen;
+    ++g_surface_gen;
     return &g_lights;
 }
 MikuPan_MaterialData *MikuPan_GPUMaterialData(void) { return &g_material; }
@@ -5474,40 +9036,39 @@ MikuPan_MaterialData *MikuPan_GPUMaterialData(void) { return &g_material; }
 void MikuPan_GPUSetMatrix4(const char *name, const float *mat)
 {
     if (!name || !mat) return;
-    ++g_matrices_gen;
     /* First-character dispatch; every candidate is still confirmed with a full
-     * strcmp, so match semantics are identical to the old strcmp chain. */
+     * exact match, so match semantics are identical to the old strcmp chain. */
     switch (name[0])
     {
         case 'm':
             if (name[1] == 'o')
             {
-                if (strcmp(name, "model") == 0) { memcpy(g_uniforms.model, mat, sizeof(g_uniforms.model)); return; }
-                if (strcmp(name, "modelView") == 0) { memcpy(g_uniforms.modelView, mat, sizeof(g_uniforms.modelView)); return; }
+                if (UniformNameIs(name, "model")) { CopyMatrixAndNote(g_uniforms.model, mat, 16, MTX_MODEL); return; }
+                if (UniformNameIs(name, "modelView")) { CopyMatrixAndNote(g_uniforms.modelView, mat, 16, MTX_MODEL_VIEW); return; }
             }
             else if (name[1] == 'v')
             {
-                if (strcmp(name, "mvp") == 0) { memcpy(g_uniforms.mvp, mat, sizeof(g_uniforms.mvp)); return; }
+                if (UniformNameIs(name, "mvp")) { CopyMatrixAndNote(g_uniforms.mvp, mat, 16, MTX_MVP); return; }
             }
             return;
         case 'v':
             if (name[1] == 'i')
             {
-                if (strcmp(name, "view") == 0) { memcpy(g_uniforms.view, mat, sizeof(g_uniforms.view)); return; }
-                if (strcmp(name, "viewProj") == 0) { memcpy(g_uniforms.viewProj, mat, sizeof(g_uniforms.viewProj)); return; }
+                if (UniformNameIs(name, "view")) { CopyMatrixAndNote(g_uniforms.view, mat, 16, MTX_VIEW); return; }
+                if (UniformNameIs(name, "viewProj")) { CopyMatrixAndNote(g_uniforms.viewProj, mat, 16, MTX_VIEW_PROJ); return; }
             }
             return;
         case 'p':
-            if (strcmp(name, "projection") == 0) { memcpy(g_uniforms.projection, mat, sizeof(g_uniforms.projection)); return; }
+            if (UniformNameIs(name, "projection")) { CopyMatrixAndNote(g_uniforms.projection, mat, 16, MTX_PROJECTION); return; }
             return;
         case 'u':
             if (name[1] == 'S')
             {
-                if (strcmp(name, "uShadowMatrix") == 0) { memcpy(g_uniforms.uShadowMatrix, mat, sizeof(g_uniforms.uShadowMatrix)); return; }
+                if (UniformNameIs(name, "uShadowMatrix")) { CopyMatrixAndNote(g_uniforms.uShadowMatrix, mat, 16, MTX_SHADOW); return; }
             }
             else if (name[1] == 'W')
             {
-                if (strcmp(name, "uWorldClipView") == 0) { memcpy(g_uniforms.uWorldClipView, mat, sizeof(g_uniforms.uWorldClipView)); return; }
+                if (UniformNameIs(name, "uWorldClipView")) { CopyMatrixAndNote(g_uniforms.uWorldClipView, mat, 16, MTX_WORLD_CLIP_VIEW); return; }
             }
             return;
         default:
@@ -5518,88 +9079,101 @@ void MikuPan_GPUSetMatrix4(const char *name, const float *mat)
 void MikuPan_GPUSetMatrix3(const char *name, const float *mat)
 {
     if (!name || !mat) return;
-    ++g_matrices_gen;
     float *dst = nullptr;
-    if (strcmp(name, "normalMatrix") == 0) dst = g_uniforms.normalMatrix;
-    else if (strcmp(name, "viewNormalMatrix") == 0) dst = g_uniforms.viewNormalMatrix;
+    GxmMatrixTrack track = MTX_NORMAL;
+    if (UniformNameIs(name, "normalMatrix")) dst = g_uniforms.normalMatrix;
+    else if (UniformNameIs(name, "viewNormalMatrix"))
+    {
+        dst = g_uniforms.viewNormalMatrix;
+        track = MTX_VIEW_NORMAL;
+    }
     if (!dst) return;
-    /* Pack column-major 3x3 into std140 3 x float4 */
-    dst[0] = mat[0]; dst[1] = mat[1]; dst[2] = mat[2]; dst[3] = 0.0f;
-    dst[4] = mat[3]; dst[5] = mat[4]; dst[6] = mat[5]; dst[7] = 0.0f;
-    dst[8] = mat[6]; dst[9] = mat[7]; dst[10] = mat[8]; dst[11] = 0.0f;
+    const float packed[12] = {
+        mat[0], mat[1], mat[2], 0.0f,
+        mat[3], mat[4], mat[5], 0.0f,
+        mat[6], mat[7], mat[8], 0.0f
+    };
+    CopyMatrixAndNote(dst, packed, 12, track);
 }
 
 void MikuPan_GPUSetMatrixById(MikuPan_GPUMatrixId id, const float *mat)
 {
     if (!mat) return;
-    ++g_matrices_gen;
     float *dst = nullptr;
     switch (id)
     {
-        case MIKUPAN_GPU_MATRIX_MODEL: memcpy(g_uniforms.model, mat, sizeof(g_uniforms.model)); return;
-        case MIKUPAN_GPU_MATRIX_VIEW: memcpy(g_uniforms.view, mat, sizeof(g_uniforms.view)); return;
-        case MIKUPAN_GPU_MATRIX_PROJECTION: memcpy(g_uniforms.projection, mat, sizeof(g_uniforms.projection)); return;
-        case MIKUPAN_GPU_MATRIX_MODEL_VIEW: memcpy(g_uniforms.modelView, mat, sizeof(g_uniforms.modelView)); return;
-        case MIKUPAN_GPU_MATRIX_MVP: memcpy(g_uniforms.mvp, mat, sizeof(g_uniforms.mvp)); return;
-        case MIKUPAN_GPU_MATRIX_VIEW_PROJ: memcpy(g_uniforms.viewProj, mat, sizeof(g_uniforms.viewProj)); return;
+        case MIKUPAN_GPU_MATRIX_MODEL: CopyMatrixAndNote(g_uniforms.model, mat, 16, MTX_MODEL); return;
+        case MIKUPAN_GPU_MATRIX_VIEW: CopyMatrixAndNote(g_uniforms.view, mat, 16, MTX_VIEW); return;
+        case MIKUPAN_GPU_MATRIX_PROJECTION: CopyMatrixAndNote(g_uniforms.projection, mat, 16, MTX_PROJECTION); return;
+        case MIKUPAN_GPU_MATRIX_MODEL_VIEW: CopyMatrixAndNote(g_uniforms.modelView, mat, 16, MTX_MODEL_VIEW); return;
+        case MIKUPAN_GPU_MATRIX_MVP: CopyMatrixAndNote(g_uniforms.mvp, mat, 16, MTX_MVP); return;
+        case MIKUPAN_GPU_MATRIX_VIEW_PROJ: CopyMatrixAndNote(g_uniforms.viewProj, mat, 16, MTX_VIEW_PROJ); return;
         case MIKUPAN_GPU_MATRIX_NORMAL3: dst = g_uniforms.normalMatrix; break;
         case MIKUPAN_GPU_MATRIX_VIEW_NORMAL3: dst = g_uniforms.viewNormalMatrix; break;
         default: return;
     }
-    /* Same std140 packing as MikuPan_GPUSetMatrix3. */
-    dst[0] = mat[0]; dst[1] = mat[1]; dst[2] = mat[2]; dst[3] = 0.0f;
-    dst[4] = mat[3]; dst[5] = mat[4]; dst[6] = mat[5]; dst[7] = 0.0f;
-    dst[8] = mat[6]; dst[9] = mat[7]; dst[10] = mat[8]; dst[11] = 0.0f;
+    const float packed[12] = {
+        mat[0], mat[1], mat[2], 0.0f,
+        mat[3], mat[4], mat[5], 0.0f,
+        mat[6], mat[7], mat[8], 0.0f
+    };
+    CopyMatrixAndNote(dst, packed, 12,
+                        id == MIKUPAN_GPU_MATRIX_NORMAL3 ? MTX_NORMAL : MTX_VIEW_NORMAL);
 }
 
 void MikuPan_GPUSetVec4(const char *name, const float *vec)
 {
     if (!name || !vec) return;
     /* All names start with 'u'; dispatch on the second character, then confirm
-     * with a full strcmp so match semantics equal the old strcmp chain. */
+     * with a full exact-match so match semantics equal the old strcmp chain. */
     if (name[0] != 'u')
         return;
     switch (name[1])
     {
         case 'C':
-            if (strcmp(name, "uColor") == 0) { memcpy(g_uniforms.uColor, vec, 16); return; }
+            if (UniformNameIs(name, "uColor")) { memcpy(g_uniforms.uColor, vec, 16); return; }
             return;
         case 'F':
             if (name[2] == 'o')
             {
-                if (strcmp(name, "uFog") == 0) { memcpy(g_uniforms.uFog, vec, 16); return; }
-                if (strcmp(name, "uFogColor") == 0) { memcpy(g_uniforms.uFogColor, vec, 16); return; }
+                float *dst = UniformNameIs(name, "uFog") ? g_uniforms.uFog :
+                             UniformNameIs(name, "uFogColor") ? g_uniforms.uFogColor : nullptr;
+                if (dst && memcmp(dst, vec, 16) != 0)
+                {
+                    memcpy(dst, vec, 16);
+                    ++g_fog_gen;
+                }
             }
             else if (name[2] == 'r')
             {
-                if (strcmp(name, "uFramebufferUvOffset") == 0) { memcpy(g_uniforms.uFramebufferUvOffset, vec, 16); return; }
-                if (strcmp(name, "uFramebufferUvScale") == 0) { memcpy(g_uniforms.uFramebufferUvScale, vec, 16); return; }
-                if (strcmp(name, "uFramebufferContentUvMax") == 0) { memcpy(g_uniforms.uFramebufferContentUvMax, vec, 16); return; }
+                if (UniformNameIs(name, "uFramebufferUvOffset")) { memcpy(g_uniforms.uFramebufferUvOffset, vec, 16); return; }
+                if (UniformNameIs(name, "uFramebufferUvScale")) { memcpy(g_uniforms.uFramebufferUvScale, vec, 16); return; }
+                if (UniformNameIs(name, "uFramebufferContentUvMax")) { memcpy(g_uniforms.uFramebufferContentUvMax, vec, 16); return; }
             }
             return;
         case 'S':
-            if (strcmp(name, "uShadowSize") == 0) { memcpy(g_uniforms.uShadowSize, vec, 16); return; }
-            if (strcmp(name, "uScreenNegative") == 0) { memcpy(g_uniforms.uScreenNegative, vec, 16); return; }
+            if (UniformNameIs(name, "uShadowSize")) { memcpy(g_uniforms.uShadowSize, vec, 16); return; }
+            if (UniformNameIs(name, "uScreenNegative")) { memcpy(g_uniforms.uScreenNegative, vec, 16); return; }
             return;
         case 'T':
-            if (strcmp(name, "uTextureSize") == 0) { memcpy(g_uniforms.uTextureSize, vec, 16); return; }
+            if (UniformNameIs(name, "uTextureSize")) { memcpy(g_uniforms.uTextureSize, vec, 16); return; }
             return;
         case 'O':
-            if (strcmp(name, "uOutputSize") == 0) { memcpy(g_uniforms.uOutputSize, vec, 16); return; }
+            if (UniformNameIs(name, "uOutputSize")) { memcpy(g_uniforms.uOutputSize, vec, 16); return; }
             return;
         case 'P':
             if (name[2] == 'h')
             {
-                if (strcmp(name, "uPhotoNegativeContentRect") == 0) { memcpy(g_uniforms.uPhotoNegativeContentRect, vec, 16); return; }
-                if (strcmp(name, "uPhotoNegativeRect") == 0) { memcpy(g_uniforms.uPhotoNegativeRect, vec, 16); return; }
+                if (UniformNameIs(name, "uPhotoNegativeContentRect")) { memcpy(g_uniforms.uPhotoNegativeContentRect, vec, 16); return; }
+                if (UniformNameIs(name, "uPhotoNegativeRect")) { memcpy(g_uniforms.uPhotoNegativeRect, vec, 16); return; }
             }
             else if (name[2] == 's')
             {
-                if (strcmp(name, "uPs2Feedback") == 0) { memcpy(g_uniforms.uPs2Feedback, vec, 16); return; }
+                if (UniformNameIs(name, "uPs2Feedback")) { memcpy(g_uniforms.uPs2Feedback, vec, 16); return; }
             }
             return;
         case 'R':
-            if (strcmp(name, "uRenderSize") == 0) { memcpy(g_uniforms.uRenderSize, vec, 16); return; }
+            if (UniformNameIs(name, "uRenderSize")) { memcpy(g_uniforms.uRenderSize, vec, 16); return; }
             return;
         default:
             return;
@@ -5609,56 +9183,60 @@ void MikuPan_GPUSetVec4(const char *name, const float *vec)
 void MikuPan_GPUSetInt(const char *name, int value)
 {
     if (!name) return;
-    /* First/second-character dispatch with full strcmp confirmation keeps the
+    /* First/second-character dispatch with full exact-match confirmation keeps the
      * match semantics of the old strcmp chain. */
     switch (name[0])
     {
         case 'r':
-            if (strcmp(name, "renderNormals") == 0) g_uniforms.uFlags0[0] = value;
+            if (UniformNameIs(name, "renderNormals")) g_uniforms.uFlags0[0] = value;
             return;
         case 'd':
-            if (strcmp(name, "disableLighting") == 0) g_uniforms.uFlags0[1] = value;
+            if (UniformNameIs(name, "disableLighting")) g_uniforms.uFlags0[1] = value;
             return;
         case 's':
-            if (strcmp(name, "staticLighting") == 0) g_uniforms.uFlags0[2] = value;
+            if (UniformNameIs(name, "staticLighting")) g_uniforms.uFlags0[2] = value;
             return;
         case 'u':
             switch (name[1])
             {
                 case 'M':
-                    if (strcmp(name, "uMeshLightingMode") == 0) g_uniforms.uFlags0[3] = value;
-                    else if (strcmp(name, "uMirrorSurfacePass") == 0) g_uniforms.uFlags1[0] = value;
+                    if (UniformNameIs(name, "uMeshLightingMode")) g_uniforms.uFlags0[3] = value;
+                    else if (UniformNameIs(name, "uMirrorSurfacePass")) g_uniforms.uFlags1[0] = value;
                     return;
                 case 'S':
-                    if (strcmp(name, "uShadowEnabled") == 0) g_uniforms.uFlags1[1] = value;
-                    else if (strcmp(name, "uShadowDebugView") == 0) g_uniforms.uFlags1[2] = value;
+                    if (UniformNameIs(name, "uShadowEnabled")) g_uniforms.uFlags1[1] = value;
+                    else if (UniformNameIs(name, "uShadowDebugView")) g_uniforms.uFlags1[2] = value;
                     return;
                 case 'U':
-                    if (strcmp(name, "uUseScreenPos") == 0) g_uniforms.uFlags2[3] = value;
+                    if (UniformNameIs(name, "uUseScreenPos")) g_uniforms.uFlags2[3] = value;
                     return;
                 case 'C':
-                    if (strcmp(name, "uCrtEnabled") == 0) g_uniforms.uFlags1[3] = value;
+                    if (UniformNameIs(name, "uCrtEnabled")) g_uniforms.uFlags1[3] = value;
                     return;
                 case 'B':
-                    if (strcmp(name, "uBlackWhiteMode") == 0) g_uniforms.uFlags2[0] = value;
+                    if (UniformNameIs(name, "uBlackWhiteMode") && g_uniforms.uFlags2[0] != value)
+                    {
+                        g_uniforms.uFlags2[0] = value;
+                        ++g_surface_gen;
+                    }
                     return;
                 case 'P':
                     if (name[2] == 'h')
                     {
-                        if (strcmp(name, "uPhotoNegativeEnabled") == 0) g_uniforms.uFlags2[1] = value;
-                        else if (strcmp(name, "uPhotoNegativeSourceEnabled") == 0) g_uniforms.uFlags2[2] = value;
+                        if (UniformNameIs(name, "uPhotoNegativeEnabled")) g_uniforms.uFlags2[1] = value;
+                        else if (UniformNameIs(name, "uPhotoNegativeSourceEnabled")) g_uniforms.uFlags2[2] = value;
                     }
                     else if (name[2] == 's')
                     {
-                        if (strcmp(name, "uPs2FeedbackEnabled") == 0) g_uniforms.uPadFlags[0] = value;
-                        else if (strcmp(name, "uPs2FeedbackPreviousEnabled") == 0) g_uniforms.uPadFlags[1] = value;
+                        if (UniformNameIs(name, "uPs2FeedbackEnabled")) g_uniforms.uPadFlags[0] = value;
+                        else if (UniformNameIs(name, "uPs2FeedbackPreviousEnabled")) g_uniforms.uPadFlags[1] = value;
                     }
                     return;
                 case 'D':
-                    if (strcmp(name, "uDitherSoftMode") == 0) g_uniforms.uPadFlags[2] = value;
+                    if (UniformNameIs(name, "uDitherSoftMode")) g_uniforms.uPadFlags[2] = value;
                     return;
                 case 'H':
-                    if (strcmp(name, "uHdrEnabled") == 0) g_uniforms.uPadFlags[3] = value;
+                    if (UniformNameIs(name, "uHdrEnabled")) g_uniforms.uPadFlags[3] = value;
                     return;
                 default:
                     return;
@@ -5668,48 +9246,56 @@ void MikuPan_GPUSetInt(const char *name, int value)
     }
 }
 
-void MikuPan_GPUSetBlackWhiteTexel(int enabled) { g_uniforms.uFlags3[0] = enabled ? 1 : 0; }
+void MikuPan_GPUSetBlackWhiteTexel(int enabled)
+{
+    const int value = enabled ? 1 : 0;
+    if (g_uniforms.uFlags3[0] != value)
+    {
+        g_uniforms.uFlags3[0] = value;
+        ++g_surface_gen;
+    }
+}
 void MikuPan_GPUSetUiHdrOutput(int enabled) { g_uniforms.uFlags3[1] = enabled ? 1 : 0; }
 
 void MikuPan_GPUSetFloat(const char *name, float value)
 {
     if (!name) return;
-    /* First/second-character dispatch with full strcmp confirmation keeps the
+    /* First/second-character dispatch with full exact-match confirmation keeps the
      * match semantics of the old strcmp chain. */
     if (name[0] != 'u')
         return;
     switch (name[1])
     {
         case 'N':
-            if (strcmp(name, "uNormalLength") == 0) g_uniforms.uParams0[0] = value;
+            if (UniformNameIs(name, "uNormalLength")) g_uniforms.uParams0[0] = value;
             return;
         case 'S':
-            if (strcmp(name, "uShadowStrength") == 0) g_uniforms.uParams0[1] = value;
-            else if (strcmp(name, "uShadowDepth") == 0) g_uniforms.uParams1[3] = value;
+            if (UniformNameIs(name, "uShadowStrength")) g_uniforms.uParams0[1] = value;
+            else if (UniformNameIs(name, "uShadowDepth")) g_uniforms.uParams1[3] = value;
             return;
         case 'B':
-            if (strcmp(name, "uBrightness") == 0) g_uniforms.uParams0[2] = value;
+            if (UniformNameIs(name, "uBrightness")) g_uniforms.uParams0[2] = value;
             return;
         case 'G':
-            if (strcmp(name, "uGamma") == 0) g_uniforms.uParams0[3] = value;
+            if (UniformNameIs(name, "uGamma")) g_uniforms.uParams0[3] = value;
             return;
         case 'T':
-            if (strcmp(name, "uTime") == 0) g_uniforms.uParams1[0] = value;
+            if (UniformNameIs(name, "uTime")) g_uniforms.uParams1[0] = value;
             return;
         case 'C':
-            if (strcmp(name, "uContrast") == 0) g_uniforms.uParams1[2] = value;
+            if (UniformNameIs(name, "uContrast")) g_uniforms.uParams1[2] = value;
             return;
         case 'P':
             if (name[2] == 'h')
             {
-                if (strcmp(name, "uPhotoNegativeStrength") == 0) g_uniforms.uParams1[1] = value;
+                if (UniformNameIs(name, "uPhotoNegativeStrength")) g_uniforms.uParams1[1] = value;
             }
             else if (name[2] == 's')
             {
-                if (strcmp(name, "uPs2FeedbackStrength") == 0) g_uniforms.uPs2Feedback[0] = value;
-                else if (strcmp(name, "uPs2FeedbackBurn") == 0) g_uniforms.uPs2Feedback[1] = value;
-                else if (strcmp(name, "uPs2FeedbackSaturation") == 0) g_uniforms.uPs2Feedback[2] = value;
-                else if (strcmp(name, "uPs2FeedbackGhost") == 0) g_uniforms.uPs2Feedback[3] = value;
+                if (UniformNameIs(name, "uPs2FeedbackStrength")) g_uniforms.uPs2Feedback[0] = value;
+                else if (UniformNameIs(name, "uPs2FeedbackBurn")) g_uniforms.uPs2Feedback[1] = value;
+                else if (UniformNameIs(name, "uPs2FeedbackSaturation")) g_uniforms.uPs2Feedback[2] = value;
+                else if (UniformNameIs(name, "uPs2FeedbackGhost")) g_uniforms.uPs2Feedback[3] = value;
             }
             return;
         default:
@@ -5720,13 +9306,32 @@ void MikuPan_GPUSetFloat(const char *name, float value)
 void MikuPan_GPUSetVec2(const char *name, float x, float y)
 {
     if (!name) return;
-    if (strcmp(name, "uShadowSize") == 0) { g_uniforms.uShadowSize[0] = x; g_uniforms.uShadowSize[1] = y; }
-    else if (strcmp(name, "uTextureSize") == 0) { g_uniforms.uTextureSize[0] = x; g_uniforms.uTextureSize[1] = y; }
-    else if (strcmp(name, "uOutputSize") == 0) { g_uniforms.uOutputSize[0] = x; g_uniforms.uOutputSize[1] = y; }
-    else if (strcmp(name, "uFramebufferUvOffset") == 0) { g_uniforms.uFramebufferUvOffset[0] = x; g_uniforms.uFramebufferUvOffset[1] = y; }
-    else if (strcmp(name, "uFramebufferUvScale") == 0) { g_uniforms.uFramebufferUvScale[0] = x; g_uniforms.uFramebufferUvScale[1] = y; }
-    else if (strcmp(name, "uFramebufferContentUvMax") == 0) { g_uniforms.uFramebufferContentUvMax[0] = x; g_uniforms.uFramebufferContentUvMax[1] = y; }
-    else if (strcmp(name, "uRenderSize") == 0) { g_uniforms.uRenderSize[0] = x; g_uniforms.uRenderSize[1] = y; }
+    /* First/second-character dispatch with a full exact-match confirmation, the
+     * same pattern as the other uniform setters, instead of a strcmp chain. */
+    if (name[0] != 'u')
+        return;
+    switch (name[1])
+    {
+        case 'S':
+            if (UniformNameIs(name, "uShadowSize")) { g_uniforms.uShadowSize[0] = x; g_uniforms.uShadowSize[1] = y; }
+            return;
+        case 'T':
+            if (UniformNameIs(name, "uTextureSize")) { g_uniforms.uTextureSize[0] = x; g_uniforms.uTextureSize[1] = y; }
+            return;
+        case 'O':
+            if (UniformNameIs(name, "uOutputSize")) { g_uniforms.uOutputSize[0] = x; g_uniforms.uOutputSize[1] = y; }
+            return;
+        case 'R':
+            if (UniformNameIs(name, "uRenderSize")) { g_uniforms.uRenderSize[0] = x; g_uniforms.uRenderSize[1] = y; }
+            return;
+        case 'F':
+            if (UniformNameIs(name, "uFramebufferUvOffset")) { g_uniforms.uFramebufferUvOffset[0] = x; g_uniforms.uFramebufferUvOffset[1] = y; }
+            else if (UniformNameIs(name, "uFramebufferUvScale")) { g_uniforms.uFramebufferUvScale[0] = x; g_uniforms.uFramebufferUvScale[1] = y; }
+            else if (UniformNameIs(name, "uFramebufferContentUvMax")) { g_uniforms.uFramebufferContentUvMax[0] = x; g_uniforms.uFramebufferContentUvMax[1] = y; }
+            return;
+        default:
+            return;
+    }
 }
 
 /* Counts from ResolveUniformParam, logged once by MikuPan_InitShaders. */
@@ -5820,7 +9425,9 @@ int MikuPan_InitShaders()
     UniformProbeStats probe;
     for (int i = 0; i < VS_COUNT; ++i)
     {
-        ok &= LoadGxpFile(kVsNames[i], &g_vs_progs[i]) ? 1 : 0;
+        const bool loaded = LoadGxpFile(kVsNames[i], &g_vs_progs[i]);
+        if (i < VS_MESH_0x12_AMB)
+            ok &= loaded ? 1 : 0;
         const SceGxmProgram *p = g_vs_progs[i].program;
         VsParams &vp = g_vs_params[i];
         vp = VsParams{};
@@ -5845,11 +9452,20 @@ int MikuPan_InitShaders()
             ResolveUniformParam(vp.uPointDiffuse, p, "uPointDiffuse", &probe);
             ResolveUniformParam(vp.uPointSpecular, p, "uPointSpecular", &probe);
             ResolveUniformParam(vp.uPointPower, p, "uPointPower", &probe);
+            if (i == VS_CLEAR)
+                ResolveUniformParam(vp.uClearZ, p, "uClearZ", &probe);
+            if (IsSkinVS((GxmVsId)i))
+            {
+                ResolveUniformParam(vp.uBoneRows, p, "uBoneRows", &probe);
+                ResolveUniformParam(vp.uSkinParams, p, "uSkinParams", &probe);
+            }
         }
     }
     for (int i = 0; i < FS_COUNT; ++i)
     {
-        ok &= LoadGxpFile(kFsNames[i], &g_fs_progs[i]) ? 1 : 0;
+        const bool loaded = LoadGxpFile(kFsNames[i], &g_fs_progs[i]);
+        if (i < FS_FINDER_BLUR_PREFILTER)
+            ok &= loaded ? 1 : 0;
         const SceGxmProgram *p = g_fs_progs[i].program;
         FsParams &fp = g_fs_params[i];
         fp = FsParams{};
@@ -5857,8 +9473,14 @@ int MikuPan_InitShaders()
         {
             const SceGxmProgramParameter *pt0 = sceGxmProgramFindParameterByName(p, "uTexture");
             const SceGxmProgramParameter *pt1 = sceGxmProgramFindParameterByName(p, "uAuxTexture");
+            const SceGxmProgramParameter *pt2 = sceGxmProgramFindParameterByName(p, "uAuxTexture2");
             fp.tex0_unit = pt0 ? (int)sceGxmProgramParameterGetResourceIndex(pt0) : -1;
             fp.tex1_unit = pt1 ? (int)sceGxmProgramParameterGetResourceIndex(pt1) : -1;
+            fp.tex2_unit = pt2 ? (int)sceGxmProgramParameterGetResourceIndex(pt2) : -1;
+            if (i == FS_CLEAR)
+                ResolveUniformParam(fp.uClearColor, p, "uClearColor", &probe);
+            ResolveUniformParam(fp.uMovieYuv, p, "uMovieYuv", &probe);
+            ResolveUniformParam(fp.uMovieYuvCoef, p, "uMovieYuvCoef", &probe);
             ResolveUniformParam(fp.uFog, p, "uFog", &probe);
             ResolveUniformParam(fp.uFogColor, p, "uFogColor", &probe);
             ResolveUniformParam(fp.uParams0, p, "uParams0", &probe);
@@ -5893,10 +9515,122 @@ int MikuPan_InitShaders()
             ResolveUniformParam(fp.uSpot0Spec, p, "uSpot0Spec", &probe);
             ResolveUniformParam(fp.uSpot0Pow, p, "uSpot0Pow", &probe);
             ResolveUniformParam(fp.uSpot0Int, p, "uSpot0Int", &probe);
+            ResolveUniformParam(fp.uGrade, p, "uGrade", &probe);
         }
     }
 
+    // Validate the optional variants once. Missing or unpatchable shaders keep
+    // using the original blur and grain paths without repeated attempts.
+    g_finder_blur_ready = ok &&
+        g_fs_params[FS_FINDER_BLUR_PREFILTER].tex0_unit == 0 &&
+        g_fs_params[FS_FINDER_BLUR_PREFILTER].uTextureSize.p &&
+        g_fs_params[FS_FINDER_BLUR_COMPOSITE].uRenderSize.p &&
+        GetOrCreateFragmentProgram(FS_FINDER_BLUR_PREFILTER, VS_SPRITE, 0,
+                                   MIKUPAN_GPU_BLEND_NORMAL, SCE_GXM_COLOR_MASK_ALL, false) &&
+        GetOrCreateFragmentProgram(FS_FINDER_BLUR_COMPOSITE, VS_SPRITE, 0,
+                                   MIKUPAN_GPU_BLEND_NORMAL, SCE_GXM_COLOR_MASK_ALL, false);
+    g_finder_dither_boost_ready = ok &&
+        GetOrCreateFragmentProgram(FS_FINDER_DITHER_BOOST, VS_SPRITE, 1,
+                                   MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD, SCE_GXM_COLOR_MASK_ALL, false);
+    // Match the stock sampler layout before accepting a specialized program.
+    const auto heat_valid = [&](GxmFsId fs) {
+        const auto &p = g_fs_params[fs];
+        const auto &base = g_fs_params[FS_HEAT_HAZE];
+        return ok && g_fs_progs[fs].program && p.tex0_unit == 0 && p.tex1_unit < 0 &&
+               base.tex0_unit == 0 && base.tex1_unit < 0;
+    };
+    g_heat_ready[FS_HEAT_DEFORM_COLOR] = heat_valid(FS_HEAT_DEFORM_COLOR) &&
+        g_fs_params[FS_HEAT_DEFORM_COLOR].uRenderSize.p;
+    g_heat_ready[FS_HEAT_PARTICLE_COLOR] = heat_valid(FS_HEAT_PARTICLE_COLOR) &&
+        g_fs_params[FS_HEAT_PARTICLE_COLOR].uFramebufferUvOffset.p &&
+        g_fs_params[FS_HEAT_PARTICLE_COLOR].uFramebufferUvScale.p &&
+        g_fs_params[FS_HEAT_PARTICLE_COLOR].uFramebufferContentUvMax.p;
+    g_heat_ready[FS_HEAT_PAIR] = heat_valid(FS_HEAT_PAIR) &&
+        g_fs_params[FS_HEAT_PAIR].uRenderSize.p;
+    MikuPan_DiagLog("GXM: deform_color=%d particle_color=%d pair=%d",
+                    g_heat_ready[FS_HEAT_DEFORM_COLOR], g_heat_ready[FS_HEAT_PARTICLE_COLOR], g_heat_ready[FS_HEAT_PAIR]);
+    g_post_ready[FS_UNTEX_POSITIVE] = ok && g_fs_progs[FS_UNTEX_POSITIVE].program &&
+        g_fs_params[FS_UNTEX_POSITIVE].tex0_unit < 0 && g_fs_params[FS_UNTEX_POSITIVE].tex1_unit < 0 &&
+        sceGxmProgramGetDefaultUniformBufferSize(g_fs_progs[FS_UNTEX_POSITIVE].program) == 0;
+    g_post_ready[FS_POSTPROCESS_INVERT128] = ok && g_fs_progs[FS_POSTPROCESS_INVERT128].program &&
+        g_fs_params[FS_POSTPROCESS_INVERT128].tex0_unit == 0 && g_fs_params[FS_POSTPROCESS_INVERT128].tex1_unit < 0 &&
+        sceGxmProgramGetDefaultUniformBufferSize(g_fs_progs[FS_POSTPROCESS_INVERT128].program) == 0;
+    MikuPan_DiagLog("GXM: untex_positive=%d postprocess_invert128=%d",
+                    g_post_ready[FS_UNTEX_POSITIVE], g_post_ready[FS_POSTPROCESS_INVERT128]);
+    g_solid_color_ready = ok && g_fs_params[FS_CLEAR].uClearColor.p;
+    const auto spot2_valid = [](GxmFsId fs, bool diffuse = false) {
+        const FsParams &p = g_fs_params[fs];
+        return p.tex0_unit == 0 && p.uFog.p && p.uFogColor.p && p.uBwAlpha.p &&
+               p.uSpotPos.p && p.uSpotDir.p && p.uSpotDiff.p && (diffuse || p.uSpotSpec.p) && p.uSpotInt.p;
+    };
+    g_spot2_ready = ok && spot2_valid(FS_MESH_OPAQUE_SPOT2) && spot2_valid(FS_MESH_CUTOUT_SPOT2);
+    g_color_spots_ready = g_spot2_ready &&
+        spot2_valid(FS_MESH_OPAQUE_SPOT2DU, true) && spot2_valid(FS_MESH_CUTOUT_SPOT2DU, true) &&
+        spot2_valid(FS_MESH_OPAQUE_SPOT2SU) && spot2_valid(FS_MESH_CUTOUT_SPOT2SU);
+    /* The three-spot programs take the same packed uniforms as the pairs, with
+     * a third array entry and uSpotSpec only in the su variants. */
+    g_spot3_ready = ok && spot2_valid(FS_MESH_OPAQUE_SPOT3DU, true);
+    g_color_spots3_ready = g_spot3_ready &&
+        spot2_valid(FS_MESH_CUTOUT_SPOT3DU, true) &&
+        spot2_valid(FS_MESH_OPAQUE_SPOT3SU) && spot2_valid(FS_MESH_CUTOUT_SPOT3SU);
+    g_grade_ready = ok && g_fs_progs[FS_POSTPROCESS_GRADE].program &&
+                    g_fs_params[FS_POSTPROCESS_GRADE].tex0_unit == 0 &&
+                    g_fs_params[FS_POSTPROCESS_GRADE].uGrade.p;
+    MikuPan_DiagLog("GXM: color_spots=%d spot3=%d grade=%d",
+                    g_color_spots_ready, g_color_spots3_ready, g_grade_ready);
+    g_sprite_cutout_ready = ok && g_fs_params[FS_SPRITE_CUTOUT].tex0_unit == 0;
+    g_movie_yuv_ready = ok && g_fs_progs[FS_MOVIE_YUV].program &&
+                        g_fs_params[FS_MOVIE_YUV].tex0_unit == 0 &&
+                        g_fs_params[FS_MOVIE_YUV].tex1_unit == 1 &&
+                        g_fs_params[FS_MOVIE_YUV].tex2_unit == 2 &&
+                        g_fs_params[FS_MOVIE_YUV].uMovieYuv.p &&
+                        g_fs_params[FS_MOVIE_YUV].uMovieYuvCoef.p;
+    MikuPan_DiagLog("GXM: movie_yuv=%d", g_movie_yuv_ready);
+    g_negative_ready = ok && g_fs_params[FS_POSTPROCESS_NEGATIVE].tex0_unit == 0 &&
+                       g_fs_params[FS_POSTPROCESS_NEGATIVE].uScreenNegative.p;
+    g_band_ready = ok && g_fs_params[FS_POSTPROCESS_BAND].tex0_unit == 0 &&
+                   g_fs_params[FS_POSTPROCESS_BAND].uPhotoNegativeContentRect.p;
+    MikuPan_DiagLog("GXM: spot2=%d sprite_cutout=%d negative=%d",
+                    g_spot2_ready, g_sprite_cutout_ready, g_negative_ready);
     g_shaders_loaded = (ok != 0);
+
+    bool skin_ready = false;
+#if defined(MIKUPAN_VITA_GPU_SKINNING)
+    skin_ready = ok != 0 &&
+                 g_vs_progs[VS_MESH_0x2_SKIN].program && g_vs_progs[VS_MESH_0xA_SKIN].program &&
+                 ProbeSkinUniforms();
+#endif
+    g_gpu_skin_available = skin_ready ? 1 : 0;
+    g_skin_par_ready = skin_ready &&
+        g_vs_progs[VS_MESH_0x2_SKIN_PAR].program && g_vs_progs[VS_MESH_0xA_SKIN_PAR].program &&
+        g_vs_params[VS_MESH_0x2_SKIN_PAR].uMvp.p && g_vs_params[VS_MESH_0x2_SKIN_PAR].uView.p &&
+        g_vs_params[VS_MESH_0x2_SKIN_PAR].uFog.p && g_vs_params[VS_MESH_0x2_SKIN_PAR].uAmbient.p &&
+        g_vs_params[VS_MESH_0x2_SKIN_PAR].uLightCounts.p && g_vs_params[VS_MESH_0x2_SKIN_PAR].uParDir.p &&
+        g_vs_params[VS_MESH_0x2_SKIN_PAR].uParDiffuse.p && g_vs_params[VS_MESH_0x2_SKIN_PAR].uParSpecular.p &&
+        g_vs_params[VS_MESH_0x2_SKIN_PAR].uParHalfway.p &&
+        g_vs_params[VS_MESH_0xA_SKIN_PAR].uMvp.p && g_vs_params[VS_MESH_0xA_SKIN_PAR].uView.p &&
+        g_vs_params[VS_MESH_0xA_SKIN_PAR].uFog.p && g_vs_params[VS_MESH_0xA_SKIN_PAR].uAmbient.p &&
+        g_vs_params[VS_MESH_0xA_SKIN_PAR].uLightCounts.p && g_vs_params[VS_MESH_0xA_SKIN_PAR].uParDir.p &&
+        g_vs_params[VS_MESH_0xA_SKIN_PAR].uParDiffuse.p && g_vs_params[VS_MESH_0xA_SKIN_PAR].uParSpecular.p &&
+        g_vs_params[VS_MESH_0xA_SKIN_PAR].uParHalfway.p;
+    ApplyGpuSkinningState(skin_ready ? MikuPan_VitaGpuSkinning : 0);
+    MikuPan_DiagLog("GXM: skin_ready=%d skin_par_ready=%d", (int)skin_ready, (int)g_skin_par_ready);
+#ifdef MIKUPAN_VITA_BASE_MESH_VS
+    g_vertex_variants = false;
+#else
+    g_vertex_variants = ok != 0;
+    for (int i = VS_MESH_0x12_AMB; i < VS_MESH_0x2_SKIN; ++i)
+    {
+        const auto &p = g_vs_params[i];
+        const bool world = IsWorldSpaceMeshVS((GxmVsId)i);
+        g_vertex_variants &= p.uMvp.p && p.uFog.p && p.uAmbient.p &&
+            (world ? p.uView.p != nullptr : (p.uModelView.p && p.uNormalMat.p)) &&
+            (i == VS_MESH_0x12_AMB ||
+             (p.uLightCounts.p && p.uParDir.p && p.uParDiffuse.p &&
+              (i >= VS_MESH_0x2_DIFF || (p.uParSpecular.p && p.uParHalfway.p))));
+    }
+#endif
+    MikuPan_DiagLog("GXM: vs_short=%d", (int)g_vertex_variants);
     MikuPan_DiagLog("GXM: MikuPan_InitShaders ok=%d (%d VS + %d FS)", ok, (int)VS_COUNT, (int)FS_COUNT);
     MikuPan_DiagLog("GXM: uniform params direct=%d fallback=%d", probe.direct, probe.fallback);
     return g_shaders_loaded ? 0 : -1;

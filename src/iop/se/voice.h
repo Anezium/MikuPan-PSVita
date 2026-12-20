@@ -77,7 +77,8 @@ void FillAdpcmHeader(int vNo);
 void Key_On(int vNo);
 void Key_Off(int vNo);
 void VoiceRun();
-void VoiceSetKeySwitch(int core, u_int value, int key_on);
+// The register writer holds VoiceLock across the ENDX update and key switch.
+void VoiceSetKeySwitchLocked(int core, u_int value, int key_on);
 void VoiceLock(void);
 void VoiceUnlock(void);
 

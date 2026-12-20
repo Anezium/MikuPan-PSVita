@@ -5,6 +5,8 @@
 #include "mikupan_profiler.h"
 #include "mikupan_shader.h"
 #include "mikupan/debug/mikupan_logging_c.h"
+#include "graphics/graph3d/shadow.h"
+#include <math.h>
 #include <string.h>
 
 /* Shadow map is square. The runtime size is g_shadow_fbo_size (changeable from
@@ -22,12 +24,26 @@ static GLuint g_shadow_depth = 0;
 static int    g_shadow_init = 0;
 static GLenum g_shadow_fbo_status = 0;
 static int    g_shadow_enabled = 1;
+
+/* Opt-in Vita dynamic shadows (Options > Display > Dynamic Shadows).
+ * 0 keeps the port's shipped behaviour: no projector shadow at all.
+ * 1 and 2 keep the player's own shadow only, at 128x128 and 256x256. Every
+ * room caster stays off in those modes because each one costs a mid-frame
+ * scene split plus a full receiver re-draw of the room.
+ * g_shadow_caster_deferred: the player's caster pass runs before the main
+ * scene opens (MikuPan_ShadowPlayerCasterPrePass), so DrawShadow must not
+ * rasterise it again inline.
+ * g_shadow_caster_ready: that pre-pass already filled the map this frame. */
+static int    g_shadow_mode = MIKUPAN_SHADOW_MODE_OFF;
+static int    g_shadow_caster_deferred = 0;
+static int    g_shadow_caster_ready = 0;
 static GLint  g_shadow_saved_fbo      = 0;
 static int    g_shadow_saved_viewport[4] = {0};
 static mat4   g_shadow_saved_world_view;
 static mat4   g_shadow_saved_projection;
 static mat4   g_shadow_world_clip_view;
 static int    g_shadow_matrix_valid = 0;
+static bool   g_shadow_matrix_pending = false;
 static int    g_shadow_pass_active = 0;
 static int    g_shadow_receiver_pass_active = 0;
 static int    g_shadow_receiver_debug_view = 0;
@@ -141,6 +157,22 @@ void MikuPan_SetShadowStrengthFromPs2Alpha(int alpha)
     g_shadow_strength = (float) alpha / 128.0f;
 }
 
+void MikuPan_ReleaseShadowResources(void)
+{
+    ShadowForgetPlayerCaster();
+    g_shadow_matrix_valid = 0;
+    if (g_shadow_tex != 0)
+    {
+        MikuPan_GPUReleaseTexture(g_shadow_tex);
+    }
+    g_shadow_fbo = 0;
+    g_shadow_tex = 0;
+    g_shadow_depth = 0;
+    g_shadow_init = 0;
+    g_shadow_fbo_status = 0;
+    g_shadow_resize_pending = 0;
+}
+
 static void MikuPan_EnsureShadowFbo(void)
 {
     if (g_shadow_init && !g_shadow_resize_pending)
@@ -151,11 +183,7 @@ static void MikuPan_EnsureShadowFbo(void)
     /* Resolution changed: tear down the old objects so they're rebuilt below. */
     if (g_shadow_init)
     {
-        MikuPan_GPUReleaseTexture(g_shadow_tex);
-        g_shadow_fbo = 0;
-        g_shadow_tex = 0;
-        g_shadow_depth = 0;
-        g_shadow_init = 0;
+        MikuPan_ReleaseShadowResources();
     }
     g_shadow_resize_pending = 0;
 
@@ -299,6 +327,8 @@ void MikuPan_BeginShadowPass(float *world_clip_view)
     memcpy(g_shadow_saved_world_view, WorldView, sizeof(g_shadow_saved_world_view));
     memcpy(g_shadow_saved_projection, projection, sizeof(g_shadow_saved_projection));
 
+    g_shadow_matrix_valid = 0;
+    g_shadow_matrix_pending = false;
     MikuPan_GPUSetShadowTarget(g_shadow_tex, g_shadow_fbo_size, 1);
     MikuPan_SetViewportCached(0, 0, g_shadow_fbo_size, g_shadow_fbo_size);
     MikuPan_SetRenderStateShadow();
@@ -317,7 +347,7 @@ void MikuPan_BeginShadowPass(float *world_clip_view)
 
         memcpy(g_shadow_world_clip_view, world_clip_view, sizeof(g_shadow_world_clip_view));
         MikuPan_SetViewProjectionMatrices(world_clip_view, (float *)identity_projection);
-        g_shadow_matrix_valid = 1;
+        g_shadow_matrix_pending = (g_shadow_tex != 0);
     }
 
     MikuPan_SetUniform1iToAllShaders(2, "uShadowEnabled");
@@ -363,11 +393,33 @@ void MikuPan_EndShadowPass(void)
     MikuPan_SetViewProjectionMatrices((float *)g_shadow_saved_world_view,
                                       (float *)g_shadow_saved_projection);
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    g_shadow_matrix_valid = MikuPan_GPUFinishOffscreenPass(MIKUPAN_GPU_TARGET_SHADOW, g_shadow_tex)
+                            && g_shadow_matrix_pending;
+#else
+    g_shadow_matrix_valid = g_shadow_matrix_pending;
+#endif
+    g_shadow_matrix_pending = false;
     MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE, 0);
     MikuPan_SetViewportCached(g_shadow_saved_viewport[0],
                               g_shadow_saved_viewport[1],
                               g_shadow_saved_viewport[2],
                               g_shadow_saved_viewport[3]);
+
+    if (!g_shadow_enabled || !g_shadow_tex || !g_shadow_matrix_valid)
+    {
+        MikuPan_SetUniform1iToAllShaders(0, "uShadowEnabled");
+        return;
+    }
+    MikuPan_ShadowReapplyCachedState();
+}
+
+void MikuPan_ShadowReapplyCachedState(void)
+{
+    if (!g_shadow_enabled || !g_shadow_tex || !g_shadow_matrix_valid)
+    {
+        return;
+    }
 
     // Push shadow uniforms for the receiver decal pass. The forward mesh
     // shader's built-in sampler is kept disabled so the shadow is applied
@@ -384,6 +436,230 @@ void MikuPan_EndShadowPass(void)
     MikuPan_ActiveTextureCached(GL_TEXTURE0);
 }
 
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+extern "C" int MikuPan_VitaGpuGetSceneClip(int viewport[4], int scissor[4]);
+
+enum class ReceiverClip { Open, Clipped, Empty };
+static int g_receiver_saved_rect[4];
+static int g_receiver_saved_enabled = -1;
+
+// Bound one screen coordinate inside the other coordinate's viewport strip.
+// The projected solid is convex. Each extremum is either an original vertex
+// or a hull edge crossing a strip boundary. Testing all pairs includes those
+// edges, and extra chords stay inside the hull, even for an enclosed viewport.
+static bool ReceiverStripBounds(const vec2 *points, int count, int axis, float &lo, float &hi)
+{
+    const int other = 1 - axis;
+    lo = 2;
+    hi = -2;
+    for (int i = 0; i < count; ++i)
+    {
+        if (lo <= -1 && hi >= 1)
+            break;
+        const float *a = points[i];
+        if (fabsf(a[other]) <= 1)
+        {
+            lo = fminf(lo, a[axis]);
+            hi = fmaxf(hi, a[axis]);
+            continue;
+        }
+        // Only visit a boundary from its outside endpoint. A chord spanning
+        // both sides contributes once at each end.
+        const float side = a[other] < 0 ? -1.f : 1.f;
+        for (int j = 0; j < count; ++j)
+        {
+            const float *b = points[j];
+            if (side * b[other] >= 1)
+                continue;
+            const double t = (double(side) - a[other]) / (double(b[other]) - a[other]);
+            const float x = float(a[axis] + t * (double(b[axis]) - a[axis]));
+            lo = fminf(lo, x);
+            hi = fmaxf(hi, x);
+        }
+    }
+    return lo <= hi;
+}
+
+// shadow_recv_v folds XYZ by (0.5,-0.5,0.5) + 0.5. shadow_recv_f tests
+// all three against [0,1], so invert the entire [-1,1]^3 slab, including
+// the extra 20000 world units behind the caster. Never refit a cached pose.
+static ReceiverClip ShadowReceiverBounds(mat4 shadow, mat4 camera, int width, int height,
+                                         const int *prior, int rect[4])
+{
+    if (width <= 0 || height <= 0 || width > 16384 || height > 16384 ||
+        shadow[0][3] != 0 || shadow[1][3] != 0 || shadow[2][3] != 0 || shadow[3][3] != 1)
+        return ReceiverClip::Open;
+
+    // A fitted projector has a very small determinant even for ordinary
+    // player sizes. Also test the linear part's scale-independent condition
+    // number and the inverse's round trip (including translation) below.
+    const float det = glm_mat4_det(shadow);
+    const float camera_det = glm_mat4_det(camera);
+    if (!isfinite(det) || fabsf(det) < 1e-14f || !isfinite(camera_det) || camera_det == 0)
+        return ReceiverClip::Open;
+
+    mat4 inverse;
+    glm_mat4_inv(shadow, inverse);
+    float norm = 0, inv_norm = 0;
+    for (int i = 0; i < 3; ++i)
+    {
+        norm = fmaxf(norm, glm_vec3_norm_one(shadow[i]));
+        inv_norm = fmaxf(inv_norm, glm_vec3_norm_one(inverse[i]));
+    }
+    if (!(norm * inv_norm < 1e5f))
+        return ReceiverClip::Open;
+
+    vec4 corners[8];
+    float depth_pad = 0;
+    for (int i = 0; i < 8; ++i)
+    {
+        vec4 corner = {i & 1 ? 1.f : -1.f, i & 2 ? 1.f : -1.f, i & 4 ? 1.f : -1.f, 1.f};
+        vec4 world, check;
+        vec4 &clip = corners[i];
+        glm_mat4_mulv(inverse, corner, world);
+        glm_mat4_mulv(shadow, world, check);
+        glm_mat4_mulv(camera, world, clip);
+        for (int j = 0; j < 4; ++j)
+        {
+            if (!isfinite(world[j]) || !isfinite(clip[j]) || !(fabsf(check[j] - corner[j]) < 0.001f))
+                return ReceiverClip::Open;
+        }
+        // Allow for cancellation in w-z when the GPU applies view and
+        // projection separately, especially with a distant far plane.
+        depth_pad = fmaxf(depth_pad, fabsf(clip[3]) * 2e-6f);
+    }
+
+    // Clip the solid to the GL depth range before dividing by w. Each new
+    // vertex lies on one of the 12 box edges: the two depth planes cannot
+    // meet at positive w. Check w on the entire near-clipped solid first.
+    // This also covers both depth caps, which clipping only the six original
+    // faces against all planes would miss when the frustum is inside the box.
+    vec2 points[8 + 2 * 12];
+    int count = 0;
+    auto project = [&](float x, float y, float w) {
+        vec2 &p = points[count++];
+        p[0] = x / w;
+        p[1] = y / w;
+        return isfinite(p[0]) && isfinite(p[1]);
+    };
+    float distance[2][8];
+    unsigned outside[2] = {};
+    for (int i = 0; i < 8; ++i)
+    {
+        const float *a = corners[i];
+        distance[0][i] = a[3] + a[2] + depth_pad;
+        distance[1][i] = a[3] - a[2] + depth_pad;
+        if (!isfinite(distance[0][i]) || !isfinite(distance[1][i]))
+            return ReceiverClip::Open;
+        if (distance[0][i] < 0) outside[0] |= 1u << i;
+        if (distance[1][i] < 0) outside[1] |= 1u << i;
+        if (distance[0][i] < 0) continue;
+        if (a[3] <= 1e-4f || (distance[1][i] >= 0 && !project(a[0], a[1], a[3])))
+            return ReceiverClip::Open;
+    }
+    if (outside[0] == 0xff || outside[1] == 0xff)
+        return ReceiverClip::Empty;
+    for (int plane = 0; plane < 2; ++plane)
+    {
+        if (!outside[plane]) continue;
+        for (int i = 0; i < 8; ++i)
+        {
+            if (!(outside[plane] & (1u << i))) continue;
+            const float *a = corners[i];
+            const float da = distance[plane][i];
+            // Visit each crossing once from its outside endpoint. Corners
+            // exactly on the plane have already been considered above.
+            for (int bit = 1; bit <= 4; bit <<= 1)
+            {
+                const float db = distance[plane][i ^ bit];
+                if (db <= 0) continue;
+                const float *b = corners[i ^ bit];
+                const double t = double(da) / (double(da) - db);
+                auto cut = [&](int j) { return float(a[j] + t * (double(b[j]) - a[j])); };
+                const float w = cut(3);
+                if (plane && w <= 0) continue; // far crossing behind the eye
+                if (!(w > 1e-4f) || !project(cut(0), cut(1), w))
+                    return ReceiverClip::Open;
+            }
+        }
+    }
+
+    // Positive w makes the projected solid the convex hull of these points.
+    // Intersect each strip's range with the other two sides by clamping below.
+    float left, right, bottom, top;
+    if (!ReceiverStripBounds(points, count, 0, left, right) ||
+        !ReceiverStripBounds(points, count, 1, bottom, top))
+        return ReceiverClip::Empty;
+    const float xmin = (1 + left) * (0.5f * width);
+    const float xmax = (1 + right) * (0.5f * width);
+    const float ymin = (1 - top) * (0.5f * height);
+    const float ymax = (1 - bottom) * (0.5f * height);
+
+    // Clamp before integer conversion, including very distant projections.
+    // GXM takes top-left logical coordinates and makes the end inclusive.
+    int x0 = (int)floorf(fmaxf(0, xmin - 4));
+    int y0 = (int)floorf(fmaxf(0, ymin - 4));
+    int x1 = (int)ceilf(fminf(width, xmax + 4));
+    int y1 = (int)ceilf(fminf(height, ymax + 4));
+    if (prior)
+    {
+        const long long right = (long long)prior[0] + prior[2];
+        const long long bottom = (long long)prior[1] + prior[3];
+        if (right <= x0 || bottom <= y0)
+            return ReceiverClip::Empty;
+        if (prior[0] > x0) x0 = prior[0];
+        if (prior[1] > y0) y0 = prior[1];
+        if (right < x1) x1 = (int)right;
+        if (bottom < y1) y1 = (int)bottom;
+    }
+    if (x1 <= x0 || y1 <= y0)
+        return ReceiverClip::Empty;
+    rect[0] = x0;
+    rect[1] = y0;
+    rect[2] = x1 - x0;
+    rect[3] = y1 - y0;
+    return ReceiverClip::Clipped;
+}
+
+static bool BeginReceiverClip()
+{
+    int viewport[4], rect[4];
+    const int enabled = MikuPan_VitaGpuGetSceneClip(viewport, g_receiver_saved_rect);
+    const int width = render_back_msaa.texture.width;
+    const int height = render_back_msaa.texture.height;
+    ReceiverClip result = ReceiverClip::Open;
+    // Restoring a disabled scissor briefly enables its saved box. Leave
+    // even the stored coordinates alone if that box cannot be submitted.
+    const int *saved = g_receiver_saved_rect;
+    if (enabled >= 0 && saved[2] > 0 && saved[3] > 0 && saved[2] <= 16384 && saved[3] <= 16384 &&
+        saved[0] < width && saved[1] < height &&
+        (long long)saved[0] + saved[2] > 0 && (long long)saved[1] + saved[3] > 0 &&
+        !g_shadow_inspect && !g_shadow_receiver_debug_view &&
+        !MikuPan_IsMirrorReflectionPass() && !g_shadow_pass_active &&
+        viewport[0] == 0 && viewport[1] == 0 && viewport[2] == width && viewport[3] == height)
+    {
+        mat4 camera;
+        glm_mat4_mul(projection, WorldView, camera);
+        result = ShadowReceiverBounds(g_shadow_world_clip_view, camera, width, height,
+                                      enabled ? g_receiver_saved_rect : nullptr, rect);
+    }
+    const bool change = result == ReceiverClip::Clipped &&
+        (enabled ? memcmp(rect, saved, sizeof(rect)) != 0 : rect[2] != width || rect[3] != height);
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+    const float area = result == ReceiverClip::Clipped ?
+        (float)(rect[2] * rect[3]) / (width * height) : (result == ReceiverClip::Open ? 1.f : 0.f);
+    MikuPan_VitaRecordShadowClip(area, result == ReceiverClip::Open,
+                               result == ReceiverClip::Empty);
+#endif
+    if (change)
+    {
+        g_receiver_saved_enabled = enabled;
+        MikuPan_GPUSetScissor(rect[0], rect[1], rect[2], rect[3]);
+    }
+    return result != ReceiverClip::Empty;
+}
+#endif
+
 void MikuPan_BeginShadowReceiverPass(void)
 {
     if (!g_shadow_enabled || !g_shadow_matrix_valid)
@@ -392,6 +668,12 @@ void MikuPan_BeginShadowReceiverPass(void)
         return;
     }
 
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+    // Submit any earlier sprites under their own clip and shader.
+    MikuPan_FlushTexturedSpriteBatch();
+    if (!BeginReceiverClip())
+        return;
+#endif
     g_shadow_debug.receiver_passes++;
     MikuPan_SetRenderStateShadowReceiver();
     MikuPan_SetShaderOverride(SHADOW_RECEIVER_SHADER);
@@ -408,6 +690,16 @@ void MikuPan_BeginShadowReceiverPass(void)
 
 void MikuPan_EndShadowReceiverPass(void)
 {
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+    if (g_receiver_saved_enabled >= 0)
+    {
+        const int *r = g_receiver_saved_rect;
+        MikuPan_GPUSetScissor(r[0], r[1], r[2], r[3]);
+        if (!g_receiver_saved_enabled)
+            MikuPan_GPUDisableScissor();
+        g_receiver_saved_enabled = -1;
+    }
+#endif
     if (!g_shadow_receiver_pass_active)
     {
         return;
@@ -436,7 +728,71 @@ int MikuPan_IsShadowEnabled(void)
 
 void MikuPan_SetShadowEnabled(int enabled)
 {
-    g_shadow_enabled = enabled ? 1 : 0;
+    if (g_shadow_enabled != (enabled ? 1 : 0))
+    {
+        ShadowForgetPlayerCaster();
+        g_shadow_enabled = enabled ? 1 : 0;
+    }
+}
+
+int MikuPan_ShadowModeResolution(int mode)
+{
+    switch (mode)
+    {
+        case MIKUPAN_SHADOW_MODE_PLAYER_FAST:  return 128;
+        case MIKUPAN_SHADOW_MODE_PLAYER_SHARP: return 256;
+        default:                               return 0;
+    }
+}
+
+void MikuPan_SetShadowMode(int mode)
+{
+    if (mode < MIKUPAN_SHADOW_MODE_OFF || mode > MIKUPAN_SHADOW_MODE_PLAYER_SHARP)
+    {
+        mode = MIKUPAN_SHADOW_MODE_OFF;
+    }
+
+    g_shadow_mode = mode;
+    g_shadow_enabled = (mode != MIKUPAN_SHADOW_MODE_OFF) ? 1 : 0;
+    g_shadow_caster_deferred = g_shadow_enabled;
+    g_shadow_caster_ready = 0;
+    ShadowForgetPlayerCaster();
+
+    const int size = MikuPan_ShadowModeResolution(mode);
+    if (size > 0)
+    {
+        MikuPan_SetShadowResolution(size);
+    }
+}
+
+int MikuPan_GetShadowMode(void)
+{
+    return g_shadow_mode;
+}
+
+int MikuPan_ShadowRoomCastersEnabled(void)
+{
+    /* Every player-only mode drops the room's projector casters. With the mode
+     * off the caller gates on MikuPan_IsShadowEnabled() instead, so a desktop
+     * build that turns shadows on from the debug window keeps them all. */
+    return g_shadow_mode == MIKUPAN_SHADOW_MODE_OFF;
+}
+
+int MikuPan_ShadowCasterDeferred(void)
+{
+    return g_shadow_caster_deferred;
+}
+
+void MikuPan_ShadowCasterMarkReady(void)
+{
+    g_shadow_caster_ready = 1;
+}
+
+int MikuPan_ShadowCasterTake(void)
+{
+    const int ready = g_shadow_caster_ready;
+    g_shadow_caster_ready = 0;
+    return ready;
 }
 
 int MikuPan_IsShadowInspectEnabled(void)
@@ -483,6 +839,8 @@ void MikuPan_SetShadowResolution(int size)
 
     if (size != g_shadow_fbo_size)
     {
+        ShadowForgetPlayerCaster();
+        g_shadow_matrix_valid = 0;
         g_shadow_fbo_size = size;
         /* Rebuilt lazily on the GL thread by MikuPan_EnsureShadowFbo(). */
         g_shadow_resize_pending = 1;

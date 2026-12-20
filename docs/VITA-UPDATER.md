@@ -49,15 +49,18 @@ pack or the text-only ZIP. See the [build instructions](../REBUILD.md#japanese-t
 * Bump the EU `VITA_VERSION` in `vita/CMakeLists.txt` and the release audit
   expectation together. The two decimal places are one minor and one patch
   digit. For example, `01.02` maps to `v1.0.2-beta` or `v1.02-beta`.
-  Both tag formats also work without `-beta`. Never reuse a number. The
-  highest compatible version in the ten most recent releases wins.
+  Both tag formats also work without `-beta`. For a stable `02.00` release,
+  use `v2.0.0` (preferred) or `v2.00` and leave the GitHub prerelease flag off.
+  **Shipped clients reject `v2.0`** because the compact form requires two
+  digits after the decimal point. Never reuse a number. The highest
+  compatible version in the ten most recent releases wins.
 * Package the approved LiveArea files. Run
   `python3 -B tools/audit_vita_release.py --release-dir ../release` before publishing.
   Clients on `v1.1.0`/`v1.1.1` expect the original 102-file VPK inventory.
-  `v1.2.0` embeds its 10 new GXM shaders in `eboot.bin` to remain 100%
-  compatible with `v1.1.x` clients while introducing safe dynamic inventory
-  validation (`shaders/*.gxp`, `resources/**`, `sce_sys/livearea/contents/*`)
-  for `v1.2.0+` upgrades.
+  Keep the 60 standalone GXM shaders in the VPK and embed the other 11
+  in `eboot.bin` so all 71 programs fit that inventory. Clients from `v1.2.0`
+  also validate changes under `shaders/*.gxp`, `resources/**` and
+  `sce_sys/livearea/contents/*`.
 * Before uploading, run the [offline upgrade test](../REBUILD.md#selected-host-checks)
   with the previous and candidate VPKs to verify installation and rollback.
 * Provide matching source with every binary. Keep the game archives and optional

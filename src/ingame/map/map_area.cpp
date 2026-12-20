@@ -118,6 +118,8 @@ void MapAreaLoadSet()
 
 u_char GetRoomArea(u_char room_id)
 {
+    if (room_id == 0xff) return 0xff; // Padding in area_dat, never a room.
+
     int i;
     int j;
 

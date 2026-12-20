@@ -13,7 +13,7 @@ from test_vita_opt60_mirror_shadow import function, section
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "engine/MikuPan/src"
+SRC = ROOT / "src"
 GRAPH = SRC / "graphics/graph3d"
 RENDER = SRC / "mikupan/rendering"
 DEPS = Path(os.environ.get("FFV_DEPS_DIR", Path.home() / "vita-j0/fatal-frame/deps"))

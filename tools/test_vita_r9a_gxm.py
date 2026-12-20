@@ -257,7 +257,7 @@ static void pairs() {
 static void counters() {
     char text[512];
     for (auto id : {FS_UNTEX, FS_UNTEX_POSITIVE, FS_CLEAR, FS_HEAT_HAZE,
-                    FS_HEAT_DEFORM_COLOR, FS_HEAT_PARTICLE_COLOR, FS_HEAT_PAIR})
+                    FS_HEAT_DEFORM_COLOR, FS_HEAT_PARTICLE_COLOR, FS_HEAT_PAIR, FS_HEAT_GHOST})
         ++g_program_draws[id];
     g_program_draws[FS_SPRITE] = 5;
     g_program_draws[FS_SPRITE_CUTOUT] = 2;
@@ -265,14 +265,14 @@ static void counters() {
     MikuPan_GxmConsumePerfDetail(text,sizeof(text),2);
     assert(strstr(text,"neg=0.00") && !strstr(text,"othd="));
     assert(strstr(deferred,"gxm programs frame=") && strstr(deferred,"wskip=1.0"));
-    assert(strstr(deferred,"spr_full=2.5 spr_cut=1.0 untex=1.5 heat_all=2.0 heat=0.5/0.5/0.5"));
+    assert(strstr(deferred,"spr_full=2.5 spr_cut=1.0 untex=1.5 heat_all=2.5 heat=0.5/0.5/0.5"));
     assert(strstr(deferred,"hp=0.5"));
     MikuPan_GxmConsumePerfDetail(text,sizeof(text),0);
     assert(strstr(deferred,"spr_full=0.0 spr_cut=0.0 untex=0.0 heat_all=0.0"));
     assert(strstr(deferred,"wskip=0.0"));
     for (auto &n : g_program_draws) n = UINT32_MAX;
     MikuPan_GxmConsumePerfDetail(text,sizeof(text),1);
-    assert(strstr(deferred,"untex=12884901885.0 heat_all=17179869180.0"));
+    assert(strstr(deferred,"untex=12884901885.0 heat_all=21474836475.0"));
     assert(strstr(deferred,"wskip=0.0"));
 }
 
@@ -303,7 +303,7 @@ class GxmRound9(unittest.TestCase):
         gpu = mesh.GPU.read_text(encoding="utf-8")
         driver = perf_driver(gpu).replace("static bool BeginActiveScene() { return true; }", SCENE)
         (work / "test_vita_mesh_gxm.h").write_text(driver, encoding="utf-8")
-        src = mesh.ROOT / "engine/MikuPan/src"
+        src = mesh.ROOT / "src"
         renderer = src / "mikupan/rendering/mikupan_renderer.cpp"
         utils = (src / "mikupan/mikupan_utils.cpp").read_text(encoding="utf-8")
         compat = (src / "mikupan/gameplay/mikupan_effect_compat.cpp").read_text(encoding="utf-8")

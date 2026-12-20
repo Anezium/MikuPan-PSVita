@@ -10,12 +10,14 @@
 #include "enums.h"
 #include "mc/mc.cpp"
 #include "mc/mc_exec.h"
+#include "mc/mc_acs.h"
+#include "mc/mc_album.h"
 #include "mikupan/mikupan_memory.h"
 #include "mikupan/save/mikupan_save_paths.h"
 #include "mikupan/save/mikupan_save_codec.h"
 #include "mikupan/debug/mikupan_logging.h"
 #define DEF(name) decltype(name) name{};
-DEF(mc_header) DEF(mc_ctrl) DEF(mc_game_size) DEF(mc_album_size)
+DEF(mc_header) DEF(mc_header_buf) DEF(mc_ctrl) DEF(mc_game_size) DEF(mc_album_size)
 DEF(mc_msn_flg) DEF(mc_photo_num) DEF(mc_album_type)
 DEF(mc_language)
 DEF(load_dat_wrk) DEF(ap_wrk) DEF(ev_wrk) DEF(event_stts) DEF(find_stts)
@@ -105,7 +107,7 @@ static void migrate() {
 }
 static int spin(char(*fn)()) {
     mc_ctrl.sub_step=0;
-    for(int count=0;count<64;count++) if(int r=fn()) return r;
+    for(int count=0;count<256;count++) if(int r=fn()) return r;
     assert(false);
 }
 static const auto pristineConfig = mikupan_configuration;
@@ -335,6 +337,120 @@ static void saves() {
     std::puts("PASS album backup, directory filtering, interrupted writes, corrupt temporary, short read rejection");
 }
 
+static int sync_result(int command) {
+    int cmd, result;
+    assert(sceMcSync(0, &cmd, &result) == sceMcExecFinish && cmd == command);
+    return result;
+}
+
+static void card_directory() {
+    const fs::path root = MikuPan_GetRelativePath("/");
+    constexpr char prefix[] = "BASLES-50821albm";
+    const auto slot = [](int i) { return std::string("BASLES-50821albm") + std::to_string(i); };
+    const char png[] = "mikupan_album_photo_00_20261220_205900.png";
+    static_assert(sizeof(png) == 43);
+    puttext(root / png, "png");
+    for (int i = 0; i < 24; ++i) puttext(root / ("000" + std::to_string(i)), "unrelated");
+
+    MikuPan_McTblGetDir list[18];
+    std::memset(list, 0xff, sizeof(list));
+    assert(MikuPan_GetListFiles("/mikupan_*.png", list, 18) == 1);
+    assert(list[0].EntryName[31] == '\0' && !std::memcmp(list[0].EntryName, png, 31));
+    assert(list[0].AttrFile == 0 && list[0].FileSizeByte == 3);
+    assert(MikuPan_GetListFiles("/mikupan_*.jpg", list, 18) == 0);
+    assert(MikuPan_GetListFiles("/*", list, 2) == 2);
+    assert(!std::strcmp((char *)list[0].EntryName, "0000"));
+    assert(!std::strcmp((char *)list[1].EntryName, "0001"));
+    assert(MikuPan_GetListFiles("/", list, 1) == 1);
+    assert(MikuPan_GetListFiles("/*", nullptr, 18) == 0);
+    assert(MikuPan_GetListFiles("/*", list, 0) == 0);
+
+    // Check both the original card path and the engine's EU save directory.
+    puttext(root / "BASLES-5082100" / "data", "data");
+    assert(MikuPan_GetListFiles("/BASLES-5082100/*", list, 18) == 1);
+    assert(!std::strcmp((char *)list[0].EntryName, "data") && list[0].FileSizeByte == 4);
+    mc_ctrl.mode = MC_MODE_GAMELOAD;
+    mcSetPathDir(0);
+    const auto dir = root / "BASLES-50821zero0";
+    for (int i = 0; i < 3; ++i) putfile(dir / ("BASLES-50821zero" + std::to_string(i)), Bytes(mc_game_size));
+    putfile(dir / "icon.sys", Bytes(0x3c4));
+    putfile(dir / mc_iconName[0], Bytes(0xf850));
+    fs::create_directory(dir / "BASLES-50821zero-subdir");
+    assert(sceMcGetDir(0, 0, "/BASLES-50821zero0/*", 0, 18, mc_ctrl.dir.table) == sceMcExecRun);
+    mc_ctrl.dir.file_num = sync_result(SCE_MC_FUNC_GETDIR);
+    assert(mc_ctrl.dir.file_num >= 6 && mcCheckFileList() == 0);
+    mcAcsFileReq(MC_FILE_GAMEDATA1, 1, 0);
+    assert(mc_ctrl.rw.size == mc_game_size);
+
+    // Create in reverse order. The scanner must reach every header even
+    // with an unrelated root full of files and an interrupted slot write.
+    mc_ctrl.mode = MC_MODE_ALBUMSAVE;
+    for (int i = 4; i >= 0; --i) {
+        mc_ctrl.sel_file = i;
+        mc_ctrl.album.type = i;
+        mc_photo_num = 10 + i;
+        assert(spin(mcCtrlSave) == 1);
+        const auto album = root / slot(i);
+        putfile(album / "icon.sys", Bytes(0x3c4));
+        putfile(album / mc_iconName[0], Bytes(0x104b0));
+    }
+    const auto interrupted = root / slot(4) / slot(4);
+    fs::rename(interrupted, MikuPanSave::SaveTemporaryPath(interrupted));
+    assert(MikuPan_GetListFiles("/BASLES-50821albm*", list, 18) == 5);
+    for (int i = 0; i < 5; ++i) {
+        assert((list[i].AttrFile & sceMcFileAttrSubdir) && list[i].FileSizeByte == 0);
+        assert(slot(i) == (char *)list[i].EntryName);
+    }
+    assert(MikuPan_GetListFiles("/BASLES-50821albm0", list, 18) == 1);
+    assert(list[0].AttrFile & sceMcFileAttrSubdir);
+    assert(MikuPan_GetListFiles("/BASLES-50821albm0/", list, 18) == 3);
+    assert(MikuPan_GetListFiles("/BASLES-50821albm0/*", list, 18) == 3);
+    assert(list[0].FileSizeByte == mc_album_size && list[0].AttrFile == 0);
+    puttext(root / (std::string(prefix) + "-fake0"), "unrelated");
+    fs::create_directory(root / (std::string(prefix) + "-copy1"));
+    mc_ctrl.mode = MC_MODE_ALBUMLOAD_TITLE1;
+    std::fill(work.begin(), work.end(), 0xabababab);
+    assert(spin(mcCtrlCheckAlbum) == 1 && mc_ctrl.acs.sta == 0);
+    assert(fs::exists(interrupted));
+    assert(mc_ctrl.album.file_num == 5 && mcGetAlbumNo() == -1);
+    for (int i = 0; i < 5; ++i) {
+        assert(mc_ctrl.album.file_no[i] == i && mc_ctrl.album.sta[i] == 0);
+        const auto& header = mc_header_buf[i].album;
+        assert(header.photo_num == 10 + i && header.type == i && header.pad[4] == 0xff);
+        mcAcsFileReq(MC_FILE_ALBUMDATA1 + i, 1, 1);
+        assert(mc_ctrl.rw.size == 48);
+    }
+    assert(work[12] == 0xabababab);
+
+    auto remove_card = [](const char *name) {
+        assert(sceMcDelete(0, 0, name) == sceMcExecRun);
+        return sync_result(SCE_MC_FUNC_DELETE);
+    };
+    puttext(root / "stray", "keep");
+    for (const char *bad : {"", "/", ".", "/..", "/../stray", "x/../stray", "..\\stray", "ux0:data/stray"})
+        assert(remove_card(bad) == sceMcResDeniedPermit);
+    assert(remove_card(nullptr) == sceMcResDeniedPermit);
+    assert(fs::exists(root / "stray"));
+    assert(remove_card("/stray") == sceMcResSucceed && !fs::exists(root / "stray"));
+    assert(remove_card("/stray") == sceMcResNoEntry);
+    assert(sceMcFormat(0, 0) == sceMcExecRun && sync_result(SCE_MC_FUNC_FORMAT) == sceMcResSucceed);
+    extern char sifParamPath[0x3ff];
+    assert(sceMcOpen(0, 0, std::string(2048, 'A').c_str(), 0) == sceMcExecRun);
+    assert(sifParamPath[sizeof(sifParamPath) - 1] == '\0');
+    assert(sync_result(SCE_MC_FUNC_OPEN) == sceMcResSucceed);
+    assert(remove_card("/BASLES-50821albm2") == sceMcResNotEmpty);
+    mc_ctrl.mode = MC_MODE_ALBUMSAVE;
+    mc_ctrl.sel_file = 2;
+    puttext(root / slot(2) / "stray", "corrupt");
+    assert(spin(mcCtrlDelete) == 1 && fs::is_empty(root / slot(2)));
+    assert(spin(mcCtrlDelete) == 1);
+    assert(spin(mcCtrlCheckAlbum) == 1 && !mc_ctrl.acs.sta && mc_ctrl.album.sta[2] == 9);
+    assert(mc_ctrl.album.sta[3] == 0 && mc_ctrl.album.sta[4] == 0);
+    assert(remove_card("/BASLES-50821albm2") == sceMcResSucceed);
+    assert(spin(mcCtrlCheckAlbum) == 1 && mc_ctrl.album.file_num == 4 && mcGetAlbumNo() == 2);
+    std::puts("PASS EU card wildcard, save files, all five album headers, recovery, deletion and first free slot");
+}
+
 namespace album_name {
 static u_char unknown[] = "unknown";
 static int64_t GetIngameMSGAddr(u_char page, int message) {
@@ -364,6 +480,7 @@ int main() {
     print_layout();
     options();
     saves();
+    card_directory();
 #ifdef MIKUPAN_VITA_QA
     auto save = readfile(currentRoot/MikuPanSave::NativeFolderName/"MikuPanSave1.dat");
     auto album = readfile(currentRoot/"BASLES-50821albm1"/"BASLES-50821albm1");

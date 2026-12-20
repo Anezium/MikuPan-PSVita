@@ -8,6 +8,7 @@ MIKUPAN_SANITIZE=address,undefined.
 """
 
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 
@@ -33,11 +34,11 @@ def extract_def(source, signature_start):
         pos = close_paren + 1
 
 
-def run_case(tmp_dir, name, cpp_source, *, definitions=()):
+def run_case(tmp_dir, name, cpp_source, *, definitions=(), flags=()):
     src_path = tmp_dir / f"{name}.cpp"
     src_path.write_text(cpp_source, encoding="utf-8")
     try:
-        compile_and_run(tmp_dir / name, name, [src_path], definitions=definitions)
+        compile_and_run(tmp_dir / name, name, [src_path, *flags], definitions=definitions)
     except subprocess.CalledProcessError as error:
         raise SystemExit(f"{name} build failed:\n{error.stderr}") from error
 
@@ -239,7 +240,7 @@ static u_char GetDataRoom(u_char, u_char) { return g_door_room_ret; }
 
 static u_char g_furn_rids[2] = {1, 5};
 static int g_furn_room_tbl[2] = {2, 3};
-static int g_furn_dt_cnt = 5;
+static u_char g_furn_dt_cnt[1] = {5};
 static FURN_DATA_POP g_fdpp = {0};
 static int g_furn_fdt = 5;
 static int g_furn_room_list[6] = {4, 6, 6, 6, 6, 6};
@@ -248,7 +249,7 @@ static void *MikuPan_GetHostPointer(int offset) {
         case 1: return g_furn_room_tbl;
         case 2: return g_furn_rids;
         case 3: return g_furn_room_list;
-        case 4: return &g_furn_dt_cnt;
+        case 4: return g_furn_dt_cnt;
         case 5: return &g_fdpp;
         case 6: return &g_furn_fdt;
         default: assert(false && "unexpected offset"); return nullptr;
@@ -298,6 +299,10 @@ int main() {
     g_set_furn_calls = 0;
     FurnDataInit();
     assert(g_set_furn_calls == 0);
+    furn_wrk[59].use = FURN_USER_NOTHING;
+    g_furn_dt_cnt[0] = 1;
+    FurnDataInit();
+    assert(g_set_furn_calls == 1);
 
     // 4. SetAreaLoadRoom + AreaRoomAllLoad bounds & area_wrk.room[load_count] write.
     assert(SetAreaLoadRoom(0, 0xff) == 0);
@@ -422,10 +427,12 @@ int main() {
 def test_enemy_and_entry(tmp_dir):
     ene_ctl = read_src("src/ingame/enemy/ene_ctl.cpp")
     move_ctl = read_src("src/ingame/enemy/move_ctl.cpp")
+    effect = read_src("src/graphics/graph2d/effect.cpp")
     ap_fgost = read_src("src/ingame/entry/ap_fgost.cpp")
     ap_dgost = read_src("src/ingame/entry/ap_dgost.cpp")
     ap_ggost = read_src("src/ingame/entry/ap_ggost.cpp")
     ap_rgost = read_src("src/ingame/entry/ap_rgost.cpp")
+    map_area = read_src("src/ingame/map/map_area.cpp")
 
     code = [
         r"""
@@ -454,9 +461,9 @@ struct MOVE_BOX {
     u_char idx, pos_no, job_no, wait_time;
     u_short loop;
     COMM_PTR comm_add;
-    sceVu0FVECTOR pos, rot, spd;
+    sceVu0FVECTOR pos, rot, spd, tpos, trot;
 };
-struct ENE_DAT { u_char attr1; u_char dir; };
+struct ENE_DAT { u_char attr1, dir, wspd, rspd; };
 struct AENE_INFO_DAT { u_char soul_no; };
 struct ENE_WRK {
     u_int sta;
@@ -469,7 +476,12 @@ struct ENE_WRK {
     AENE_INFO_DAT *aie;
     MOVE_BOX move_box;
     COMM_PTR bcomm_add;
-    struct { sceVu0FVECTOR p0, p1; } mpos;
+    struct { sceVu0FVECTOR p0, p1, p9; } mpos;
+    u_char d_pd, d_pd2, ani_reso, apos_no, await_time;
+    u_int nee_col;
+    float nee_size;
+    int64_t acomm_add_top;
+    COMM_PTR acomm_add;
     sceVu0FVECTOR pp, sp, si, bep;
     LIGHT_PACK mylight;
 };
@@ -544,7 +556,33 @@ static void sceVu0SubVector(sceVu0FVECTOR d, sceVu0FVECTOR a, sceVu0FVECTOR b) {
     for (int k = 0; k < 4; ++k) d[k] = a[k] - b[k];
 }
 static float GetDistV2(sceVu0FVECTOR, sceVu0FVECTOR) { return 100.0f; }
-static void ResetEffects(void *) {}
+static constexpr u_char EWRK_AUTO = 3;
+static struct { void *ep; } fly_wrk[10];
+static int GetRndSP(int lo, int) { return lo; }
+static void GetTrgtRot(float *, float *, float *v, int) { std::memset(v, 0, sizeof(sceVu0FVECTOR)); }
+static float GetTrgtRotY(float *, float *) { return 0; }
+static void RotLimitChk(float *) {}
+static int ConvertRot2Dir(float, int) { return 0; }
+static int HitChkSegment2AllChk(float *, float *, float) { return 0; }
+static void sceVu0ScaleVector(float *d, float *s, float f) {
+    for (int i = 0; i < 4; ++i) d[i] = s[i] * f;
+}
+static u_char effects[8];
+static int effect_count;
+static void *SetPartsDeformEffect(int, int, int, float, float, float *, int, int, int, void *,
+                                  float *spd, float *rate, float *trate) {
+    assert(*spd > 0 && *rate > 0 && *trate > 0 && effect_count < 8);
+    effects[effect_count] = 1;
+    return &effects[effect_count++];
+}
+static void *CallFire(float *, int, int, int, float) { return nullptr; }
+static void *CallPartsDeform5(int, float, float, float *, u_char *) { return nullptr; }
+static constexpr int ADDRESS = 0x7e0000;
+static u_char commands[64];
+static int64_t MikuPan_GetHostAddress(int addr) {
+    assert(addr >= ADDRESS && addr < ADDRESS + 64);
+    return (intptr_t)(commands + (addr - ADDRESS));
+}
 static void EneSeOmenChk(ENE_WRK *, int) {}
 static void RequestSpirit(u_char, int) {}
 static void ReleaseEneTexture(u_char) {}
@@ -563,19 +601,35 @@ static void CallWanderSoul(u_char, sceVu0FVECTOR) {}
 static void BattleEndEventOpenJudge(u_char) {}
 static int EnemyUseJudge(int) { return 0; }
 static int IsAllConnectDoorClose() { return 1; }
-static int GetRoomArea(u_char) { return 0xff; }
+
 
 static int g_job_calls = 0;
 static void DummyMoveJob(MOVE_BOX *mb) { g_job_calls++; mb->wait_time = 1; }
 static void DummyBlinkJob(ENE_WRK *ew) { g_job_calls++; ew->bwait_time = 1; }
 static void (*CommJmpTbl[2])(MOVE_BOX *) = {DummyMoveJob, DummyMoveJob};
 static void (*BCommJmpTbl[2])(ENE_WRK *) = {DummyBlinkJob, DummyBlinkJob};
-static u_short ReadFadeDuration(MOVE_BOX *mb) {
-    u_short v = mb->comm_add.pu8[0] | (mb->comm_add.pu8[1] << 8);
-    mb->comm_add.pu16++;
-    return v;
-}
 """,
+        extract_region(move_ctl, "u_char er_max_tbl[", "// read a 16-bit"),
+        extract_region(ene_ctl, "int erootd0[", "u_char req_dmg_ef["),
+        extract_def(effect, "void ResetEffects("),
+        extract_def(move_ctl, "static bool ValidEnemyMoveSlot("),
+        extract_def(move_ctl, "static int ReadFadeDuration("),
+        extract_def(move_ctl, "int* GetEneRootData("),
+        extract_def(move_ctl, "u_char GetEneRootMax("),
+        extract_def(move_ctl, "void EJob004("),
+        extract_def(move_ctl, "void EJob015("),
+        extract_def(move_ctl, "void EJob01B("),
+        extract_def(move_ctl, "void EJob022("),
+        extract_def(move_ctl, "void EJob023("),
+        extract_def(move_ctl, "void EJob02B("),
+        extract_def(move_ctl, "void EJob048("),
+        extract_def(move_ctl, "void EJob056("),
+        extract_def(move_ctl, "void BJob00C("),
+        extract_def(move_ctl, "void BJob014("),
+        extract_def(ene_ctl, "void EneNormalEffectCtrl("),
+        extract_def(ene_ctl, "void EneARatioDataSet("),
+        extract_region(map_area, "u_char area_dat[", "AREA_WRK area_wrk"),
+        extract_def(map_area, "u_char GetRoomArea("),
         extract_def(ene_ctl, "int EneWrkReleaseChk("),
         extract_def(ene_ctl, "u_char EneTrtryChk("),
         extract_def(ene_ctl, "void EneLightCtrl("),
@@ -595,7 +649,119 @@ static u_short ReadFadeDuration(MOVE_BOX *mb) {
         extract_def(ap_rgost, "void SetRareGhostDispAlpha("),
         extract_def(ap_rgost, "void RareGhostDispCtrl("),
         r"""
+static void TestEnemyCommands() {
+    ENE_WRK& auto_ene = ene_wrk[EWRK_AUTO];
+    ENE_DAT dat = {0, 0, 7, 9};
+    auto_ene.dat = &dat;
+    auto_ene.slight_svo = 0xfe;
+    MOVE_BOX& mb = auto_ene.move_box;
+    mb.idx = EWRK_AUTO;
+    u_char turn[] = {2, 1};
+    mb.comm_add.pu8 = turn;
+    EJob015(&mb);
+    assert(mb.pos_no == 1 && (auto_ene.sta & 0x800000));
+    EJob015(&mb);
+    EJob015(&mb);
+    EJob015(&mb);
+    assert(!mb.pos_no && !(auto_ene.sta & 0x800000) && mb.spd[2] == 7);
+    u_char deform[] = {1, 0, 2, 0, 3, 0};
+    mb.comm_add.pu8 = deform;
+    EJob01B(&mb);
+    assert(effect_count == 1 && auto_ene.nee_col == 0x40404860);
+    u_char fade[] = {0, 0, 0, 1, 0, 1, 0, 0, 0};
+    auto_ene.tr_rate = 100;
+    mb.comm_add.pu8 = fade;
+    EJob022(&mb);
+    assert(mb.loop == 2 && mb.comm_add.pu8 == fade + 9);
+    EJob022(&mb);
+    assert(auto_ene.tr_rate == 50);
+    EJob022(&mb);
+    EJob022(&mb);
+    assert(!mb.pos_no && !auto_ene.tr_rate && !(auto_ene.sta & 0x2000000));
+    mb.comm_add.pu8 = fade;
+    EJob023(&mb);
+    assert(mb.wait_time == 2 && mb.comm_add.pu8 == fade + 9);
+    EJob023(&mb);
+    u_char duration[] = {2, 0};
+    mb.comm_add.pu8 = duration;
+    auto_ene.tr_rate = 80;
+    EJob048(&mb);
+    assert(auto_ene.tr_rate == 40);
+    EJob048(&mb);
+    EJob048(&mb);
+    assert(!mb.pos_no && !auto_ene.tr_rate);
+
+    // Routes are regular-enemy data. Skip all operands through the sentinel
+    // for the automatic slot and cap the regular slot at its storage size.
+    assert(GetEneRootData(3) == nullptr && GetEneRootData(255) == nullptr);
+    assert(GetEneRootMax(3) == 0 && GetEneRootMax(255) == 0);
+    u_char route[22 * 6] = {};
+    for (int i = 0; i < 21; ++i) route[i * 6] = i + 1;
+    std::memset(route + 21 * 6, 0xff, 6);
+    mb.comm_add.pu8 = route;
+    EJob056(&mb);
+    assert(mb.comm_add.pu8 == route + sizeof(route) && er_max_tbl[3] == 0);
+    mb.comm_add.pu8 = route;
+    EJob004(&mb);
+    assert(mb.pos_no == 100 && mb.wait_time == 1);
+    MOVE_BOX regular = {};
+    regular.idx = 2;
+    regular.comm_add.pu8 = route;
+    EJob056(&regular);
+    assert(GetEneRootMax(2) == 20 && erootd2[19][0] == 20);
+    assert(regular.comm_add.pu8 == route + sizeof(route));
+    void (*jobs[])(MOVE_BOX *) = {EJob004, EJob015, EJob01B, EJob022, EJob023, EJob048, EJob056};
+    for (auto job : jobs) {
+        MOVE_BOX projectile = {};
+        projectile.idx = 9;
+        job(&projectile);
+        assert(projectile.wait_time == 0xff && projectile.pos_no == 0);
+    }
+
+    u_char active[3] = {1, 1, 1};
+    u_char stop[] = {0xff, 0, 0, 0};
+    auto_ene.pdf = &active[0];
+    auto_ene.pdf2 = &active[1];
+    auto_ene.bcomm_add.pu8 = stop;
+    BJob00C(&auto_ene);
+    auto_ene.bcomm_add.pu8 = stop;
+    BJob014(&auto_ene);
+    assert(!auto_ene.pdf && !auto_ene.pdf2 && !active[0] && !active[1]);
+    fly_wrk[3].ep = &active[2];
+    stop[0] = 0;
+    mb.comm_add.pu8 = stop;
+    EJob02B(&mb);
+    assert(!fly_wrk[3].ep && !active[2]);
+    MOVE_BOX invalid = {};
+    invalid.idx = 10;
+    EJob02B(&invalid);
+    assert(invalid.wait_time == 0xff);
+
+    // A cancelled slot 2 effect must release its own handle, leaving slot 0 active.
+    plyr_wrk.mode = 1;
+    for (int i = 0; i <= 2; i += 2) {
+        ENE_WRK& ew = ene_wrk[i];
+        ew.move_box.idx = i;
+        ew.hp = ew.ani_reso = ew.tr_rate = 1;
+        for (int t = 0; t < 63; ++t) EneNormalEffectCtrl(&ew);
+    }
+    assert(effect_count == 3);
+    plyr_wrk.mode = 0;
+    EneNormalEffectCtrl(&auto_ene);
+    EneNormalEffectCtrl(&ene_wrk[2]);
+    assert(effects[1] && !effects[2]);
+    EneNormalEffectCtrl(&ene_wrk[0]);
+    assert(!effects[1]);
+
+    commands[0] = 8; commands[8] = 16; commands[18] = 24; commands[28] = 32;
+    EneARatioDataSet(&auto_ene, 2);
+    assert(auto_ene.acomm_add_top == (intptr_t)commands);
+    assert(auto_ene.acomm_add.wrk == (intptr_t)(commands + 32));
+    std::memset(ene_wrk, 0, sizeof(ene_wrk));
+}
+
 int main() {
+    TestEnemyCommands();
     // 1. EneWrkReleaseChk must NOT decrement room point_num when plight_svm == 0xff.
     std::memset(&room_wrk, 0, sizeof(room_wrk));
     room_wrk.mylight[0].point_num = 1;
@@ -665,6 +831,9 @@ int main() {
     ene_wrk[0].bcomm_add.pu8 = mcmd + 1;
     EneBlinkCtrl(&ene_wrk[0]);
     assert(g_job_calls == 0);
+
+    assert(GetRoomArea(0xff) == 0xff);
+    assert(GetRoomArea(14) == 1 && GetRoomArea(34) == 10);
 
     // 6. BJob012 tr_time == 1 and EJob040/041/05F zero duration must not div-by-zero.
     ene_wrk[0].move_box.idx = 0;
@@ -741,10 +910,9 @@ int main() {
     run_case(tmp_dir, "enemy_and_entry", "\n".join(code))
 
 
-def test_mc_album_and_libmc(tmp_dir):
+def test_mc_album(tmp_dir):
     mc_at = read_src("src/mc/mc_at.cpp")
     mc_exec = read_src("src/mc/mc_exec.cpp")
-    libmc = read_src("sdk/sce/libmc.cpp")
 
     code = [
         r"""
@@ -758,7 +926,8 @@ using u_int = unsigned int;
 #define KEYCODE "BA"
 #define PRODUCT_CODE "SLES-50821"
 
-struct sceMcTblGetDir { unsigned char EntryName[32]; };
+constexpr int sceMcFileAttrSubdir = 0x20;
+struct sceMcTblGetDir { unsigned short AttrFile; unsigned char EntryName[32]; };
 struct sceMcIconSys {
     unsigned char Head[4];
     unsigned short Reserv1;
@@ -793,13 +962,9 @@ static float mc_lightcol[3][4] = {};
 static float mc_ambient[4] = {};
 static const char *mc_iconName[1] = {"icon.ico"};
 
-static int strindex(const char *s, const char *needle) {
-    const char *p = std::strstr(s, needle);
-    return p ? (int)(p - s) : -1;
-}
 """,
         extract_def(mc_exec, "char mcCheckRootList("),
-        extract_def(mc_exec, "char mcGetAlbumNo("),
+        extract_def(mc_exec, "int mcGetAlbumNo("),
         r"""
 static void TestIconSysHead() {
     sceMcIconSys sys;
@@ -832,6 +997,7 @@ int main() {
     };
     mc_ctrl.dir.file_num = (u_int)(sizeof(names) / sizeof(names[0]));
     for (u_int i = 0; i < mc_ctrl.dir.file_num; ++i) {
+        mc_ctrl.dir.table[i].AttrFile = sceMcFileAttrSubdir;
         std::strcpy((char *)mc_ctrl.dir.table[i].EntryName, names[i]);
     }
     mcCheckRootList();
@@ -863,70 +1029,13 @@ int main() {
     ]
     run_case(tmp_dir, "mc_album_bounds", "\n".join(code))
 
-    # libmc sceMcDelete / sceMcFormat retval & NUL termination.
-    libmc_code = [
-        r"""
-#include <cassert>
-#include <cstring>
-
-constexpr int sceMcExecFinish = 1;
-constexpr int sceMcExecIdle = 0;
-constexpr int sceMcExecRun = 0;
-constexpr int sceMcResSucceed = 0;
-constexpr int sceMcResNoEntry = -4;
-constexpr int sceMcResFailReplace = -5;
-constexpr int sceMcErrNullStr = -10;
-constexpr int sceMcTypePS2 = 2;
-constexpr int SCE_MC_FUNC_DELETE = 1;
-constexpr int SCE_MC_FUNC_FORMAT = 2;
-constexpr int SCE_MC_FUNC_MKDIR = 3;
-constexpr int SCE_MC_FUNC_GETINFO = 4;
-constexpr int SCE_MC_FUNC_WRITE = 5;
-constexpr int SCE_MC_FUNC_READ = 6;
-constexpr int SCE_MC_FUNC_CLOSE = 7;
-constexpr int SCE_MC_FUNC_OPEN = 8;
-constexpr int SCE_MC_FUNC_GETDIR = 9;
-struct sceMcTblGetDir { int dummy; };
-struct MikuPan_McTblGetDir { int dummy; };
-#define info_log(...) ((void)0)
-static bool MikuPan_CreateFolder(const char *) { return true; }
-static bool MikuPan_WriteFile(const char *, const void *, int) { return true; }
-static bool MikuPan_ReadFile(const char *, void *, int) { return false; }
-static bool MikuPan_FolderExists(const char *) { return false; }
-static int MikuPan_GetListFiles(const char *, MikuPan_McTblGetDir *, int) { return 0; }
-""",
-        extract_region(libmc, "int retval = 0;", "MIKUPAN_NAMESPACE_END"),
-        r"""
-int main() {
-    int cmd = 0, result = 0;
-    // Simulate a failed read setting retval = sceMcResNoEntry (-4).
-    sceMcRead(0, nullptr, 16);
-    assert(sceMcSync(0, &cmd, &result) == sceMcExecFinish && result == sceMcResNoEntry);
-
-    // sceMcDelete and sceMcFormat must set retval = sceMcResSucceed (not leak -4).
-    sceMcDelete(0, 0, "/test");
-    assert(sceMcSync(0, &cmd, &result) == sceMcExecFinish && result == sceMcResSucceed);
-
-    sceMcRead(0, nullptr, 16);
-    sceMcSync(0, &cmd, &result);
-    sceMcFormat(0, 0);
-    assert(sceMcSync(0, &cmd, &result) == sceMcExecFinish && result == sceMcResSucceed);
-
-    // Overlong path must still be NUL-terminated.
-    char long_path[2048];
-    std::memset(long_path, 'A', sizeof(long_path) - 1);
-    long_path[sizeof(long_path) - 1] = '\0';
-    sceMcOpen(0, 0, long_path, 0);
-    assert(sifParamPath[sizeof(sifParamPath) - 1] == '\0');
-    return 0;
-}
-""",
-    ]
-    run_case(tmp_dir, "libmc_retval", "\n".join(libmc_code))
+    # The full libmc implementation and filesystem are exercised by test_vita_saves.py.
 
 
 def test_movie_and_ingame_init(tmp_dir):
     movie = read_src("src/graphics/mov/movie.cpp")
+    audio = read_src("src/os/eeiop/adpcm/ea_ctrl.cpp")
+    main = read_src("src/main/main.cpp")
     ingame = read_src("src/ingame/ingame.cpp")
 
     movie_code = [
@@ -949,7 +1058,7 @@ constexpr int SCE_GS_PSMCT32 = 0;
 constexpr int SCE_GS_CLEAR = 1;
 
 struct { int play_event_no, play_event_sta; } movie_wrk;
-struct { u_char pal_disp_mode, language; } sys_wrk;
+struct { u_char pal_disp_mode, language, reset; } sys_wrk;
 struct { int bgm_vol, sound_mode; } opt_wrk;
 struct { struct { struct { int DX, DY; } display; } disp[2]; int draw0; } g_db;
 static int *pdrawenv = nullptr;
@@ -974,8 +1083,13 @@ static int g_step_remaining = 0;
 static const char *g_last_name = nullptr;
 
 static int checkIOP() { return 0; }
-static void AdpcmShiftMovie() {}
-static void AdpcmReturnFromMovie() {}
+static struct { u_char movie; } adpcm_map;
+static int audio_inits, scene_bg_color;
+enum { IC_SE_INIT, ADPCM_STAT_FULL_STOP, ADPCM_STAT_LOOPEND_STOP };
+static int EAGetRetStat() { return ADPCM_STAT_FULL_STOP; }
+static void InitSe() {}
+static void EAdpcmCmdStop(int, int, int) {}
+static void EAdpcmCmdInit(int mode) { assert(mode == 1); ++audio_inits; }
 static void SeStopAll() {}
 static void ClearDispRoom(int) {}
 static void restoreAfterMovPlayback() {}
@@ -994,6 +1108,9 @@ static int stepMovPlayback() { return g_step_remaining > 0 ? (--g_step_remaining
 static void endMovPlayback();
 static int beginMovPlayback(char *name);
 """,
+        extract_def(audio, "void AdpcmShiftMovie("),
+        extract_def(audio, "void AdpcmReturnFromMovie("),
+        extract_def(main, "void CallSoftReset("),
         extract_region(movie, "static MoviePlaybackState g_movie_playback = {0};", "void ReqMpegEvent("),
         r"""
 static void endMovPlayback() { g_end_calls++; g_movie_playback.active = 0; }
@@ -1025,6 +1142,14 @@ int main() {
         }
     }
 
+    // Interrupt an event before any decoder exists, then reset again.
+    movie_wrk.play_event_sta = 1;
+    PlayMpegEvent();
+    assert(adpcm_map.movie && movie_wrk.play_event_sta == 2);
+    MovieInitWrk();
+    MovieInitWrk();
+    assert(!adpcm_map.movie && audio_inits == 1 && g_end_calls == 0);
+
     // 1. Unmatched scene_no must NOT scan past scene_movie_no[40] or start playback.
     movie_wrk.play_event_no = 77;
     movie_wrk.play_event_sta = 3;
@@ -1054,10 +1179,16 @@ int main() {
     // 4. MoviePlay interrupted by MovieInitWrk() clears movie_play_active.
     g_step_remaining = 5;
     assert(MoviePlay(0) == 1);
-    assert(movie_play_active == 1);
+    assert(movie_play_active == 1 && adpcm_map.movie);
     g_end_calls = 0;
+    int before = audio_inits;
+    CallSoftReset();
+    assert(!adpcm_map.movie && audio_inits == before + 1);
     MovieInitWrk();
-    assert(g_end_calls == 1 && movie_play_active == 0);
+    assert(g_end_calls == 1 && movie_play_active == 0 && audio_inits == before + 1);
+    assert(MoviePlay(0) == 1 && adpcm_map.movie);
+    MovieInitWrk();
+    assert(!adpcm_map.movie && g_end_calls == 2 && audio_inits == before + 2);
     return 0;
 }
 """,
@@ -1125,6 +1256,63 @@ int main() {
     run_case(tmp_dir, "ingame_init_oneshot", "\n".join(ingame_code))
 
 
+def test_scene_and_decoder_cleanup(tmp_dir):
+    fod = read_src("src/graphics/scene/fod.cpp")
+    decoder = read_src("src/mikupan/av/mikupan_video_decoder.cpp")
+    header = read_src("src/mikupan/av/mikupan_video_decoder.h")
+    code = [
+        r"""
+#include <cassert>
+#include <cstdlib>
+extern "C" {
+#include <libavutil/frame.h>
+#include <libavutil/mem.h>
+}
+#define VDBG(...) ((void)0)
+struct SDL_IOStream; struct AVFormatContext; struct AVCodecContext;
+struct SwsContext; struct AVPacket; struct AVStream;
+struct AVIOContext { uint8_t *buffer; };
+void av_packet_free(AVPacket **) { std::abort(); }
+void sws_freeContext(SwsContext *) { std::abort(); }
+void avcodec_free_context(AVCodecContext **) { std::abort(); }
+void avformat_close_input(AVFormatContext **) { std::abort(); }
+void avio_context_free(AVIOContext **) { std::abort(); }
+void SDL_CloseIO(SDL_IOStream *) { std::abort(); }
+""",
+        extract_region(header, "struct VideoDecoder", "MIKUPAN_NAMESPACE_END"),
+        extract_def(decoder, "void VideoDecoder::clearYuvView("),
+        extract_def(decoder, "void VideoDecoder::close("),
+        r"""
+enum { FOD_EFF_FADE_MODEL };
+struct FOD_EF_FADE_MDL {};
+struct { FOD_EF_FADE_MDL *fade_mdl[4]; unsigned fade_mdl_cnt; } eff_param;
+int main() {
+    VideoDecoder decoder;
+    decoder.rgba = av_frame_alloc();
+    decoder.rgbaBuf = (uint8_t *)av_malloc(128);
+    assert(decoder.rgba && decoder.rgbaBuf);
+    decoder.close();
+    assert(!decoder.rgba && !decoder.rgbaBuf);
+    decoder.close();
+
+    FOD_EF_FADE_MDL models[6];
+    for (auto& model : models) {
+        auto *fed = &model;
+        switch (FOD_EFF_FADE_MODEL) {
+""",
+        extract_region(fod, "    case FOD_EFF_FADE_MODEL:", "    case FOD_EFF_PARTS_DEFORM:"),
+        r"""
+        }
+    }
+    assert(eff_param.fade_mdl_cnt == 4);
+    for (int i = 0; i < 4; ++i) assert(eff_param.fade_mdl[i] == &models[i]);
+}
+""",
+    ]
+    flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "libavutil"], text=True)
+    run_case(tmp_dir, "scene_and_decoder", "\n".join(code), flags=shlex.split(flags))
+
+
 def test_static_invariants():
     mc_album = read_src("src/mc/mc_album.cpp")
     assert "#ifdef BUILD_EU_VERSION\n#define PRODUCT_CODE \"SLES-50821\"" in mc_album.replace("\r\n", "\n"), (
@@ -1154,8 +1342,9 @@ def main():
         test_map_camera_and_doors(tmp_dir)
         test_events_and_wansoul(tmp_dir)
         test_enemy_and_entry(tmp_dir)
-        test_mc_album_and_libmc(tmp_dir)
+        test_mc_album(tmp_dir)
         test_movie_and_ingame_init(tmp_dir)
+        test_scene_and_decoder_cleanup(tmp_dir)
     print("Late-game audit regression tests passed")
 
 

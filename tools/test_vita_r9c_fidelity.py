@@ -109,10 +109,14 @@ void MikuPan_FlushTexturedSpriteBatch() {}
 void MikuPan_SetCurrentShaderProgram(int s) { assert(s==SHADOW_SILHOUETTE_SHADER); }
 void MikuPan_SetMeshRenderStateForCurrentPass() {}
 using sceVu0FVECTOR = float[4];
-sceVu0FVECTOR matrix[4];
+struct SgCOORDUNIT { sceVu0FVECTOR lwmtx[4]; } lcp[2]{};
+auto &matrix = lcp[1].lwmtx;
+sceVu0FVECTOR *active_transform;
 int transforms, draws, uploads, local_draws;
-void MikuPan_SetModelTransformMatrix(sceVu0FVECTOR *m) { assert(m == matrix); ++local_draws; }
-void MikuPan_SetWorldSpaceModelTransform() { ++transforms; }
+void MikuPan_SetModelTransformMatrix(sceVu0FVECTOR *m) {
+    assert(m == matrix); active_transform = m; ++local_draws;
+}
+void MikuPan_SetWorldSpaceModelTransform() { active_transform = nullptr; ++transforms; }
 void MikuPan_BindVAO(int) {}
 void MikuPan_ShadowDebugRecordCasterDraw(int,int) {}
 void MikuPan_PerfDrawCall() { ++draws; }
@@ -133,6 +137,43 @@ void MikuPan_TimedDrawElements(int, int n, int, void*) {
             + section(mesh, "static void DrawPreparedSilhouette", "/*\n * 0x80 uses") + r"""
 unsigned v[12]{}, m[10]{};
 float scratch[300*4];
+using SGDPROCUNITHEADER = unsigned;
+unsigned *vuvnprim;
+int model_buffer_size=600, sbuffer_p, local_casters;
+bool MikuPan_IsShadowEnabled() { return true; }
+void MikuPan_ShadowDebugRecordCasterMeshType(int) {}
+unsigned *SetVUVNDataShadowModel(unsigned *p) { return p; }
+float *GetPreparedShadowPositions(unsigned *, unsigned *) { return scratch; }
+void CalcVertexBufferShadow(unsigned *) { abort(); }
+unsigned *GetNextProcUnitHeaderPtr(unsigned *p) { return p + p[0]; }
+void local_caster() {
+    assert(transforms == 1 && active_transform == lcp[1].lwmtx);
+    ++local_casters;
+}
+void MikuPan_RenderMeshType0x2(unsigned *, unsigned *, float *, bool) { local_caster(); }
+void MikuPan_RenderShadowSilhouette0x80(unsigned *, unsigned *) { local_caster(); }
+void MikuPan_RenderMeshType0x82(unsigned *, unsigned *) { local_caster(); }
+""" + function(SHADOW, "static void ShadowModelMesh")
+            + function(SHADOW, "static void DrawShadowModelPrim") + r"""
+void mixed_casters(bool batch, int kind) {
+    // One coordinate, a pre-transformed mesh, then two local meshes.
+    unsigned p[7][12]{};
+    for (int i=0; i<6; ++i) p[i][0]=12;
+    p[0][1]=4; p[0][2]=1;
+    auto world = reinterpret_cast<VUVN_PRIM *>(&p[1][2]);
+    world->vnum=7; world->vtype=1;
+    p[2][1]=1; p[2][4]=2; p[2][6]=4; p[2][7]=3;
+    reinterpret_cast<VUVN_PRIM *>(&p[3][2])->vnum=7;
+    for (int i : {4,5}) {
+        p[i][1]=1;
+        reinterpret_cast<unsigned char *>(p[i])[13]=kind;
+    }
+    local_casters=local_draws=transforms=0;
+    MikuPan_SetShadowSilhouetteBatch(batch);
+    DrawShadowModelPrim(p[0], false);
+    MikuPan_SetShadowSilhouetteBatch(false);
+    assert(local_casters==2 && local_draws==2 && transforms==1);
+}
 void packet(int id, int n=7, int tail=3, int type=0, sceVu0FVECTOR *transform=nullptr) {
     ((VUVN_PRIM*)&v[2])->vnum=n;
     ((unsigned char*)m)[13]=type;
@@ -183,6 +224,8 @@ int main() {
     packet(9);
     MikuPan_SetShadowSilhouetteBatch(false);
     assert(draws==9 && local_draws==1);
+    for (bool batch : {false,true})
+        for (int kind : {2,0x80,0x82}) mixed_casters(batch, kind);
 }
 """)
         dispatch = function(SHADOW, "void ShadowModelMesh")

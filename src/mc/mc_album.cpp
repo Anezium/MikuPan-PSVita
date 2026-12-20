@@ -472,8 +472,10 @@ char mcCtrlCheckAlbum(void)
     case 5:
         if (mcAcsMain() != 0)
         {
-            if (mc_ctrl.acs.sta == 0)
+            // An empty slot directory is repairable. Keep scanning the others.
+            if (mc_ctrl.acs.sta == 0 || mc_ctrl.acs.sta == 4)
             {
+                mc_ctrl.acs.sta = 0;
                 if (mcCheckFileList() != 0)
                 {
                     if (mcCheckEmpty(mc_ctrl.dir_size) != 0)

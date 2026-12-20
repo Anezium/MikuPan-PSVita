@@ -46,7 +46,8 @@ def snippets(src, out):
         +sliceof(ui,'enum class MikuPanSaveLoadSlotResult','static int MikuPan_RmlSaveLoadSelectedEntry(void)\n{'))
     put('io.inc','#ifdef __vita__\n'+sliceof(io,'static std::filesystem::path VitaAlbumSlot(','u_int MikuPan_GetFileSize(')
         +sliceof(io,'u_char MikuPan_FolderExists(const char *folder)','MIKUPAN_NAMESPACE_END'))
-    put('mc.inc',sliceof(mc,'char mcCtrlLoad()\n{','char mcCtrlMakeDir()\n{'))
+    put('mc.inc',sliceof(mc,'char mcCtrlLoad()\n{','char mcCtrlMakeDir()\n{')
+        +sliceof(mc,'char mcCtrlDelete()\n{','u_int mc_game_size ='))
     album = get('ingame/menu/ig_album.cpp')
     put('album_name.inc',
         sliceof(album, '#define BASE_ADDRESS ', '\n\n')
@@ -69,10 +70,10 @@ def main():
     if sys.argv[1:] not in ([], ["--qa"], ["--eu"]):
         sys.exit(f"Usage: {sys.argv[0]} [--qa|--eu]")
     root = Path(__file__).resolve().parents[1]
-    engine = root if (root / "src/mikupan").is_dir() else root / "engine/MikuPan"
     deps = Path(os.environ.get("FFV_DEPS_DIR", Path.home() / "vita-j0/fatal-frame/deps"))
-    sources = [engine / name for name in (
-        "src/main/glob.cpp", "src/mc/mc_exec.cpp", "src/mc/mc_acs.cpp", "sdk/sce/libmc.cpp",
+    sources = [root / name for name in (
+        "src/main/glob.cpp", "src/mc/mc_exec.cpp", "src/mc/mc_acs.cpp",
+        "src/mc/mc_album.cpp", "sdk/sce/libmc.cpp",
         "src/mikupan/mikupan_memory.cpp", "src/mikupan/save/mikupan_save_codec.cpp",
         "src/mikupan/mikupan_config.cpp", "src/mikupan/mikupan_utils.cpp",
         "src/mikupan/mikupan_config_ini.cpp")]
@@ -95,8 +96,8 @@ def main():
         libs += ["-L", sdl / "lib", "-lSDL3"]
     with tempfile.TemporaryDirectory(prefix="save-tests-") as tmp:
         base = Path(tmp)
-        snippets(engine / "src", base)
-        for directory in (base, engine / "sdk", engine / "src", deps / "spdlog/include",
+        snippets(root / "src", base)
+        for directory in (base, root / "sdk", root / "src", deps / "spdlog/include",
                           deps / "cglm/include", deps / "inipp/inipp", root / "vita/platform"):
             flags += ["-I", directory]
         flags += ["-include", base / "platform.h"]

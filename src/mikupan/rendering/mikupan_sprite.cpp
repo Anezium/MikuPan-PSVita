@@ -2831,8 +2831,13 @@ static void MikuPan_SetHeatCopyUniforms(int mode)
     // GXM binds sampler zero directly and supplies the physical target size.
     MikuPan_SetUniform1iToCurrentShader(0, "uTexture");
     if (mode != 0)
-        MikuPan_SetUniform2fToCurrentShader((float)g_screen_copy_w,
-                                            (float)g_screen_copy_h, "uRenderSize");
+    {
+        // A retained capture can be the first screen effect of the frame.
+        const int w = g_screen_copy_w > 0 ? g_screen_copy_w : render_back_msaa.texture.width;
+        const int h = g_screen_copy_h > 0 ? g_screen_copy_h : render_back_msaa.texture.height;
+        MikuPan_SetUniform2fToCurrentShader((float)(w > 0 ? w : 1),
+                                            (float)(h > 0 ? h : 1), "uRenderSize");
+    }
 #endif
     // Scene/material/CLUT already handle monochrome. Late effects can be coloured.
     MikuPan_SetUniform1iToCurrentShader(0, "uBlackWhiteMode");
@@ -3281,15 +3286,16 @@ int MikuPan_RenderEnemyOutScreenCaptureTriangles(int slot,
                                                        vertex_count,
                                                        depth_mode,
                                                        blend_mode,
-                                                       1);
+                                                       1, nullptr, 0, true);
 }
 
 
 void MikuPan_RenderEnemyOutGrid(int slot, sceGsTex0 *fallback, float vertices[17 * 17][12],
                                 bool overlay)
 {
-    // One UV, colour and position per grid point in each pass. Keep the
-    // diagonal, winding and draw order of both original triangle lists.
+    // Both passes sample RGB only. White vertices preserve the base image,
+    // tinted vertices colour the overlay, and vertex alpha controls each fade.
+    // Keep the diagonal, winding and draw order of both original triangle lists.
     constexpr int side = 17;
     constexpr int count = (side - 1) * (side - 1) * 6;
     struct Grid { uint16_t index[count]; };
@@ -3315,24 +3321,15 @@ void MikuPan_RenderEnemyOutGrid(int slot, sceGsTex0 *fallback, float vertices[17
     int width, height;
     if (MikuPan_GetEnemyOutScreenCaptureTexture(slot, &id, &width, &height) &&
         MikuPan_RenderTextureIdTriangles3DWithState(id, width, height, vertices[0], side * side,
-            MIKUPAN_DEPTH_ALWAYS, MIKUPAN_GPU_BLEND_NORMAL, 1, grid.index, count, overlay))
+            MIKUPAN_DEPTH_ALWAYS, MIKUPAN_GPU_BLEND_NORMAL, 1, grid.index, count, true))
         return;
 #endif
     static_assert(count <= MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES);
     float *expanded = ExpandScreenCopy(vertices[0], grid.index, count);
     if (!expanded)
         return;
-    if (overlay)
-    {
-        unsigned int texture;
-        int w, h;
-        if (MikuPan_GetEnemyOutScreenCaptureTexture(slot, &texture, &w, &h))
-            MikuPan_RenderTextureIdTriangles3DWithState(texture, w, h, expanded, count,
-                MIKUPAN_DEPTH_ALWAYS, MIKUPAN_GPU_BLEND_NORMAL, 1, nullptr, 0, true);
-        return;
-    }
     if (!MikuPan_RenderEnemyOutScreenCaptureTriangles(slot, expanded, count,
-            MIKUPAN_DEPTH_ALWAYS, MIKUPAN_GPU_BLEND_NORMAL))
+            MIKUPAN_DEPTH_ALWAYS, MIKUPAN_GPU_BLEND_NORMAL) && !overlay)
         MikuPan_RenderTexturedTriangles3DWithState(fallback, expanded, count,
             MIKUPAN_DEPTH_ALWAYS, MIKUPAN_GPU_BLEND_NORMAL);
 }

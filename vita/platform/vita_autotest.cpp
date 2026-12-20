@@ -8,6 +8,7 @@
 #include "mikupan/mikupan_basictypes.h"
 #include "mikupan/mikupan_vita_finder_diag.h"
 #include "mikupan/mikupan_config.h"
+#include "mikupan/gameplay/mikupan_point_depth.h"
 #include "typedefs.h"
 #include "enums.h"
 #include "main/glob.h"
@@ -57,14 +58,8 @@ static const char kAutotestCfgPath[] = "autotest.cfg";
  * 90 + 60 frames is the worst case; 180 leaves a margin. */
 #define AUTOTEST_DQ_SETTLE_FRAMES 180
 #define AUTOTEST_DQ_PROBE_FRAMES 15
-/* Value MikuPan_GPUDepthQueryPointVisibleWorldScreenQueued() returns while
- * no completed hardware result exists (MIKUPAN_GPU_DEPTH_QUERY_PENDING in
- * mikupan/rendering/mikupan_gpu.h). */
-#define AUTOTEST_DQ_PENDING (-2)
-/* Depth-query key of the self test. kind 5 is above the engine's own
- * gameplay keys (MIKUPAN_POINT_DEPTH_KEY_* 0..4) so the two probes get
- * their own cache slots and never collide with a game query. */
-#define AUTOTEST_DQ_KIND 5
+#define AUTOTEST_DQ_PENDING MIKUPAN_GPU_DEPTH_QUERY_PENDING
+#define AUTOTEST_DQ_KIND MIKUPAN_POINT_DEPTH_KEY_SELFTEST
 #define AUTOTEST_DQ_OBJECT_ID 0
 #define AUTOTEST_DQ_POINT_VIS 0
 #define AUTOTEST_DQ_POINT_OCC 1
@@ -130,17 +125,6 @@ static int g_autotest_overrides_applied = 0;
 MIKUPAN_NAMESPACE_BEGIN
 
 void MikuPan_SetShadowMode(int mode);
-
-/* Declared in mikupan/rendering/mikupan_gpu.h. Repeated here because that
- * header pulls in the SDL3 GPU types, which the Vita platform layer does
- * not compile against; the declaration matches the engine ABI exactly
- * (same namespace, C++ linkage). */
-int MikuPan_GPUDepthQueryPointVisibleWorldScreenQueued(int kind,
-                                                       int object_id,
-                                                       int point_index,
-                                                       const float world_pos[4],
-                                                       float screen_x,
-                                                       float screen_y);
 
 /* Declared in ingame/event/ev_load.h (data/msn_start_room.h); declared
  * locally to keep this translation unit's engine includes minimal. */

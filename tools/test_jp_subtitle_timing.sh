@@ -3,14 +3,9 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 PYTHONDONTWRITEBYTECODE=1 "${PYTHON:-python3}" "$root/tools/test_jp_subtitle_asr.py"
-if [[ -d "$root/src/graphics" ]]; then
-    engine="$root"
-else
-    engine="$root/engine/MikuPan"
-fi
 tmp_dir=$(mktemp -d)
 trap 'rm -rf -- "$tmp_dir"' EXIT
-ln -s "$engine/src/data_eu" "$tmp_dir/data"
+ln -s "$root/src/data_eu" "$tmp_dir/data"
 
 sdl_flags=()
 if [[ -n ${SDL3_INCLUDE_DIR:-} ]]; then
@@ -21,9 +16,13 @@ elif command -v pkg-config >/dev/null 2>&1 && pkg-config --exists sdl3; then
     read -ra sdl_flags <<<"$(pkg-config --cflags-only-I sdl3)"
 fi
 
-"${CXX:-c++}" -std=gnu++20 -DBUILD_EU_VERSION=1 \
+san=()
+if [[ -n ${MIKUPAN_SANITIZE:-} ]]; then
+    san+=("-fsanitize=$MIKUPAN_SANITIZE" -fno-sanitize-recover=all -fno-omit-frame-pointer)
+fi
+"${CXX:-c++}" -std=gnu++20 -DBUILD_EU_VERSION=1 "${san[@]}" \
     -fpermissive -fms-extensions -Wno-narrowing -Wno-write-strings \
-    -I "$tmp_dir" -I "$engine/sdk" -I "$engine/src" "${sdl_flags[@]}" \
+    -I "$tmp_dir" -I "$root/sdk" -I "$root/src" "${sdl_flags[@]}" \
     "$root/tools/test_jp_subtitle_timing.cpp" \
-    "$engine/src/graphics/graph2d/subtitles.cpp" -o "$tmp_dir/test"
+    "$root/src/graphics/graph2d/subtitles.cpp" -o "$tmp_dir/test"
 "$tmp_dir/test"

@@ -20,7 +20,7 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("MIKUPAN_ROOT", TOOLS.parent)).resolve()
-ENGINE_SRC = ROOT / "engine/MikuPan/src"
+ENGINE_SRC = ROOT / "src"
 
 
 def extract_function(source, signature_start):
@@ -1362,7 +1362,8 @@ class Room3dOptTest(unittest.TestCase):
             extract_function(camera, "void MikuPan_SetModelTransformMatrix(sceVu0FVECTOR *m)"),
         ]
         source = CAMERA_PRELUDE + "\n" + "\n".join(fragments) + "\n" + CAMERA_MAIN
-        cglm_include = ROOT.parent / "deps/cglm/include"
+        deps = Path(os.environ.get("FFV_DEPS_DIR", ROOT.parent / "deps"))
+        cglm_include = Path(os.environ.get("CGLM_INCLUDE", deps / "cglm/include"))
         self.assertTrue((cglm_include / "cglm/mat4.h").is_file())
         neon_mat4 = (cglm_include / "cglm/simd/neon/mat4.h").read_text(encoding="utf-8")
         self.assertIn("glm_mat4_mul_neon", neon_mat4)

@@ -1,6 +1,7 @@
 #include "mikupan/mikupan_region.h"
 #include "typedefs.h"
 #include "mikupan_file.h"
+#include "sce/libmc.h"
 #include "mikupan/host/asset_check.h"
 #include "mikupan/io/mikupan_disc_image.h"
 #include "mikupan/io/mikupan_undub.h"
@@ -1359,7 +1360,7 @@ MIKUPAN_EXTERN_C void MikuPan_ServiceMissingDataFolderDialog()
 #ifdef __vita__
     const std::string message =
         "The game data file was not found:\n\n" + missing_path_to_show
-        + "\n\nCopy the Fatal Frame data files to " MIKUPAN_VITA_DATA_ROOT "/ or its game/ subfolder.";
+        + "\n\nCopy the Project Zero data files to " MIKUPAN_VITA_DATA_ROOT "/ or its game/ subfolder.";
 #else
     const std::string message =
         "The game data file was not found:\n\n" + missing_path_to_show
@@ -2102,57 +2103,70 @@ u_char MikuPan_CreateFolder(const char *folder)
 
 int MikuPan_GetListFiles(const char *folder, MikuPan_McTblGetDir *table, int max_entries)
 {
-    std::string regex_folder(folder ? folder : "");
-    size_t wildcard = regex_folder.find('*');
+    if (!table || max_entries <= 0) return 0;
 
-    if (wildcard != std::string::npos)
-    {
-        regex_folder = regex_folder.substr(0, wildcard);
-    }
+    // Split the request before resolving it. A card path ending in '/' has
+    // an empty pattern, even when the path itself names an existing directory.
+    const std::filesystem::path request(folder ? folder : "");
+    const std::string pattern = request.filename().generic_string();
+    const auto star = pattern.find('*');
+    const auto matches = [&](const std::string& name) {
+        if (pattern.empty()) return true;
+        if (star == std::string::npos) return name == pattern;
+        const size_t suffix = pattern.size() - star - 1;
+        return name.size() >= star + suffix &&
+               name.compare(0, star, pattern, 0, star) == 0 &&
+               name.compare(name.size() - suffix, suffix, pattern, star + 1, suffix) == 0;
+    };
 
-    auto relative_path = std::filesystem::path(MikuPan_GetRelativePath(regex_folder.c_str()));
-    std::error_code ec;
-
-    if (!std::filesystem::is_directory(relative_path, ec))
-    {
-        relative_path = relative_path.remove_filename();
-    }
-
-    ec.clear();
-    if (!std::filesystem::is_directory(relative_path, ec) || ec)
-    {
-        return 0;
-    }
-
+    const std::filesystem::path dir(MikuPan_GetRelativePath(request.parent_path().generic_string().c_str()));
 #ifdef __vita__
-    auto album = VitaAlbumSlot(relative_path);
+    const auto album = VitaAlbumSlot(dir);
     if (!album.empty()) VitaRecoverAlbum(album);
 #endif
-    int i = 0;
-    for (const auto& entry : std::filesystem::directory_iterator(relative_path, ec))
-    {
-        if (ec)
-            break;
-        std::error_code entry_ec;
-        if (entry.is_directory(entry_ec) || entry_ec)
-        {
-            continue;
-        }
 
+    // Only keep the first max_entries in filename order. A card can also
+    // contain hundreds of exported photos, in arbitrary filesystem order.
+    struct Match {
+        std::string name;
+        unsigned int size;
+        bool subdir;
+    };
+    std::vector<Match> entries;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+    {
+        const auto& entry = *it;
+        const auto name = entry.path().filename().generic_string();
+        if (!matches(name)) continue;
 #ifdef __vita__
         if (!album.empty() && (entry.path() == MikuPanSave::SaveTemporaryPath(album) ||
                               entry.path() == MikuPanSave::SaveBackupPath(album)))
             continue;
 #endif
-        if (i >= max_entries)
-            break;
-        table[i].FileSizeByte = static_cast<unsigned int>(entry.file_size(entry_ec));
-        strncpy(reinterpret_cast<char *>(table[i].EntryName), entry.path().filename().generic_string().c_str(), sizeof(table[i].EntryName));
+        const auto pos = std::lower_bound(entries.begin(), entries.end(), name,
+            [](const Match& a, const std::string& b) { return a.name < b; });
+        if (pos == entries.end() && entries.size() == static_cast<size_t>(max_entries)) continue;
 
-        ++i;
+        std::error_code entry_ec;
+        const bool subdir = entry.is_directory(entry_ec);
+        if (entry_ec || (!subdir && !entry.is_regular_file(entry_ec))) continue;
+        const auto size = subdir ? 0 : entry.file_size(entry_ec);
+        if (entry_ec) continue;
+        entries.insert(pos, {name, static_cast<unsigned int>(size), subdir});
+        if (entries.size() > static_cast<size_t>(max_entries)) entries.pop_back();
     }
 
-    return i;
+    for (size_t i = 0; i < entries.size(); ++i)
+    {
+        const auto& entry = entries[i];
+        table[i] = {};
+        table[i].AttrFile = entry.subdir ? sceMcFileAttrSubdir : 0;
+        table[i].FileSizeByte = entry.size;
+        std::memcpy(table[i].EntryName, entry.name.data(),
+                    std::min(entry.name.size(), sizeof(table[i].EntryName) - 1));
+    }
+    return static_cast<int>(entries.size());
 }
 
 std::string MikuPan_GetRelativePath(const char *path)

@@ -19,7 +19,7 @@ def function(text, begin):
 
 
 def check(root):
-    src = root / "engine/MikuPan/src"
+    src = root / "src"
     graph = src / "graphics/graph3d"
     inline = (graph / "sg_skin_inline.h").read_bytes()
     sgsu = (graph / "sgsu.cpp").read_bytes()

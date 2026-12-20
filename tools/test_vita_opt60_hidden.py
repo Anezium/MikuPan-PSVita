@@ -23,7 +23,7 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("MIKUPAN_ROOT", TOOLS.parent)).resolve()
-ENGINE_SRC = ROOT / "engine/MikuPan/src"
+ENGINE_SRC = ROOT / "src"
 OPT_TESTS = TOOLS / "opt_tests"
 
 

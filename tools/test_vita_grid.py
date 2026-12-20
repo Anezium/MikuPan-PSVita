@@ -17,7 +17,7 @@ TOOLS = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("MIKUPAN_ROOT", TOOLS.parent)).resolve()
 
 
-SRC = ROOT / "src" if (ROOT / "src/mikupan").is_dir() else ROOT / "engine/MikuPan/src"
+SRC = ROOT / "src"
 
 
 def section(text, begin, end):

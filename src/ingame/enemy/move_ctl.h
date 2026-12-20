@@ -6,14 +6,9 @@
 #include "typedefs.h"
 #include "main/glob_types.h"
 
-// in the symbols this has explicit size: er_max_tbl[3];
-// but in `move_ctl.c` it needs to be unsized,
-// so we suppose it's been defined sized but
-// exported unsized:
-
 MIKUPAN_NAMESPACE_BEGIN
 
-extern u_char er_max_tbl[];
+extern u_char er_max_tbl[4];
 
 void InitMoveBox(MOVE_BOX *mb);
 void MoveCtrl(MOVE_BOX *mb);

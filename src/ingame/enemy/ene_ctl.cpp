@@ -1132,7 +1132,7 @@ void EneARatioDataSet(ENE_WRK *ew, u_char anime_no)
     int64_t v0, v1, v2; // not in STAB
     int64_t a3;         // not in STAB but trivial to remove (keeping it for symmetry)
 
-    ew->acomm_add_top = ADDRESS;
+    ew->acomm_add_top = MikuPan_GetHostAddress(ADDRESS);
 
     v0 = (int64_t)MikuPan_GetHostAddress((ew->type) * 2 + ADDRESS);
     v1 = MikuPan_GetHostAddress((ADDRESS | (((u_char *)((int64_t)v0))[0] | (((u_char *)((int64_t)v0))[1] << 8)))) + (u_long)(ew->dat_no * 2);
@@ -1372,7 +1372,7 @@ u_char EneDmgChk(ENE_WRK *ew)
             }
             else
             {
-                if (req_dmg_ef[ew->move_box.idx] == 0)
+                if (ew->move_box.idx < 3 && req_dmg_ef[ew->move_box.idx] == 0)
                 {
                     req_dmg_ef[ew->move_box.idx] = 1;
                 }
@@ -1853,6 +1853,7 @@ void EneMinDmgCtrl(ENE_WRK *ew)
     static u_char wait_time[3];
 
     no = ew->move_box.idx;
+    if (no >= 3) return;
 
     switch(req_dmg_ef[no])
     {
@@ -1915,6 +1916,7 @@ void EneNormalEffectCtrl(ENE_WRK *ew)
     static void *dp[3];
 
     no = ew->move_box.idx;
+    if (no >= 3) return;
 
     if (
         plyr_wrk.mode != 1 || map_wrk.mirror_flg != 0 || EnemyUseJudge(0) > 1 ||
@@ -1924,6 +1926,7 @@ void EneNormalEffectCtrl(ENE_WRK *ew)
         if (ne_job[no] >= 2)
         {
             ResetEffects(dp[no]);
+            dp[no] = NULL;
             ne_job[no] = 0;
         }
 
@@ -1957,7 +1960,7 @@ void EneNormalEffectCtrl(ENE_WRK *ew)
         ew->mpos.p9[2] = ew->bep[2];
         ew->mpos.p9[3] = ew->bep[3];
 
-        dp[0] = SetPartsDeformEffect(4, 5, 0x28, 0.3f, 1.1f, ew->mpos.p9, 50, 0, 50, nullptr, &spd[no], &rate[no], &trate[no]);
+        dp[no] = SetPartsDeformEffect(4, 5, 0x28, 0.3f, 1.1f, ew->mpos.p9, 50, 0, 50, nullptr, &spd[no], &rate[no], &trate[no]);
 
         ne_job[no]++;
 
@@ -1981,6 +1984,7 @@ void EneNormalEffectCtrl(ENE_WRK *ew)
     case 4:
         if (time[no] == 0)
         {
+            dp[no] = NULL;
             ne_job[no] = 0;
         }
         else

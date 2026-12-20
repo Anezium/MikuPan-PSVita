@@ -1215,8 +1215,9 @@ int MikuPan_GetPauseScreenCaptureTexture(u_int addr, unsigned int *texture_id, i
 
 static int MikuPan_EnsureEnemyOutCaptureTexture(int slot)
 {
-    const int width = render_back_msaa.texture.width;
-    const int height = render_back_msaa.texture.height;
+    int width, height;
+    MikuPan_GetSceneCopyAllocSize(render_back_msaa.texture.width,
+                                 render_back_msaa.texture.height, &width, &height);
 
     if (!MikuPan_IsValidEnemyOutCaptureSlot(slot) || width <= 0 || height <= 0)
     {
@@ -1242,6 +1243,11 @@ static int MikuPan_EnsureEnemyOutCaptureTexture(int slot)
 
 int MikuPan_CaptureEnemyOutScreen(int slot)
 {
+#ifdef __vita__
+    // Let SetNewEneOut retry when the scene has actually been rendered.
+    if (mikupan_hidden_game_tick)
+        return 0;
+#endif
     if (!MikuPan_IsValidEnemyOutCaptureSlot(slot))
     {
         return 0;
@@ -1250,21 +1256,16 @@ int MikuPan_CaptureEnemyOutScreen(int slot)
     g_enemy_out_capture_valid[slot] = 0;
 
     if (render_back_msaa.texture.id == 0 ||
+        render_back_msaa.texture.width <= 0 || render_back_msaa.texture.height <= 0 ||
         !MikuPan_EnsureEnemyOutCaptureTexture(slot))
     {
         return 0;
     }
 
-    if (!MikuPan_GPUCopyTexture(render_back_msaa.texture.id,
-                                g_enemy_out_capture_texture_id[slot],
-                                render_back_msaa.texture.width,
-                                render_back_msaa.texture.height))
-    {
-        return 0;
-    }
-
-    g_enemy_out_capture_valid[slot] = 1;
-    return 1;
+    MikuPan_FlushTexturedSpriteBatch();
+    MikuPan_CopyCurrentSceneToTexture(g_enemy_out_capture_texture_id[slot],
+                                      &g_enemy_out_capture_valid[slot]);
+    return g_enemy_out_capture_valid[slot];
 }
 
 void MikuPan_ClearEnemyOutScreenCapture(int slot)

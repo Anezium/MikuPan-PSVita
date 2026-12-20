@@ -1,8 +1,8 @@
 # Rebuild Project Zero EU with the in-game updater
 
-The source archive contains both working trees as ordinary files. Keep them together.
-Local changes are part of this source. The commits in `BUILD-INFO.json` identify
-the base revisions. Running a submodule update would replace these changes.
+Run the commands below from the repository root. The engine sources, Vita
+platform code and build tools live together in this checkout. Third-party
+libraries are fetched separately into `$FFV_DEPS_DIR`.
 
 The Vita engine includes the room item fix from [MikuPan 043e69c3](https://github.com/Mikompilation/MikuPan/commit/043e69c3a918ce73eb340efadb945f50bddecaab),
 adapted around the Vita effect counters. It also clears the unused sparkle
@@ -18,7 +18,8 @@ directory or pass `-DMIKUPAN_REGION=EU` when reconfiguring.
 
 The tested host was macOS on Apple silicon. Install VitaSDK with SDL3, zlib,
 zstd, JsonCpp and FreeType, CMake 3.25+, Ninja, Git, Bash, curl, tar and
-Python 3.10+. See `BUILD-INFO.json` for library revisions and the cross compiler.
+Python 3.10+. The dependency scripts pin the library revisions. The
+[Vita workflow](.github/workflows/vita-ci.yml) lists the toolchain setup.
 The first three scripts fetch external dependencies. The updater script checks
 SHA-256 hashes and puts a matching hard-float curl, Mbed TLS and libzip in
 `$FFV_DEPS_DIR/vita-updater` (override with `FFV_UPDATE_PREFIX`). The checked-in GXM programs make a
@@ -33,9 +34,10 @@ bash tools/build-vita-updater-deps.sh
 bash tools/build-vita-release.sh EU build-vita
 ```
 
-The result is `build-vita/MikuPanVita.vpk`. The wrapper uses the archived
-`vita/source-version.h` for the build label, preserves signed characters and the
-floating-point options, and requests 960 × 544 scene allocation. The release
+The result is `build-vita/MikuPanVita.vpk`. A Git checkout generates the
+build label from its revision. Source archives can provide `vita/source-version.h`.
+The wrapper preserves signed characters and the floating-point options and
+requests 960 × 544 scene allocation. The release
 has no per-draw instrumentation enabled. It keeps runtime tracing available
 for diagnostics. Do not copy test configs into a player installation.
 
@@ -127,6 +129,17 @@ the host test (`python3 -B tools/test_vita_livearea.py`).
 
 ## Selected host checks
 
+Install a C++20 compiler, SDL3 development files, zlib and pkg-config. Fetch
+the same headers used by CI for the save, audio and renderer tests. The
+undub and data kit tests need a temporary directory outside Git checkouts
+because they exercise the tools' output protection.
+
+```sh
+export FFV_DEPS_DIR="${FFV_DEPS_DIR:-$HOME/vita-j0/fatal-frame/deps}"
+bash tools/fetch-vita-deps.sh --host-tests
+export MIKUPAN_SANITIZE=address,undefined
+```
+
 For the updater tests, install host development packages for libcurl, libzip,
 JsonCpp and libavutil. The runner uses pkg-config or `UPDATER_TEST_FLAGS`
 for include and link options. With no flags the tests are offline. Use
@@ -144,7 +157,10 @@ python3 -B tools/test_vita_updater.py --sanitize --upgrade previous.vpk candidat
 python3 -B -m unittest discover -s tools -p 'test_*.py'
 python3 -B tools/vita_data/test_data.py
 python3 -B tools/test_vita_saves.py
-MIKUPAN_SANITIZE=address,undefined python3 -B tools/test_vita_items.py
+python3 -B tools/test_vita_saves.py --qa
+python3 -B tools/test_vita_items.py
+python3 -B tools/test_vita_undub.py
+bash tools/test_vita_light.sh --scene-only  # Omit the flag for the NEON test on ARM
 bash tools/test_jp_subtitle_timing.sh
 c++ -O2 -pthread -std=c++17 -I vita/gpu_gxm tools/test_vita_adaptive.cpp -o test-adaptive
 ./test-adaptive
@@ -156,11 +172,11 @@ This uses the same sources as the standalone PC kit. The kit wraps that tool
 to prepare the European game with or without the Japanese voice pack.
 
 ```sh
-cmake -S engine/MikuPan/tools/sgdstitch -B build-baker -DCMAKE_BUILD_TYPE=Release \
+cmake -S tools/sgdstitch -B build-baker -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ \
   "-DCMAKE_EXE_LINKER_FLAGS=-static -static-libstdc++ -static-libgcc -Wl,--no-insert-timestamp -s"
 cmake --build build-baker --parallel 3
 ```
 
 Use `build-baker/sgdstitch.exe` as `VitaDataKit/bin/sgdstitch-win64.exe`.
-Third-party notices are under `licenses/` and `engine/MikuPan/resources/fonts/`.
+Third-party notices are under `licenses/` and `resources/fonts/`.

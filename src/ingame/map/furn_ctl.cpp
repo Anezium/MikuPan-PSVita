@@ -590,7 +590,7 @@ void FurnDataInit()
     addr_si = (int *)MikuPan_GetHostPointer(*addr_si + BASE_ADDRESS);
     addr_si = (int *)MikuPan_GetHostPointer(addr_si[i+1] + BASE_ADDRESS);
 
-    dt_num = *(int *)MikuPan_GetHostPointer(*addr_si + BASE_ADDRESS);
+    dt_num = *(u_char *)MikuPan_GetHostPointer(*addr_si + BASE_ADDRESS);
 
     no_use_fw = 0;
 
@@ -670,7 +670,7 @@ void FurnDataRenewNext(u_char room_id)
     addr_si = (int *)MikuPan_GetHostPointer(*addr_si + BASE_ADDRESS);
     addr_si = (int *)MikuPan_GetHostPointer(addr_si[i+1] + BASE_ADDRESS);
 
-    dt_num = *(int *)MikuPan_GetHostPointer(*addr_si + BASE_ADDRESS);
+    dt_num = *(u_char *)MikuPan_GetHostPointer(*addr_si + BASE_ADDRESS);
 
     no_use_fw = 0;
 
@@ -801,7 +801,7 @@ void InitFurnAttrFlg()
 
             addr_si1 = (int *)MikuPan_GetHostPointer(*addr_si0 + BASE_ADDRESS);
 
-            room_num = *addr_si1;
+            room_num = *(u_char *)addr_si1;
 
             for (i = 0; i < room_num; i++)
             {
@@ -1126,7 +1126,7 @@ u_char FurnHitCheck2(u_short pos_x, u_short pos_y, u_char room_id)
     v0 = &addr_si[room_no];
     addr_bak_si = addr_si = (int *)MikuPan_GetHostPointer(v0[1] + BASE_ADDRESS);
 
-    dt_num = *(int *)MikuPan_GetHostPointer(*addr_bak_si + BASE_ADDRESS);
+    dt_num = *(u_char *)MikuPan_GetHostPointer(*addr_bak_si + BASE_ADDRESS);
 
     for (i = 0; i < dt_num; i++)
     {

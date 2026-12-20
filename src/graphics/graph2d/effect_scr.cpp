@@ -3153,7 +3153,7 @@ void SubContrast3(/* t4 12 */ u_char col, /* t5 13 */ u_char alp)
     // from the constant vertex colour.
     if (mikupan_hidden_game_tick || MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed())
         return;
-    const float c = col / 128.0f;
+    const float c = MikuPan_ConvertColorFloat(col);
     const float a = MikuPan_ConvertScaleColor(alp);
     float vertices[6][8] = {
         {c, c, c, a, -1,  1, 0, 1}, {c, c, c, a, -1, -1, 0, 1}, {c, c, c, a, 1,  1, 0, 1},

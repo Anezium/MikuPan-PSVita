@@ -56,7 +56,7 @@ void (*BCommJmpTbl[])(ENE_WRK *ew) = {
     BJobDammy, BJobDammy, BJob010,   BJob011,   BJob012,   BJob013,   BJob014,
 };
 
-/* sdata 356fa8 */u_char er_max_tbl[3] = {0, 0, 0};
+/* sdata 356fa8 */u_char er_max_tbl[4] = {};
 
 #define PI 3.1415927f
 #define DEG2RAD(x) ((float)(x)*PI/180.0f)
@@ -298,16 +298,28 @@ void EJob003(MOVE_BOX *mb)
     }
 }
 
+// MoveCtrl also dispatches projectile scripts. Enemy-only commands must stop
+// an invalid script before indexing ene_wrk or treating its operands as jobs.
+static bool ValidEnemyMoveSlot(MOVE_BOX *mb)
+{
+    if (mb->idx <= EWRK_AUTO) return true;
+    mb->pos_no = 0;
+    mb->wait_time = 0xff;
+    return false;
+}
+
 void EJob004(MOVE_BOX *mb)
 {
+    if (!ValidEnemyMoveSlot(mb)) return;
+
     sceVu0FVECTOR tv;
     float dist[3];
     int *erd;
-    char i;
-    char j;
-    char n;
-    char max;
-    char candidate[3];
+    int i;
+    int j;
+    int n;
+    int max;
+    int candidate[3];
     u_char mt;
 
     switch (mb->pos_no)
@@ -318,7 +330,7 @@ void EJob004(MOVE_BOX *mb)
         for (i = 0; i < 3; i++) candidate[i] = -1;
 
         erd = GetEneRootData(mb->idx);
-        max = GetEneRootMax(mb->idx);
+        max = erd ? GetEneRootMax(mb->idx) : 0;
 
         dist[1] = dist[2] = 0.0f;
 
@@ -509,26 +521,16 @@ void EJob004(MOVE_BOX *mb)
 
 int* GetEneRootData(u_char no)
 {
-    int *rd;
-
-    switch (no)
-    {
-    case 0:
-        rd = (int *)erootd0;
-    break;
-    case 1:
-        rd = (int *)erootd1;
-    break;
-    case 2:
-        rd = (int *)erootd2;
-    break;
-    }
+    // Only the three regular enemies have route storage.
+    static int *const routes[] = {erootd0[0], erootd1[0], erootd2[0]};
+    int *rd = NULL;
+    if (no < 3) rd = routes[no];
     return rd;
 }
 
 u_char GetEneRootMax(u_char no)
 {
-    return er_max_tbl[no];
+    return no < 3 ? er_max_tbl[no] : 0;
 }
 
 void EJob005(MOVE_BOX *mb)
@@ -1233,9 +1235,11 @@ void EJob014(MOVE_BOX *mb)
 
 void EJob015(MOVE_BOX *mb)
 {
+    if (!ValidEnemyMoveSlot(mb)) return;
+
     sceVu0FVECTOR rot = { 0.0f, 0.0f, 0.0f, 0.0f };
-    static u_char turn[3];
-    static u_char time[3];
+    static u_char turn[4];
+    static u_char time[4];
 
     switch(mb->pos_no)
     {
@@ -1435,13 +1439,15 @@ void EJob01A(MOVE_BOX *mb)
 
 void EJob01B(MOVE_BOX *mb)
 {
+    if (!ValidEnemyMoveSlot(mb)) return;
+
     ENE_WRK *ew;
     sceVu0FVECTOR tv;
     sceVu0FVECTOR rv;
-    static float spd[3];
-    static float rate[3];
-    static float trate[3];
-    static sceVu0FVECTOR p[3];
+    static float spd[4];
+    static float rate[4];
+    static float trate[4];
+    static sceVu0FVECTOR p[4];
     u_short var1;
     u_short var2;
     u_short var3;
@@ -1473,7 +1479,7 @@ void EJob01B(MOVE_BOX *mb)
     ene_wrk[mb->idx].nee_col = 0x40404860;
     ene_wrk[mb->idx].nee_size = 10000.0f;
 
-    if (ew->slight_svo != 0xff)
+    if (ew->slight_svo < sizeof(ew->mylight.spot) / sizeof(ew->mylight.spot[0]))
     {
         ene_wrk[no].mylight.spot[ew->slight_svo].diffuse[0] = 0.9f;
         ene_wrk[no].mylight.spot[ew->slight_svo].diffuse[1] = 0.9f;
@@ -1607,10 +1613,12 @@ static int ReadFadeDuration(MOVE_BOX *mb)
 
 void EJob022(MOVE_BOX *mb)
 {
+    if (!ValidEnemyMoveSlot(mb)) return;
+
     u_char no;
-    static sceVu0FVECTOR ep[3];
-    static float fade[3];
-    static float rate[3];
+    static sceVu0FVECTOR ep[4];
+    static float fade[4];
+    static float rate[4];
 
     no = mb->idx;
 
@@ -1654,7 +1662,9 @@ void EJob022(MOVE_BOX *mb)
 
 void EJob023(MOVE_BOX *mb)
 {
-    static sceVu0FVECTOR ep[3];
+    if (!ValidEnemyMoveSlot(mb)) return;
+
+    static sceVu0FVECTOR ep[4];
 
     switch (mb->pos_no)
     {
@@ -1853,6 +1863,13 @@ void FlyDataEnd(u_char no)
 
 void EJob02B(MOVE_BOX *mb)
 {
+    if (mb->idx >= sizeof(fly_wrk) / sizeof(fly_wrk[0]))
+    {
+        mb->pos_no = 0;
+        mb->wait_time = 0xff;
+        return;
+    }
+
     u_char chk;
     u_char r;
     u_char g;
@@ -1871,6 +1888,7 @@ void EJob02B(MOVE_BOX *mb)
     else
     {
         ResetEffects(fly_wrk[mb->idx].ep);
+        fly_wrk[mb->idx].ep = NULL;
     }
 
     mb->wait_time = 0;
@@ -2407,6 +2425,8 @@ void EJob03F(MOVE_BOX *mb)
 
 void EJob040(MOVE_BOX *mb)
 {
+    if (!ValidEnemyMoveSlot(mb)) return;
+
     u_char no;
     static u_short time[4];
     static u_char max[4];
@@ -2446,6 +2466,8 @@ void EJob040(MOVE_BOX *mb)
 
 void EJob041(MOVE_BOX *mb)
 {
+    if (!ValidEnemyMoveSlot(mb)) return;
+
     u_char no;
     static u_short time[4];
     static float down[4][2];
@@ -2644,9 +2666,11 @@ void EJob047(MOVE_BOX *mb)
 
 void EJob048(MOVE_BOX *mb)
 {
+    if (!ValidEnemyMoveSlot(mb)) return;
+
     u_char no;
-    static float fade[3];
-    static float rate[3];
+    static float fade[4];
+    static float rate[4];
 
     no = mb->idx;
 
@@ -2955,6 +2979,8 @@ void EJob055(MOVE_BOX *mb)
 
 void EJob056(MOVE_BOX *mb)
 {
+    if (!ValidEnemyMoveSlot(mb)) return;
+
     int *erd;
     u_short x;
     short y;
@@ -2965,8 +2991,11 @@ void EJob056(MOVE_BOX *mb)
     n = mb->idx;
 
     erd = GetEneRootData(n);
+    i = 0;
 
-    for(i = 0;;i++)
+    // Always consume the complete command, including the terminator, even
+    // for the automatic enemy or a route longer than the 20 stored points.
+    for (;;)
     {
         x = mb->comm_add.pu8[0] + (mb->comm_add.pu8[1] << 8); mb->comm_add.pu16++;
         y = mb->comm_add.pu8[0] + (mb->comm_add.pu8[1] << 8); mb->comm_add.pu16++;
@@ -2977,9 +3006,13 @@ void EJob056(MOVE_BOX *mb)
             break;
         }
 
-        erd[i * 3 + 0] = x;
-        erd[i * 3 + 1] = y;
-        erd[i * 3 + 2] = z;
+        if (erd && i < sizeof(erootd0) / sizeof(erootd0[0]))
+        {
+            erd[i * 3 + 0] = x;
+            erd[i * 3 + 1] = y;
+            erd[i * 3 + 2] = z;
+            ++i;
+        }
     }
 
     er_max_tbl[n] = i;
@@ -4043,6 +4076,7 @@ void BJob00C(ENE_WRK *ew)
     else
     {
         ResetEffects(ew->pdf);
+        ew->pdf = NULL;
     }
 
     ew->bwait_time = 0;
@@ -4231,6 +4265,7 @@ void BJob014(ENE_WRK *ew)
     else
     {
         ResetEffects(ew->pdf2);
+        ew->pdf2 = NULL;
     }
 
     ew->bwait_time = 0;

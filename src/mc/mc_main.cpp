@@ -789,7 +789,7 @@ char mcCtrlFileSel()
             {
                 mc_ctrl.sel_file = mcGetAlbumNo();
 
-                if (mc_ctrl.sel_file == 0xff)
+                if (mc_ctrl.sel_file < 0)
                 {
                     SeStartFix(SE_CLIC_NO, 0, 0x1000, 0x1000, 0);
 
@@ -1167,13 +1167,15 @@ char mcCtrlDelete()
     case 1:
         mc_ctrl.sub_step = 2;
 
-        sprintf(mc_ctrl.rw.name, "%s*", mc_ctrl.rw.path);
+        if (snprintf(mc_ctrl.rw.name, sizeof(mc_ctrl.rw.name), "%s*", mc_ctrl.rw.path)
+            >= (int)sizeof(mc_ctrl.rw.name)) return 2;
 
         mcAcsReq(MC_FUNC_FILE_CHECK);
     break;
     case MC_SEL_NEW_OR_LOAD:
         if (mcAcsMain() != 0)
         {
+            if (mc_ctrl.acs.sta == 4) return 1; // Already empty.
             if (mc_ctrl.acs.sta != 0)
             {
                 return 2;
@@ -1188,7 +1190,9 @@ char mcCtrlDelete()
             return 1;
         }
 
-        sprintf(mc_ctrl.rw.name, "%s%s", mc_ctrl.rw.path, mc_ctrl.dir.table[cnt].EntryName);
+        if (snprintf(mc_ctrl.rw.name, sizeof(mc_ctrl.rw.name), "%s%s",
+                     mc_ctrl.rw.path, mc_ctrl.dir.table[cnt].EntryName)
+            >= (int)sizeof(mc_ctrl.rw.name)) return 2;
 
         if (mc_ctrl.dir.table[cnt].EntryName[0] != '.')
         {
@@ -1549,7 +1553,8 @@ void mcSetStepAfterCheck()
         case 0:
             mcSetStep(MC_SEL_FILE, MC_MSG_SEL_SAVEFILE);
 
-            if (mc_ctrl.mode == MC_MODE_ALBUMSAVE && is_newdata_albmside != 0 && mcCheckEmpty(0) == 0)
+            if (mc_ctrl.mode == MC_MODE_ALBUMSAVE && is_newdata_albmside != 0 &&
+                mc_ctrl.album.file_num < 5 && mcCheckEmpty(0) == 0)
             {
                 mc_ctrl.sel_cur = mc_ctrl.album.file_num;
             }

@@ -643,14 +643,15 @@ void TitleCtrl()
         title_wrk.mode = TITLE_INIT;
     break;
     case TITLE_INIT_FROM_IN_BGMREQ:
-        if (IsEndAdpcmFadeOut() != 0)
-        {
-            MikuPan_TitleAudioPlayBgm(0);
-
-            title_wrk.mode = TITLE_INIT_FROM_IN;
-        }
-    break;
+        if (!IsEndAdpcmFadeOut())
+            break;
+        MikuPan_TitleAudioPlayBgm(0);
+        [[fallthrough]];
     case TITLE_INIT_FROM_IN:
+        // Only a direct gameplay return still needs a music request after
+        // loading. A track just started above will no longer report stopped.
+        title_wrk.next_mode = title_wrk.mode == TITLE_INIT_FROM_IN_BGMREQ
+            ? TITLE_TITLE_SEL : TITLE_TITLE_SEL_BGMREQ;
         MikuPan_TitleResetSceneColourState();
 #ifdef BUILD_EU_VERSION
         title_wrk.load_id = LoadReqLanguage(TITLE_E_PK2, SPRITE_ADDRESS);
@@ -694,7 +695,8 @@ void TitleCtrl()
         }
 
         title_wrk.csr = 0;
-        title_wrk.mode = TITLE_TITLE_SEL;
+        title_wrk.mode = title_wrk.next_mode;
+    break;
     case TITLE_TITLE_SEL_BGMREQ:
         if (IsEndAdpcmFadeOut() != 0)
         {
@@ -1220,6 +1222,7 @@ void TitleCtrl()
     }
 }
 
+#ifndef __vita__
 static int TitleExitPromptButton(const char *label, int selected)
 {
     int clicked;
@@ -1240,11 +1243,10 @@ static int TitleExitPromptButton(const char *label, int selected)
 
     return clicked;
 }
+#endif
 
 static void TitleExitPrompt()
 {
-    ImGuiIO *io;
-    ImGuiWindowFlags flags;
     int left;
     int right;
     int confirm;
@@ -1286,8 +1288,13 @@ static void TitleExitPrompt()
     }
     else
     {
-        io = igGetIO_Nil();
-        flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize
+#ifdef __vita__
+        // Only the RmlUi title has a visible exit dialog on Vita.
+        exit_prompt_open = 0;
+        return;
+#else
+        ImGuiIO *io = igGetIO_Nil();
+        ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize
             | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse
             | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize
             | ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoNavFocus;
@@ -1306,6 +1313,7 @@ static void TitleExitPrompt()
         no_clicked = TitleExitPromptButton("No", exit_prompt_sel == 1);
 
         igEnd();
+#endif
     }
 
     left = (DPAD_LEFT_PRESSED() == 1) || (Ana2PadDirCnt(3) == 1);
@@ -1388,6 +1396,7 @@ void TitleWaitMode()
 
         DispSprD(&ds);
 
+#ifndef __vita__
         float message_y = PS2_RESOLUTION_Y_FLOAT - PS2_RESOLUTION_Y_FLOAT / 6 + 3;
         float message_x = PS2_RESOLUTION_X_FLOAT / 2 - 120;
 
@@ -1397,6 +1406,7 @@ void TitleWaitMode()
 
         SetASCIIString3(0x10, message_x, message_y, 0, r_message, g_message, b_message, alp, (char *) MikuPan_Translate("PRESS   TO LEAVE"));
         SetASCIIString3(0x10, message_x + (7*12)+2, message_y, 2, r_message, g_message, b_message, alp, (char *) "\xD8");
+#endif
     }
 
     ttl_dsp.mode = 0;
@@ -1420,6 +1430,7 @@ void TitleWaitMode()
 
         SeStartFix(SE_CLIC, 0, 4096, 4096, 0);
     }
+#ifndef __vita__
     else if (TRIANGLE_PRESSED() == 1)
     {
         /* Open the exit confirmation. The popup is rendered/handled from the
@@ -1429,6 +1440,7 @@ void TitleWaitMode()
 
         SeStartFix(SE_CLIC, 0, 4096, 4096, 0);
     }
+#endif
 }
 
 void TitleStartSlct()
@@ -1531,6 +1543,18 @@ void TitleStartSlct()
     }
 }
 
+static bool TitleMenuInputBlocked(u_char pad_off)
+{
+    if (pad_off != 0)
+        return true;
+#ifdef BUILD_EU_VERSION
+    // Settings can switch to the original menu before the cooldown starts.
+    return MikuPan_RmlTitleIsInputCooldownActive() || MikuPan_RmlOptionsIsOpen();
+#else
+    return false;
+#endif
+}
+
 #ifdef BUILD_EU_VERSION
 void TitleStartSlctYW(u_char pad_off, u_char alp_max)
 {
@@ -1543,7 +1567,6 @@ void TitleStartSlctYW(u_char pad_off, u_char alp_max)
     u_char alp;
     u_int textbl[4] = { 8, 0, 7, 20 };
     DISP_SPRT ds;
-    int rml_title = 0;
 
     adj = 28;
 
@@ -1572,17 +1595,7 @@ void TitleStartSlctYW(u_char pad_off, u_char alp_max)
 
         MikuPan_RmlTitleShowMenu(title_wrk.csr, rml_menu_count);
 
-        if (pad_off != 0)
-        {
-            return;
-        }
-
-        if (MikuPan_RmlTitleIsInputCooldownActive() != 0)
-        {
-            return;
-        }
-
-        if (MikuPan_RmlOptionsIsOpen() != 0)
+        if (TitleMenuInputBlocked(pad_off))
         {
             return;
         }
@@ -1837,12 +1850,7 @@ void TitleStartSlctYW(u_char pad_off, u_char alp_max)
         }
     }
 
-    if (pad_off != 0)
-    {
-        return;
-    }
-
-    if (rml_title != 0 && MikuPan_RmlTitleIsInputCooldownActive() != 0)
+    if (TitleMenuInputBlocked(pad_off))
     {
         return;
     }
@@ -2476,7 +2484,7 @@ void TitleSelectModeYW(u_char pad_off, u_char alp_max)
         }
     }
 
-    if (pad_off != 0)
+    if (TitleMenuInputBlocked(pad_off))
     {
         return;
     }

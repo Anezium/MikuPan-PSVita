@@ -31,7 +31,7 @@ char mcSetLoadFile(u_int *work_addr, u_char file_id);
 char mcCompareCheckSum(u_char *data_ptr, int data_size);
 void mcMakeHeaderFile();
 void mcSetHeaderFile();
-char mcGetAlbumNo();
+int mcGetAlbumNo();
 void mcSetIconSys(sceMcIconSys *pSys);
 
 

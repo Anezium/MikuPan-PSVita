@@ -15,6 +15,10 @@ jobs:
   host-tests:
     name: Vita host tests
     runs-on: ubuntu-latest
+    env:
+      FFV_DEPS_DIR: /home/runner/vita-host-deps
+      MIKUPAN_SANITIZE: address,undefined
+      PYTHONDONTWRITEBYTECODE: "1"
 
     steps:
       - uses: actions/checkout@v4
@@ -23,10 +27,29 @@ jobs:
 
       - name: Install host test dependencies
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            g++ cmake pkg-config python3 zlib1g-dev libsdl3-dev \
+            g++ cmake ninja-build curl pkg-config python3 zlib1g-dev \
             libcurl4-openssl-dev libzip-dev libjsoncpp-dev libavutil-dev
+          if apt-cache show libsdl3-dev > /dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends libsdl3-dev
+          else
+            # Fall back to a headless host build on runners without SDL3.
+            cd "$RUNNER_TEMP"
+            curl -fsSL --retry 3 -o SDL3.tar.gz \
+              https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-3.4.16.tar.gz
+            echo "7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68  SDL3.tar.gz" | sha256sum -c -
+            tar xzf SDL3.tar.gz
+            cmake -S SDL3-3.4.16 -B sdl-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/host" -DCMAKE_INSTALL_LIBDIR=lib \
+              -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_TESTS=OFF
+            cmake --build sdl-build --parallel "$(nproc)" --target install
+            echo "PKG_CONFIG_PATH=$RUNNER_TEMP/host/lib/pkgconfig" >> "$GITHUB_ENV"
+            echo "LD_LIBRARY_PATH=$RUNNER_TEMP/host/lib" >> "$GITHUB_ENV"
+          fi
+          cd "$GITHUB_WORKSPACE"
+          bash tools/fetch-vita-deps.sh --host-tests
 
       - name: Check that the Vita build rejects unsupported regions
         run: |
@@ -36,41 +59,75 @@ jobs:
           fi
           grep -F "Project Zero EU only" "$RUNNER_TEMP/region.log"
 
-      - name: Run available Vita host tests
+      - name: Run updater and save transaction tests
         run: |
           set -euo pipefail
-          export PYTHONDONTWRITEBYTECODE=1
-          ran=0
-          if [ -f tools/test_jp_subtitle_timing.sh ]; then
-            echo "=== tools/test_jp_subtitle_timing.sh ==="
-            bash tools/test_jp_subtitle_timing.sh
-            ran=$((ran + 1))
-          fi
+          python3 -B tools/test_vita_updater.py --sanitize
+          python3 -B tools/test_vita_saves.py
+          python3 -B tools/test_vita_saves.py --qa
+
+      - name: Run Vita host suites
+        run: |
+          set -euo pipefail
           for script in \
             tools/test_map_ctrl_bounds.py \
             tools/test_lategame_audit.py \
-            tools/test_vita_items.py \
-            tools/test_vita_title.py \
-            tools/test_vita_livearea.py \
             tools/test_japanese_text.py \
-            tools/test_vita_japanese_seed.py \
-            tools/test_vita_grid.py \
-            tools/test_vita_mesh_shaders.py \
-            tools/test_vita_photo_fade.py \
-            tools/test_vita_r8c_chara_fx.py \
-            tools/test_vita_r9b_fx.py \
-            tools/test_vita_shaders.py \
-            tools/test_vita_updater.py \
             tools/test_make_undub_pack.py \
-            tools/vita_data/test_data.py
+            tools/vita_data/test_data.py \
+            tools/test_vita_grid.py \
+            tools/test_vita_items.py \
+            tools/test_vita_japanese_seed.py \
+            tools/test_vita_livearea.py \
+            tools/test_vita_mesh_shaders.py \
+            tools/test_vita_opt60_fx.py \
+            tools/test_vita_opt60_gxm.py \
+            tools/test_vita_opt60_hidden.py \
+            tools/test_vita_opt60_mirror.py \
+            tools/test_vita_opt60_mirror_shadow.py \
+            tools/test_vita_opt60_room3d.py \
+            tools/test_vita_opt60_track7a.py \
+            tools/test_vita_opt_v31.py \
+            tools/test_vita_photo_fade.py \
+            tools/test_vita_qa.py \
+            tools/test_vita_r10a_fidelity.py \
+            tools/test_vita_r10b_shadow_scissor.py \
+            tools/test_vita_r10c_light_cpu.py \
+            tools/test_vita_r11a_gxm_mono.py \
+            tools/test_vita_r11b_ig2_sort.py \
+            tools/test_vita_r11c_shadow_clip.py \
+            tools/test_vita_r7b_fixes.py \
+            tools/test_vita_r8a_lighting.py \
+            tools/test_vita_r8b_gxm.py \
+            tools/test_vita_r8c_chara_fx.py \
+            tools/test_vita_r8d_fidelity.py \
+            tools/test_vita_r9a_gxm.py \
+            tools/test_vita_r9b_fx.py \
+            tools/test_vita_r9c_fidelity.py \
+            tools/test_vita_rigid.py \
+            tools/test_vita_shaders.py \
+            tools/test_vita_title.py \
+            tools/test_vita_undub.py
           do
-            if [ -f "$script" ]; then
-              echo "=== $script ==="
-              python3 -B "$script"
-              ran=$((ran + 1))
-            fi
+            echo "=== $script ==="
+            python3 -B "$script"
           done
-          echo "Completed $ran Vita host test suite(s)."
+
+      - name: Run native engine and GXM host tests
+        run: |
+          set -euo pipefail
+          bash tools/test_jp_subtitle_timing.sh
+          bash tools/test_vita_light.sh --scene-only
+          for suite in audio cloth heap motion photo skinpool textures; do
+            echo "=== tools/test_vita_$suite.sh ==="
+            bash "tools/test_vita_$suite.sh"
+          done
+          for suite in adaptive spots; do
+            c++ -std=c++17 -O2 -pthread -I vita/gpu_gxm -fsanitize="$MIKUPAN_SANITIZE" \
+              -fno-sanitize-recover=all -fno-omit-frame-pointer \
+              "tools/test_vita_$suite.cpp" -o "$RUNNER_TEMP/$suite"
+            "$RUNNER_TEMP/$suite"
+          done
 
   vita-build:
     name: Build PS Vita EU (VPK + ELF/VELF gates)

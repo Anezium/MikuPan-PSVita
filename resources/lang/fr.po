@@ -1580,6 +1580,9 @@ msgstr "Image disque"
 msgid "The disc image of the game to play, Fatal Frame (NTSC-U) or Project Zero (PAL)."
 msgstr "L'image disque du jeu à lancer, Fatal Frame (NTSC-U) ou Project Zero (PAL)."
 
+msgid "That disc image is not Project Zero EU (SLES-50821)."
+msgstr "Cette image disque ne correspond pas à Project Zero EU (SLES-50821)."
+
 msgid "That disc image is not Fatal Frame (NTSC-U) or Project Zero (PAL)."
 msgstr "Cette image disque n'est ni Fatal Frame (NTSC-U) ni Project Zero (PAL)."
 
@@ -1803,11 +1806,17 @@ msgstr "Placez les données du jeu dans ux0:data/MikuPan/."
 msgid "The saved disc image could not be read. Select it again."
 msgstr "Impossible de lire l’image disque enregistrée. Sélectionnez-la de nouveau."
 
+msgid "The game data that was found is not Project Zero EU (SLES-50821)."
+msgstr "Les données de jeu trouvées ne proviennent pas de Project Zero EU (SLES-50821)."
+
 msgid "The game data that was found is not Fatal Frame (NTSC-U) or Project Zero (PAL)."
 msgstr "Les données trouvées ne proviennent ni de Fatal Frame (NTSC-U), ni de Project Zero (PAL)."
 
 msgid "IMG_HD.BIN and IMG_BD.BIN do not belong together, or one is incomplete."
 msgstr "Les fichiers IMG_HD.BIN et IMG_BD.BIN ne vont pas ensemble, ou l’un d’eux est incomplet."
+
+msgid "That IMG_HD.BIN is not from Project Zero EU (SLES-50821)."
+msgstr "Ce fichier IMG_HD.BIN ne provient pas de Project Zero EU (SLES-50821)."
 
 msgid "That IMG_HD.BIN is not from Fatal Frame (NTSC-U) or Project Zero (PAL)."
 msgstr "Ce fichier IMG_HD.BIN ne provient ni de Fatal Frame (NTSC-U), ni de Project Zero (PAL)."

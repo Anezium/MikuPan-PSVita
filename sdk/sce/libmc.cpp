@@ -1,8 +1,9 @@
 #include "mikupan/mikupan_region.h"
 #include "libmc.h"
-#include "mikupan/io/mikupan_file_c.h"
+#include "mikupan/io/mikupan_file.h"
 #include "mikupan/debug/mikupan_logging_c.h"
 #include "typedefs.h"
+#include <filesystem>
 #include <stddef.h>
 #include <string.h>
 
@@ -43,7 +44,32 @@ int sceMcSync(int mode, int *cmd, int *result)
 int sceMcDelete(int port, int slot, const char *name)
 {
     mcRunCmdNo = SCE_MC_FUNC_DELETE;
-    retval = sceMcResSucceed;
+    retval = sceMcResDeniedPermit;
+    if (!name || !*name || strpbrk(name, "\\:")) return sceMcExecRun;
+
+    // Validate before resolution. The normal user-path resolver discards
+    // traversal components and creates missing parent directories.
+    const auto relative = std::filesystem::path(name).relative_path();
+    if (relative.empty()) return sceMcExecRun;
+    auto target = std::filesystem::path(MikuPan_GetRelativePath("/"));
+    if (target.empty()) return sceMcExecRun;
+    std::error_code ec;
+    for (const auto& part : relative)
+    {
+        if (part == "." || part == "..") return sceMcExecRun;
+        if (part.empty()) continue;
+        target /= part;
+        if (std::filesystem::is_symlink(target, ec)) return sceMcExecRun;
+    }
+
+    if (std::filesystem::remove(target, ec))
+        retval = sceMcResSucceed;
+    else if (!ec || ec == std::errc::no_such_file_or_directory)
+        retval = sceMcResNoEntry;
+    else if (ec == std::errc::directory_not_empty)
+        retval = sceMcResNotEmpty;
+    else
+        retval = sceMcResFailReplace;
     return sceMcExecRun;
 }
 
@@ -120,15 +146,8 @@ int sceMcGetDir(int port, int slot, const char *name, unsigned mode, int maxent,
 
     mcRunCmdNo = SCE_MC_FUNC_GETDIR;
 
-    if (!MikuPan_FolderExists(name))
-    {
-        retval = sceMcResNoEntry;
-    }
-    else
-    {
-        int num_entries = MikuPan_GetListFiles(name, (MikuPan_McTblGetDir*)table, maxent);
-        retval = num_entries == 0 ? sceMcResNoEntry : num_entries;
-    }
+    const int count = MikuPan_GetListFiles(name, (MikuPan_McTblGetDir*)table, maxent);
+    retval = count == 0 ? sceMcResNoEntry : count;
 
     return sceMcExecRun;
 }

@@ -45,11 +45,11 @@ if [[ -n ${MIKUPAN_SANITIZE:-} ]]; then
 fi
 "${CXX:-c++}" "${flags[@]}" "$root/tools/test_vita_heap.cpp" -o "$tmp_dir/test"
 "$tmp_dir/test"
-"${CXX:-c++}" "${flags[@]}" -I "$root/engine/MikuPan/src" \
+"${CXX:-c++}" "${flags[@]}" -I "$root/src" \
     "$root/tools/test_vita_meshcache.cpp" -o "$tmp_dir/meshcache"
 "$tmp_dir/meshcache"
 # Repeat with the optional static layouts to exercise rollback on every slot.
 "${CXX:-c++}" "${flags[@]}" -DMIKUPAN_VITA_PACKED_PRESETS=1 -DMIKUPAN_VITA_EXTEND_PRESET_RUNS=1 \
-    -I "$root/engine/MikuPan/src" \
+    -I "$root/src" \
     "$root/tools/test_vita_meshcache.cpp" -o "$tmp_dir/packed"
 "$tmp_dir/packed"

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-SRC = Path(__file__).resolve().parents[1] / "engine/MikuPan/src/graphics"
+SRC = Path(__file__).resolve().parents[1] / "src/graphics"
 
 
 def read(name):

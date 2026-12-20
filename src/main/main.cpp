@@ -20,6 +20,7 @@
 #include "graphics/graph3d/sg_skinpool.h"
 #endif
 #include "os/eeiop/adpcm/ea_cmd.h"
+#include "os/eeiop/adpcm/ea_ctrl.h"
 #include "mikupan/rendering/mikupan_baked_texture.h"
 #include "mikupan/rendering/mikupan_renderer.h"
 #include "mikupan/rendering/mikupan_font_textures.h"
@@ -409,7 +410,7 @@ void CallSoftReset()
 
         if (EAGetRetStat() == ADPCM_STAT_FULL_STOP || EAGetRetStat() == ADPCM_STAT_LOOPEND_STOP)
         {
-            EAdpcmCmdInit(1);
+            AdpcmReturnFromMovie(); // Reinitialize once and release any movie mute.
             break;
         }
 

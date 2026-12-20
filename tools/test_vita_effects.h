@@ -49,7 +49,9 @@ static void verify_heat(const string &expected, bool white = false) {
     assert(gpu.fs->blend.colorMask == state.color_mask);
     assert(gpu.write == (state.depth_write ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED));
     assert(gpu.depth == DepthFuncFromGL(state.depth_func));
-    bool disable = expected == "heat_pair_f" || expected == "heat_deform_color_f";
+    bool disable = expected == "heat_pair_f" || expected == "heat_deform_color_f" ||
+        (expected == "heat_ghost_f" && flags.uFlags2[3] == 6 &&
+         state.blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL && state.fixed_alpha < 0);
     if (disable || !state.blend_enabled) {
         assert(gpu.fs->blend.colorFunc == SCE_GXM_BLEND_FUNC_NONE);
         assert(gpu.fs->blend.alphaFunc == SCE_GXM_BLEND_FUNC_NONE);
@@ -105,6 +107,14 @@ static void heat_sequences() {
                 g_bound_tex[0] = 1;
                 verify_heat(normal);
             }
+        }
+        for (int mode : {6, 7}) {
+            setup_heat(mode);
+            g_shader_override = HEAT_HAZE_SHADER;
+            verify_heat(base);
+            setup_heat(mode);
+            MikuPan_GPUSetBlendMode(1, MIKUPAN_GPU_BLEND_ADDITIVE);
+            verify_heat("heat_ghost_f");
         }
         for (int mode : {3, 2}) {
             setup_heat(mode);

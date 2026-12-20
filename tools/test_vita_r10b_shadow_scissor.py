@@ -11,7 +11,8 @@ from test_vita_opt60_mirror_shadow import GRAPH, RENDER, function, section
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CGLM = Path(os.environ.get("CGLM_INCLUDE", ROOT.parent / "deps/cglm/include"))
+DEPS = Path(os.environ.get("FFV_DEPS_DIR", ROOT.parent / "deps"))
+CGLM = Path(os.environ.get("CGLM_INCLUDE", DEPS / "cglm/include"))
 
 
 def read(path):

@@ -983,8 +983,8 @@ void FodSetEffectParam(FOD_EFF_DATA *fed)
         }
     break;
     case FOD_EFF_FADE_MODEL:
-        eff_param.fade_mdl[eff_param.fade_mdl_cnt] = (FOD_EF_FADE_MDL *)fed;
-        eff_param.fade_mdl_cnt++;
+        if (eff_param.fade_mdl_cnt < 4)
+            eff_param.fade_mdl[eff_param.fade_mdl_cnt++] = (FOD_EF_FADE_MDL *)fed;
     break;
     case FOD_EFF_PARTS_DEFORM:
         if (fed->dither.type == 0)

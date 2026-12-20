@@ -219,6 +219,68 @@ void test_clipped_grid() {
     }
 }
 
+// Evaluate the actual mode-5 Cg equations with a single sampled texel.
+// Float arithmetic here tests the channel selection, not SGX half rounding.
+namespace heat {
+using half = float;
+struct float2 {
+    float x, y;
+    float2(float x = 0, float y = 0) : x(x), y(y) {}
+    float2 operator+(float2 v) const { return {x + v.x, y + v.y}; }
+    float2 operator*(float2 v) const { return {x * v.x, y * v.y}; }
+    float2 operator/(float2 v) const { return {x / v.x, y / v.y}; }
+};
+struct half3 {
+    float r, g, b;
+    half3(float r = 0, float g = 0, float b = 0) : r(r), g(g), b(b) {}
+    half3 operator*(half3 v) const { return {r * v.r, g * v.g, b * v.b}; }
+};
+struct half4 {
+    half3 rgb;
+    float r, g, b, a;
+    half4(half3 c, float a) : rgb(c), r(c.r), g(c.g), b(c.b), a(a) {}
+};
+float saturate(float x) { return std::clamp(x, 0.f, 1.f); }
+float2 saturate(float2 v) { return {saturate(v.x), saturate(v.y)}; }
+using std::max;
+float2 max(float2 a, float2 b) { return {max(a.x, b.x), max(a.y, b.y)}; }
+float2 clamp(float2 v, float2 lo, float2 hi) {
+    return {std::clamp(v.x, lo.x, hi.x), std::clamp(v.y, lo.y, hi.y)};
+}
+half3 lerp(half3 a, half3 b, float t) {
+    return {a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b)};
+}
+float dot(half3 a, half3 b) { return a.r * b.r + a.g * b.g + a.b * b.b; }
+struct Fragment {
+    half4 uTexture, vColor;
+    float2 vUV, vDstUV;
+    struct { float2 xy; } vWpos{}, uRenderSize{{672, 384}}, uFramebufferUvOffset{},
+        uFramebufferUvScale{{1, 1}}, uFramebufferContentUvMax{{1, 1}};
+    struct { float x, w; } uFlags2{0, 5};
+    half4 tex2D(half4 texel, float2 uv) {
+        close(uv.x, vUV.x); close(uv.y, vUV.y);
+        return texel;
+    }
+#define discard abort()
+    half4 general()
+#include "heat_haze_f.inc"
+    half4 specialized()
+#include "heat_particle_color_f.inc"
+#undef discard
+};
+
+void check(const float *v, bool fast_shader) {
+    const half3 scene(.2f, .35f, .45f);
+    for (float framebuffer_alpha : {0.f, .25f, 1.f}) {
+        Fragment fragment{{scene, framebuffer_alpha}, {{v[4], v[5], v[6]}, v[7]},
+                          {v[0], v[1]}, {v[2], v[3]}};
+        auto out = fast_shader ? fragment.specialized() : fragment.general();
+        close(out.r, scene.r * v[4]); close(out.g, scene.g * v[5]); close(out.b, scene.b * v[6]);
+        close(out.a, v[7]);
+    }
+}
+} // namespace heat
+
 void test_enemy_capture() {
     g_target_w = 672; g_target_h = 384;
     next_id = 3;
@@ -258,6 +320,7 @@ void test_enemy_capture() {
                 close(v[5], overlay ? 1.5f : 1);
                 close(v[6], overlay ? 255.f / 128 : 1);
                 close(v[7], (overlay ? 54.f : 122.f) / 255);
+                heat::check(v, fast_shader);
             }
         }
     }

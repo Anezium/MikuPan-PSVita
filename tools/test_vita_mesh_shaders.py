@@ -126,6 +126,14 @@ def screen_copy_fixture(destination, code):
     (destination / "desktop_heat.inc").write_text(
         function(sprite, "MikuPan_SetHeatCopyUniforms"), encoding="utf-8")
 
+    # Reuse both fragment bodies for numeric mode-5 checks. The host supplies
+    # vector operations and texture samples. Cg half literals use an h suffix.
+    for shader in ("heat_haze_f", "heat_particle_color_f"):
+        cg = (SHADERS / (shader + ".cg")).read_text(encoding="utf-8")
+        body = cg[cg.index("{", cg.index("half4 main(")):]
+        body = re.sub(r"(?<=\d)h\b", "f", body)
+        (destination / (shader + ".inc")).write_text(body, encoding="utf-8")
+
     # Exercise the actual deduplication and cache with the control probe and
     # flashlight both using object 0, point 0. Only driver polling is omitted.
     depth = read("src/mikupan/gameplay/mikupan_point_depth.h")

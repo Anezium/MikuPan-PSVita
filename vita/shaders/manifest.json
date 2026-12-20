@@ -37,9 +37,9 @@
       "discard": true
     },
     "heat_haze_f": {
-      "cg_sha256": "9d10bb1e8c2a6f565bd531a1a6b16cce698176512140cdf8777f0ae8d59a4720",
-      "gxp_sha256": "1c3e1033a878924e3edf66617b113d74cc335cd3b2ac90a3c4bf2bc364b50356",
-      "gxp_bytes": 1528,
+      "cg_sha256": "b4fd8b1e54aec1dddd25f29b6153ce1acc7820c4ba1ba221e8544f56103552ce",
+      "gxp_sha256": "e1e04c560a1b41f1e28736649ae39e28564cd9708588d1269566f1931559db63",
+      "gxp_bytes": 2032,
       "discard": true
     },
     "finder_blur_f": {

@@ -374,7 +374,8 @@ int MikuPan_RenderPauseScreenDeformTriangles(u_int addr, float *buffer,
                                              int vertex_count, int depth_mode,
                                              MikuPan_GPUBlendMode blend_mode);
 /// The two ghost seal passes have distinct colours but share the same 17x17 topology.
-void MikuPan_RenderEnemyOutGrid(int slot, sceGsTex0 *fallback, float vertices[17 * 17][12]);
+void MikuPan_RenderEnemyOutGrid(int slot, sceGsTex0 *fallback, float vertices[17 * 17][12],
+                                bool overlay = false);
 int MikuPan_RenderEnemyOutScreenCaptureTriangles(int slot,
                                                  float *buffer,
                                                  int vertex_count,
@@ -414,7 +415,7 @@ void MikuPan_RenderFinderViewportBlurTriangles3D(sceGsTex0 *tex,
                                                  int depth_mode,
                                                  MikuPan_GPUBlendMode blend_mode);
 void MikuPan_RenderScreenCopyTriangles3DSTQ(sceGsTex0 *tex, float *buffer, int vertex_count,
-                                            int depth_mode, MikuPan_ScreenCopyReason reason);
+                                            int depth_mode, MikuPan_ScreenCopyReason reason, bool ghost = false);
 /* Same draw as MikuPan_RenderScreenCopyTriangles3DSTQ over the triangle list
  * indices[0 .. index_count), which index buffer's vertex_count 12-float
  * vertices. buffer must hold only vertices the indices reference (the
@@ -430,7 +431,7 @@ void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(sceGsTex0 *tex, float *buffer
                                                    const uint16_t *indices,
                                                    int index_count,
                                                    int depth_mode,
-                                                   MikuPan_ScreenCopyReason reason);
+                                                   MikuPan_ScreenCopyReason reason, bool ghost = false);
 /* Screen-copy phase: between Begin and End, a draw whose reason is AURA or
  * FINDER reuses the copy the previous AURA/FINDER draw of the phase used, as
  * long as nothing else has written the copy texture since. The effects then
@@ -572,6 +573,8 @@ int MikuPan_DisablePartsDeformEnabled(void);
 void MikuPan_ClearSceneFeedbackFrameHistory(void);
 void MikuPan_SuppressNextSceneFeedbackFrameCapture(void);
 void MikuPan_CaptureSceneFeedbackFrame(void);
+unsigned int MikuPan_RequestGhostFrame(void);
+void MikuPan_CaptureGhostFrame(void);
 unsigned int MikuPan_RequestPreviousBlurFrame(void);
 void MikuPan_ResetBlurFrameHistory(void);
 unsigned int MikuPan_GetSceneFeedbackTextureId(int age);

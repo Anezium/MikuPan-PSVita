@@ -38,76 +38,38 @@ class VitaTitle(unittest.TestCase):
     def test_settings_return_and_prompt(self):
         title = read("src/outgame/title.cpp")
         rml = read("src/mikupan/ui/mikupan_rml_title.cpp")
-        wait = title.split("case TITLE_WAIT_FROM_IN:", 1)[1].split("case TITLE_TITLE_SEL_BGMREQ:", 1)[0]
-        source = r"""
-#include <cassert>
-enum { TITLE_TITLE, TITLE_TITLE_SEL, TITLE_MODE_SEL, TITLE_WAIT_FROM_IN, TITLE_TITLE_SEL_BGMREQ,
-       GAME_MODE_OUTGAME, OUTGAME_MODE_TITLE, OUTGAME_MODE_MODESEL, MS_OPTION, MS_EXIT };
-struct { int mode, csr, load_id; } title_wrk;
-struct { int mode; } outgame_wrk;
-struct { int game_mode = GAME_MODE_OUTGAME; } sys_wrk;
-bool settings_from_mode_sel, modern, exit_prompt_open, options, loaded, ready;
-int g_title_restore_from_settings, g_title_restored_selection, g_title_input_cooldown_frames;
-bool MikuPan_RmlOptionsIsOpen() { return options; }
-bool MikuPan_TitleUseRoomBackground() { return modern; }
-bool MikuPan_RmlTitleIsAvailable() { return true; }
-bool MikuPan_TitleBackgroundRoomReady() { return ready; }
-bool IsLoadEnd(int) { return loaded; }
-void SeStopAll() {}
-void ModeSlctInit(int page, int end) { assert(page == MS_OPTION && end == MS_EXIT); }
-void OutGameModeChange(int mode) { outgame_wrk.mode = mode; }
-void EAdpcmFadeOut(int) {}
-"""
-        source += function(rml, "void MikuPan_RmlTitleNotifySettingsOpened(")
-        source += function(rml, "int MikuPan_RmlTitleConsumeSettingsReturnSelection(")
-        source += function(title, "static int TitleRmlScreenActive(")
-        source += function(title, "static void TitleOpenSettingsMode(")
-        source += function(title, "static bool TitleCanPromptForUpdate(")
-        source += "void finish() { switch (title_wrk.mode) { case TITLE_WAIT_FROM_IN:" + wait + "} }\n"
-        source += r"""
-int main() {
-    for (int i = 0; i < 4; ++i) {
-        const bool original = i & 1;
-        modern = i & 2;
-        outgame_wrk.mode = OUTGAME_MODE_TITLE;
-        title_wrk.mode = original ? TITLE_MODE_SEL : TITLE_TITLE_SEL;
-        const int before = title_wrk.mode;
-        assert(TitleCanPromptForUpdate(before, 0));
-        TitleOpenSettingsMode();
-        assert(!TitleCanPromptForUpdate(before, 0));
-        assert(title_wrk.mode == TITLE_TITLE_SEL_BGMREQ && outgame_wrk.mode == OUTGAME_MODE_MODESEL);
-        outgame_wrk.mode = OUTGAME_MODE_TITLE;
-        title_wrk.mode = TITLE_WAIT_FROM_IN;
-        ready = loaded = false;
-        finish();
-        assert(title_wrk.mode == TITLE_WAIT_FROM_IN);
-        loaded = true;
-        finish();
-        if (modern) assert(title_wrk.mode == TITLE_WAIT_FROM_IN);
-        ready = true;
-        finish();
-        assert(title_wrk.mode == (original && !modern ? TITLE_MODE_SEL : TITLE_TITLE_SEL));
-        assert(title_wrk.csr == (modern ? 3 : original ? 1 : 0));
-        assert(MikuPan_RmlTitleConsumeSettingsReturnSelection() == -1);
-        exit_prompt_open = true;
-        assert(!TitleCanPromptForUpdate(title_wrk.mode, 0));
-        exit_prompt_open = false;
-        options = true;
-        assert(!TitleCanPromptForUpdate(title_wrk.mode, 0));
-        options = false;
-    }
-    title_wrk.mode = TITLE_TITLE;
-    assert(!TitleCanPromptForUpdate(TITLE_TITLE, 9));
-    assert(TitleCanPromptForUpdate(TITLE_TITLE, 10));
-    sys_wrk.game_mode = -1;
-    assert(!TitleCanPromptForUpdate(TITLE_TITLE, 10));
-}
-"""
+        enums = read("sdk/enums.h")
+        header = read("src/outgame/title.h")
+        commands = read("src/mikupan/ui/mikupan_rml_title.h")
+        source = [
+            enums[enums.index("enum TITLE_MODE {"):enums.index("enum MAP_TYPE_CODE {")],
+            header[header.index("typedef struct {"):header.index("} TTL_DSP_WRK;") + len("} TTL_DSP_WRK;")],
+            commands[commands.index("#define MIKUPAN_RML_TITLE_COMMAND_NONE"):
+                     commands.index("int MikuPan_RmlTitleIsAvailable")],
+        ]
+        for name in ("void MikuPan_RmlTitleNotifySettingsOpened", "int MikuPan_RmlTitleConsumeSettingsReturnSelection",
+                     "int MikuPan_RmlTitleIsInputCooldownActive"):
+            source.append(function(rml, name + "("))
+        for name in ("static int TitleRmlScreenActive", "static int TitleRmlMenuCommandSelection",
+                     "static int TitleRmlVisualSelectionToTitleSelection", "static int TitleRmlCommandConfirmsOriginalMenuItem",
+                     "static void TitleOpenSettingsMode", "static int TitleConfirmSettingsOrExit",
+                     "static bool TitleCanPromptForUpdate", "static void TitleExitPrompt", "void TitleWaitMode",
+                     "static bool TitleMenuInputBlocked", "void TitleStartSlctYW", "void TitleSelectModeYW"):
+            source.append(function(title, name + "("))
+        # Include the following case so a fallthrough really executes it.
+        source.append("void finish() { switch (title_wrk.mode) {\n" +
+                      title[title.index("case TITLE_INIT_FROM_IN_BGMREQ:"):title.index("case TITLE_TITLE_SEL_INIT:")] +
+                      "} }\n")
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "title"
+            (Path(tmp) / "title_types.inc").write_text("\n".join(source[:3]), encoding="utf-8")
+            (Path(tmp) / "title_menu.inc").write_text("\n".join(source[3:]), encoding="utf-8")
             command = shlex.split(os.environ.get("CXX", "c++"))
-            subprocess.run(command + ["-std=c++17", "-x", "c++", "-", "-o", exe],
-                           input=source, text=True, check=True)
+            command += ["-std=c++17", "-O1", "-UNDEBUG", "-I", tmp]
+            if os.environ.get("MIKUPAN_SANITIZE"):
+                command += ["-fsanitize=" + os.environ["MIKUPAN_SANITIZE"],
+                            "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
+            subprocess.run(command + [str(Path(__file__).with_suffix(".cpp")), "-o", exe], check=True)
             subprocess.run([exe], check=True)
 
 

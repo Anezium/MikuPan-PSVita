@@ -1360,7 +1360,7 @@ MIKUPAN_EXTERN_C void MikuPan_ServiceMissingDataFolderDialog()
 #ifdef __vita__
     const std::string message =
         "The game data file was not found:\n\n" + missing_path_to_show
-        + "\n\nCopy the Fatal Frame data files to " MIKUPAN_VITA_DATA_ROOT "/ or its game/ subfolder.";
+        + "\n\nCopy the Project Zero data files to " MIKUPAN_VITA_DATA_ROOT "/ or its game/ subfolder.";
 #else
     const std::string message =
         "The game data file was not found:\n\n" + missing_path_to_show

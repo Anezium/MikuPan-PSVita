@@ -35,6 +35,18 @@ class VitaTitle(unittest.TestCase):
             for message in messages:
                 self.assertRegex(catalog, 'msgid "' + re.escape(message) + '"\nmsgstr "[^"]+"')
 
+    def test_eu_data_errors(self):
+        for language in ("fr", "de", "es", "it"):
+            catalog = read(f"resources/lang/{language}.po")
+            for prefix in ("The game data that was found is not ", "That disc image is not ",
+                           "That IMG_HD.BIN is not from "):
+                message = prefix + "Project Zero EU (SLES-50821)."
+                matches = re.findall('msgid "' + re.escape(message) + '"\nmsgstr "([^"]+)"', catalog)
+                self.assertEqual(len(matches), 1, (language, message))
+                self.assertNotEqual(message, matches[0])
+                self.assertIn("Project Zero EU (SLES-50821)", matches[0])
+        self.assertIn('msgstr "Nativ (960 x 544)"', read("resources/lang/de.po"))
+
     def test_settings_return_and_prompt(self):
         title = read("src/outgame/title.cpp")
         rml = read("src/mikupan/ui/mikupan_rml_title.cpp")

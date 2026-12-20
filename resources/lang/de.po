@@ -1580,6 +1580,9 @@ msgstr "Disc-Image"
 msgid "The disc image of the game to play, Fatal Frame (NTSC-U) or Project Zero (PAL)."
 msgstr "Das Disc-Image des Spiels, Fatal Frame (NTSC-U) oder Project Zero (PAL)."
 
+msgid "That disc image is not Project Zero EU (SLES-50821)."
+msgstr "Dieses Disc-Image gehört nicht zu Project Zero EU (SLES-50821)."
+
 msgid "That disc image is not Fatal Frame (NTSC-U) or Project Zero (PAL)."
 msgstr "Dieses Disc-Image ist weder Fatal Frame (NTSC-U) noch Project Zero (PAL)."
 
@@ -1687,7 +1690,7 @@ msgid "Render the 3D scene at this size. The HUD and menus stay at the screen's 
 msgstr "Zeichnet die 3D-Szene in dieser Größe. HUD und Menüs bleiben in der Auflösung des Bildschirms."
 
 msgid "Native (960 x 544)"
-msgstr "Native (960 x 544)"
+msgstr "Nativ (960 x 544)"
 
 msgid "Balanced (768 x 448)"
 msgstr "Ausgewogen (768 x 448)"
@@ -1803,11 +1806,17 @@ msgstr "Die Spieldaten in ux0:data/MikuPan/ ablegen."
 msgid "The saved disc image could not be read. Select it again."
 msgstr "Das gespeicherte Disc-Image konnte nicht gelesen werden. Bitte erneut auswählen."
 
+msgid "The game data that was found is not Project Zero EU (SLES-50821)."
+msgstr "Die gefundenen Spieldaten stammen nicht von Project Zero EU (SLES-50821)."
+
 msgid "The game data that was found is not Fatal Frame (NTSC-U) or Project Zero (PAL)."
 msgstr "Die gefundenen Spieldaten stammen weder von Fatal Frame (NTSC-U) noch von Project Zero (PAL)."
 
 msgid "IMG_HD.BIN and IMG_BD.BIN do not belong together, or one is incomplete."
 msgstr "IMG_HD.BIN und IMG_BD.BIN gehören nicht zusammen oder eine der Dateien ist unvollständig."
+
+msgid "That IMG_HD.BIN is not from Project Zero EU (SLES-50821)."
+msgstr "Diese IMG_HD.BIN stammt nicht von Project Zero EU (SLES-50821)."
 
 msgid "That IMG_HD.BIN is not from Fatal Frame (NTSC-U) or Project Zero (PAL)."
 msgstr "Diese IMG_HD.BIN stammt weder von Fatal Frame (NTSC-U) noch von Project Zero (PAL)."

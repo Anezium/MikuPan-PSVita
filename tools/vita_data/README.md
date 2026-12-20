@@ -2,7 +2,7 @@
 
 [English instructions below](#project-zero-eu--vita-data-kit)
 
-Le VPK accepte **Project Zero Europe (SLES-50821)**. Pour les voix japonaises, il faut aussi **Zero Japon (SLPS-25074)**. Le kit utilise tes propres images ISO non compressées ou les dossiers extraits de tes disques. Il travaille hors ligne et crée un nouveau dossier. Le PC n'a pas besoin d'accéder à la Vita.
+Le VPK `PZEROEU01` accepte uniquement **Project Zero Europe (SLES-50821)**. Si le kit affiche « Project Zero EU only », vérifie que le disque de base est bien l’édition européenne. Pour les voix japonaises, il faut aussi **Zero Japon (SLPS-25074)**. Le kit utilise tes propres images ISO non compressées ou les dossiers extraits de tes disques. Il travaille hors ligne et crée un nouveau dossier. Le PC n'a pas besoin d'accéder à la Vita.
 
 ## Avant de commencer
 
@@ -84,7 +84,7 @@ Extrais **ce ZIP dans `ux0:data/MikuPan`**. Les trois BIN européens, les cinq d
 
 # Project Zero EU · Vita data kit
 
-Use your own uncompressed **Project Zero Europe (SLES-50821)** ISO or extracted disc folder. Japanese audio also requires your own **Zero Japan (SLPS-25074)** dump. The tools work offline.
+The Vita port (`PZEROEU01`) supports only **Project Zero Europe (SLES-50821)**. Use your own uncompressed ISO or extracted disc folder. If the kit reports “Project Zero EU only”, check that you selected the European disc as the base game. Japanese audio also requires your own **Zero Japan (SLPS-25074)** dump. The tools work offline.
 
 ## Prepare the game
 

@@ -155,10 +155,7 @@ class UndubTests(unittest.TestCase):
         hd = (cwd / HD).read_bytes()
         bd = (cwd / BD).read_bytes()
         self.assertEqual(bd, EU_BD.ljust(8 * BLOCK, b"\0") + SLIM_BD)
-        if len(hd) == len(EU_HD):
-            self.assertEqual(hd, index((0, 7), (11, 5), (8, 4), (9, BLOCK + 1)))
-        else:
-            self.assertEqual(hd, index((9, BLOCK + 1), (8, 4), (11, 5)))
+        self.assertEqual(hd, index((0, 7), (11, 5), (8, 4), (9, BLOCK + 1)))
         out = cwd / command[7]
         out.mkdir(exist_ok=True)
         (out / "IMG_TEX.BIN").write_bytes(fake_pack(hd, len(bd)))
@@ -168,10 +165,11 @@ class UndubTests(unittest.TestCase):
         self.assertEqual(count, 1850)
         self.assertEqual(len(entries), 157)
         self.assertEqual(repo.JP_OFFSET, 2 ** 31)
-        for region, names in repo.load_name_tables(repo.NAMES_HEADER).items():
-            pairs = repo.resolve_undub_pairs(entries, names, region)
-            self.assertEqual(len(pairs), len(entries))
-            self.assertEqual(len({n for n, _ in pairs}), len(entries))
+        names = repo.load_eu_names(repo.NAMES_HEADER)
+        self.assertEqual(len(names), 2169)
+        pairs = repo.resolve_undub_pairs(entries, names)
+        self.assertEqual(len(pairs), len(entries))
+        self.assertEqual(len({n for n, _ in pairs}), len(entries))
 
     def test_portable_eu_bake_and_movies(self):
         before = files(self.root)
@@ -193,19 +191,26 @@ class UndubTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(files(self.output), {HD: SLIM_HD, BD: SLIM_BD})
 
-    def test_iso_and_us_cli_compatibility(self):
+    def test_wrong_disc_rejected_before_bake(self):
+        (self.eu / HD).write_bytes(EU_HD[:24])
+        with self.assertRaisesRegex(SystemExit, "Project Zero EU only"):
+            self.prepare()
+        self.assertFalse(self.output.exists())
+        self.assertFalse(self.pack.exists())
+
+    def test_iso_and_keep_merged(self):
         iso(self.image)
-        us = self.root / "US.iso"
-        iso(us, EU_HD[:24], EU_BD)
+        eu = self.root / "EU.iso"
+        iso(eu, EU_HD, EU_BD)
         before = files(self.root)
         with patch.object(self.tool.subprocess, "run", side_effect=self.baker):
-            self.invoke(self.image, self.output, "--bake", us, "--sgdstitch", sys.executable,
+            self.invoke(self.image, self.output, "--bake", eu, "--sgdstitch", sys.executable,
                         "--keep-merged")
         self.assertEqual(files(self.output), {HD: SLIM_HD, BD: SLIM_BD, "MOVIE/SCN0010.PSS": b"film"})
-        self.assertTrue((self.eu / "IMG_TEX_UNDUB.BIN").is_file())
+        self.assertTrue(self.pack.is_file())
         merged, = self.eu.glob("undub-merged-*")
         self.assertEqual({p.name for p in merged.iterdir()}, {HD, BD})
-        for name in (self.image, us):
+        for name in (self.image, eu):
             self.assertEqual(name.read_bytes(), before[name.name])
 
     def test_invalid_isos(self):

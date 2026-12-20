@@ -48,7 +48,7 @@ import zlib
 
 from jp_subtitle_asr import LEAD, TRAIL, SpeechCache, cue_gaps, refine, speech_words
 from make_undub_pack import (
-    SECTOR, find_in_folder, inside_git_checkout, load_name_tables,
+    SECTOR, find_in_folder, inside_git_checkout, load_eu_names,
     load_undub_table, resolve_undub_pairs,
 )
 
@@ -121,12 +121,12 @@ def read_tables(engine):
     src = engine / "src"
     data = src / "data_eu"
     selector_cpp = source(src / "graphics/graph2d/subtitles.cpp")
-    names = load_name_tables(src / "os/eeiop/cdvd/fnameee.h")["EU"]
+    names = load_eu_names(src / "os/eeiop/cdvd/fnameee.h")
     by_symbol = {name.rsplit("/", 1)[-1].upper().replace(".", "_"): n
                  for n, name in enumerate(names)}
     by_name = {name: n for n, name in enumerate(names)}
     jp_count, undub = load_undub_table(src / "mikupan/io/mikupan_undub_data.h")
-    pairs = resolve_undub_pairs(undub, names, "EU")
+    pairs = resolve_undub_pairs(undub, names)
     swaps = {eu: jp for (_, _, kind), (eu, jp) in zip(undub, pairs) if kind == "VOICE"}
 
     movie_text = source(src / "graphics/mov/movie.cpp")

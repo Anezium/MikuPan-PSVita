@@ -2,7 +2,7 @@
 #include "vita_diag.h"
 
 /* Engine headers: every engine symbol lives in MIKUPAN_NAMESPACE
- * (EngineUS / EngineEU), which this translation unit defines identically
+ * (EngineEU), which this translation unit defines identically
  * to the engine library, so the declarations below match the ABI exactly. */
 #include "mikupan/mikupan_region.h"
 #include "mikupan/mikupan_basictypes.h"

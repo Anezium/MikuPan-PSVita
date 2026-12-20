@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automated PS Vita autotest runner for the Fatal Frame Vita port.
+"""Automated PS Vita autotest runner for Project Zero EU.
 
 Drives a networked PS Vita through repeatable multi-scene scenarios using
 the in-game autotest hook (vita/platform/vita_autotest.cpp), which is fed
@@ -101,23 +101,23 @@ ONLINE_PROBE_TIMEOUT = 3.0
 WAIT_ONLINE_BARE_SECONDS = 120.0
 
 # Engine data the room indices come from.
-ENGINE_ROOT = PORT_ROOT if (PORT_ROOT / "src" / "data").is_dir() else (PORT_ROOT / "engine" / "MikuPan")
-MSN_START_ROOM_HEADER = ENGINE_ROOT / "src" / "data" / "msn_start_room.h"
-FREE_DAT_HEADER = ENGINE_ROOT / "src" / "data" / "free_dat.h"
+ENGINE_ROOT = PORT_ROOT if (PORT_ROOT / "src" / "data_eu").is_dir() else (PORT_ROOT / "engine" / "MikuPan")
+MSN_START_ROOM_HEADER = ENGINE_ROOT / "src" / "data_eu" / "msn_start_room.h"
+FREE_DAT_HEADER = ENGINE_ROOT / "src" / "data_eu" / "free_dat.h"
 # u_char msn_start_room[] = { 0, 0, 40, 29, 35 };
 DEFAULT_MSN_START_ROOM = (0, 0, 40, 29, 35)
-# free_dat[] in data/free_dat.h has 39 entries, so the last index is 38.
+# free_dat[] in data_eu/free_dat.h has 39 entries, so the last index is 38.
 DEFAULT_FREE_ROOM_COUNT = 39
 
 # GXM payload deployed by --deploy-gxm.
-DEFAULT_EBOOT_LOCAL = Path.home() / "vita-j0" / "fatal-frame" / "build" / "vita-us-gxm" / "eboot.bin"
+DEFAULT_EBOOT_LOCAL = Path.home() / "vita-j0" / "fatal-frame" / "build" / "vita-eu-gxm" / "eboot.bin"
 DEFAULT_SHADER_LOCAL_DIR = PORT_ROOT / "vita" / "shaders"
 SHADER_APP_REL_DIR = "shaders"
 EBOOT_APP_REL_FILE = "eboot.bin"
 MANIFEST_FILE_NAME = "manifest.json"
 
 # Room names come from the R0xx_* entries in engine/MikuPan/sdk/enums.h and the
-# positions from data/free_dat.h: 0=R000_GENKAN (entrance hall),
+# positions from data_eu/free_dat.h: 0=R000_GENKAN (entrance hall),
 # 16=R016_NAKANIWA (mansion courtyard), 21=R021_URANIWA (back courtyard),
 # 26=R026_OYASHIRO (shrine). Indices whose free_dat position is (0,0,0) are
 # placeholders with no spawn point (e.g. 32=R032_NAWADONO, the rope hall), so
@@ -131,9 +131,9 @@ BIG_ROOM_DEFAULT_ROOM = 16
 #   - plyr/plyr_ctl.cpp   EneFrameHitChk()    -> KEY_ENEMY_FRAME_HIT (PlyrFinderCtrl)
 #   - plyr/plyr_ctl.cpp   FrameInsideChkFurn()-> KEY_FURN_FRAME_POINT (finder only)
 #   - plyr/plyr_ctl.cpp   SearchFurnHint()    -> KEY_FURN_HINT (finder only)
-# Night 1 floating ghosts are fed from data/fg_ap_dat1.h, which data/fg_ap_dat.h
+# Night 1 floating ghosts are fed from data_eu/fg_ap_dat1.h, which data_eu/fg_ap_dat.h
 # maps to both mission 0 and mission 1. Room 0 (r000_genkan) is the Night 1
-# start room (data/msn_start_room.h: {0, 0, 40, 29, 35}) and carries three
+# start room (data_eu/msn_start_room.h: {0, 0, 40, 29, 35}) and carries three
 # ghost placements (room_no 0, cmr_no 6 and 2), plus the indoor furniture that
 # drives the hint/spirit-point queries. Rooms 16 (r016_nakaniwa, also three
 # placements), 38 (r038_tyoubou) and 8 (r008_kairou) are the fallbacks.
@@ -1752,8 +1752,8 @@ def main():
                         help="FTP port (default %(default)s)")
     parser.add_argument("--tcp-port", type=int, default=DEFAULT_TCP_PORT,
                         help="vitacompanion TCP port (default %(default)s)")
-    parser.add_argument("--title-id", default=DEFAULT_TITLE_ID,
-                        help=" Vita title id (default %(default)s)")
+    parser.add_argument("--title-id", default=DEFAULT_TITLE_ID, choices=[DEFAULT_TITLE_ID],
+                        help="Project Zero EU title ID")
     parser.add_argument("--scenario", action="append", default=[],
                         choices=sorted(list(builtin_scenarios()) + [CHAPTERS_SWEEP]),
                         help="built-in scenario to run (repeatable); "

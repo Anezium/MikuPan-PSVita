@@ -19,9 +19,11 @@ if not UNDUB_TOOL.is_file() and (KIT.parent / "make_undub_pack.py").is_file():
 EU_UNDUB = "IMG_TEX_EU_UNDUB.BIN"
 JP_TEXT = "JapaneseText.bin"
 JP_TEXT_SHA256 = "7a1b5019506622da4406a068dc920dc69a9e304d3b843d490149dd5921fa10ad"
-# Index records, message bank index, pack, disc, bubble
-REGIONS = {"EU": (2169, 40, "IMG_TEX_EU.BIN", "SLES-50821", "PZEROEU01"),
-           "US": (1897, 20, "IMG_TEX.BIN", "SLUS-20388", "FFVSUS001")}
+ENTRY_COUNT = 2169
+MESSAGE_ENTRY = 40
+EU_PACK = "IMG_TEX_EU.BIN"
+DISC_ID = "SLES-50821"
+TITLE_ID = "PZEROEU01"
 HEADER = struct.Struct("<4sIQIIQQQIIQQQQIIQQQII")
 INDEX = struct.Struct("<II")
 TEXTURE = struct.Struct("<QHHI")
@@ -41,41 +43,44 @@ def require(condition, detail):
         raise InvalidData(detail)
 
 
-def movie_paths(region):
+def movie_paths(*, japanese=False):
     """Loose cutscene paths in graphics/mov/movie.cpp, excluding disc padding."""
     early = "0010 0031 1000 1031 1101 1240 1300 1331 1332 2010 2050 2061 2071 2091 2110 2131 2142 2143 2171 9000 9001 9100 9200"
     late = "3010 3040 3080 3081 3090 4010 4031 4041 4060 4080 4090 4100 4110 4120 5010 5020"
-    for suffix in (("", "P") if region == "EU" else ("",)):
+    for suffix in (("",) if japanese else ("", "P")):
         first, second = ("MOVIE3", "MOVIE4") if suffix else ("MOVIE", "MOVIE2")
         yield f"{first}/TECMO{suffix}.PSS"
         for folder, scenes in ((first, early), (second, late)):
             for scene in scenes.split():
                 yield f"{folder}/SCN{scene}{suffix}.PSS"
-        if region == "EU":
+        if not japanese:
             for language in "EFGSI":
                 yield f"MOVIE5/SCN900{language}{suffix}.PSS"
 
 
-def identify(size, expected=None):
-    for region, (count, _, _, disc, _) in REGIONS.items():
-        if size == count * INDEX.size:
-            require(expected in (None, region), f"Found {region} ({disc}), expected {expected}. Use the matching VPK.")
-            return region
-    raise InvalidData(f"{HD} has {size} bytes. Expected 17352 (EU) or 15176 (US).")
+def eu_only(value):
+    if value.upper() != "EU":
+        raise argparse.ArgumentTypeError(f"Project Zero EU only ({DISC_ID}).")
+    return "EU"
 
 
-def check_archives(folder, expected=None):
+def check_index_size(size):
+    expected = ENTRY_COUNT * INDEX.size
+    require(size == expected, f"Project Zero EU only ({DISC_ID}). {HD} has {size} bytes, expected {expected}.")
+
+
+def check_archives(folder):
     """Mirror CheckGameData in mikupan/host/asset_check.cpp."""
     hd, bd = folder / HD, folder / BD
-    region = identify(hd.stat().st_size, expected)
+    check_index_size(hd.stat().st_size)
     size = bd.stat().st_size
     require(size > 0, f"{BD} is empty.")
     raw = hd.read_bytes()
-    require(len(raw) == REGIONS[region][0] * INDEX.size, f"{HD} changed during the check.")
+    require(len(raw) == ENTRY_COUNT * INDEX.size, f"{HD} changed during the check.")
     entries = list(INDEX.iter_unpack(raw))
     for i, (sector, length) in enumerate(entries):
         require(sector * 2048 + length <= size, f"{HD} entry {i} extends beyond {BD}. Check the disc pair.")
-    sector, length = entries[REGIONS[region][1]]
+    sector, length = entries[MESSAGE_ENTRY]
     with bd.open("rb") as stream:
         stream.seek(sector * 2048)
         table = stream.read(min(512, length))
@@ -84,7 +89,7 @@ def check_archives(folder, expected=None):
     require(200 <= first <= len(table) and first % 4 == 0, "Invalid message bank. Check that the archives match.")
     for (offset,) in UINT.iter_unpack(table[:first]):
         require(first <= offset <= length, "Message bank offset out of range. Check that the archives match.")
-    return region, raw, entries
+    return raw, entries
 
 
 def check_pack(pack, bd, raw, entries, japanese_bd=None, jp_offset=None):
@@ -161,8 +166,8 @@ def check_japanese(root, folder, raw, require_movies):
     spec.loader.exec_module(undub)
     try:
         count, rows = undub.load_undub_table(undub.DATA_HEADER)
-        names = undub.load_name_tables(undub.NAMES_HEADER)
-        pairs = undub.resolve_undub_pairs(rows, names["EU"], "EU")
+        names = undub.load_eu_names(undub.NAMES_HEADER)
+        pairs = undub.resolve_undub_pairs(rows, names)
     except SystemExit as exc:
         raise InvalidData(str(exc)) from exc
     jp = root / "undub"
@@ -180,7 +185,7 @@ def check_japanese(root, folder, raw, require_movies):
         INDEX.pack_into(combined, local_id * INDEX.size, sector + undub.JP_SECTOR_BASE, length)
     probes = check_pack(pack, folder / BD, combined, list(INDEX.iter_unpack(combined)), jp / BD, undub.JP_OFFSET)
     # Japanese cutscenes use the original unsuffixed names in MOVIE and MOVIE2.
-    movies = list(movie_paths("US"))
+    movies = list(movie_paths(japanese=True))
     missing = [p for p in movies if not nonempty(jp / p)]
     warnings = []
     if missing:
@@ -217,7 +222,7 @@ def check_japanese_text(path):
             f"Invalid {path}. Regenerate it with make_japanese_text.py from the Japanese disc.")
 
 
-def check_folder(root, expected=None, archives_only=False, require_movies=False, japanese=False):
+def check_folder(root, *, archives_only=False, require_movies=False, japanese=False):
     require(root.is_dir(), f"Expected an extracted data directory at {root}.")
     warnings = list(configuration_warnings(root, japanese))
     folders = (root, root / "game")
@@ -226,23 +231,22 @@ def check_folder(root, expected=None, archives_only=False, require_movies=False,
     folder = pairs[0]
     if len(pairs) > 1:
         warnings.append("Two disc pairs found. The root pair takes priority over game/.")
-    region, raw, entries = check_archives(folder, expected)
-    require(not japanese or (region == "EU" and not archives_only),
+    raw, entries = check_archives(folder)
+    require(not japanese or not archives_only,
             "Japanese pack checks require the European game and both texture packs.")
-    _, _, name, disc, title_id = REGIONS[region]
-    result = [f"{region} / {disc} / {title_id} / {len(entries)} entries in {folder}"]
+    result = [f"EU / {DISC_ID} / {TITLE_ID} / {len(entries)} entries in {folder}"]
     text = folder / JP_TEXT
-    if region == "EU" and not archives_only and (text.exists() or text.is_symlink()):
+    if not archives_only and (text.exists() or text.is_symlink()):
         check_japanese_text(text)
         result.append(f"{text} / Japanese messages and original fonts verified")
     if not archives_only:
-        packs = [p / name for p in folders if (p / name).is_file()]
-        require(packs, f"Missing {name}. Bake it from this disc on a computer.")
+        packs = [p / EU_PACK for p in folders if (p / EU_PACK).is_file()]
+        require(packs, f"Missing {EU_PACK}. Bake it from this disc on a computer.")
         if len(packs) > 1:
-            warnings.append(f"Two copies of {name}. The root pack takes priority over game/.")
+            warnings.append(f"Two copies of {EU_PACK}. The root pack takes priority over game/.")
         probes = check_pack(packs[0], folder / BD, raw, entries)
         result.append(f"{packs[0]} / MPTX v4 / {probes} BD probes")
-    movies = list(movie_paths(region))
+    movies = list(movie_paths())
     missing = [p for p in movies if not nonempty(folder / p)]
     result.append(f"{len(movies) - len(missing)}/{len(movies)} cutscene files present and nonempty")
     if missing:
@@ -259,13 +263,14 @@ def check_folder(root, expected=None, archives_only=False, require_movies=False,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Local copy of ux0:data/MikuPan/")
-    parser.add_argument("--region", type=str.upper, choices=["EU"], default="EU", help="European Project Zero, SLES-50821")
+    parser.add_argument("--region", type=eu_only, metavar="EU", help="European Project Zero, SLES-50821")
     parser.add_argument("--japanese", action="store_true", help="Also check the Japanese voice pack and cutscenes")
     parser.add_argument("--archives-only", action="store_true", help="Skip pack checks before baking")
     parser.add_argument("--require-movies", action="store_true", help="Fail if any cutscene file is missing or empty")
     args = parser.parse_args()
     try:
-        result, warnings = check_folder(args.folder, args.region, args.archives_only, args.require_movies, args.japanese)
+        result, warnings = check_folder(args.folder, archives_only=args.archives_only,
+                                        require_movies=args.require_movies, japanese=args.japanese)
     except (OSError, InvalidData, OverflowError) as error:
         print(f"ERROR  {error}", file=sys.stderr)
         return 1

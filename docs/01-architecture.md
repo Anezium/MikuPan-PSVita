@@ -40,7 +40,7 @@ Fatal-Frame-PSVita-Port/
 - **Shared source manifest**: Fork patch 1 extracts `MIKUPAN_SOURCES` and `MIKUPAN_NATIVE_CXX_SOURCES` into `cmake/mikupan_sources.cmake`, included by both desktop and Vita builds.
 - **File replacement at link time**: `vita/CMakeLists.txt` filters out `rendering/mikupan_gpu.cpp`, `rendering/mikupan_shader.cpp`, `ui/mikupan_ui_c.cpp`, `ui/mikupan_ui.cpp`, `ui/mikupan_ui_save_preview.cpp`, and `bake/mikupan_bake.cpp`, linking our replacements instead. Any new symbol upstream adds to `mikupan_gpu.h` fails the Vita link loudly.
 - **Fork patch budget**: Keep the fork diff desktop-safe, upstreamable, and capped at **≤ 15 patches** (source manifest move, `typedefs.h` ILP32 & `mode(TI)` guards, `MIKUPAN_SINGLE_REGION` + host region registry, `MikuPan_PtrToI64`, `mikupan_save_codec.cpp` ILP32 fix, readback policy hook, 64-bit sector arithmetic fix). Sync upstream only at spike boundaries.
-- **Single-region packaging**: Upstream compiles both `MikuPanUS` and `MikuPanEU` statically into one executable. Vita ships **one region per SELF** (`-DMIKUPAN_REGION=US|EU`, US first), with a small host region registry that detects the other region's HD/BD fingerprint (`15,176 B` US / `17,352 B` EU) and reports an actionable unsupported-region message instead of misreading data.
+- **EU-only packaging**. Vita links only `MikuPanEU` and installs as Project Zero (`PZEROEU01`). The data kit checks for a 17,352-byte index and validates the message bank against the European archive. The optional Japanese disc supplies additional assets.
 - **Toolchain & libraries**: Native macOS arm64 VitaSDK (`arm-vita-eabi-gcc` 15.2.0). Link VitaSDK's installed `SDL3` (3.4.16 via relocatable `SDL3staticTargets-release.cmake`), `FreeType` (2.14.3), and `zlib`; cross-build pinned `RmlUi` 6.2, `cglm`, `spdlog`, `inipp`, and a project-private `FFmpeg` n8.1 inside the port build tree. Never install private libraries into the shared VitaSDK.
 
 ---
@@ -132,7 +132,7 @@ Extended memory mode provides 365 MiB nominal / ~356 MiB observed main RAM, 112 
 ### 3.3 ELF Headroom & Link Policy
 Adopted directly from prior Vita CMake ports:
 - **Computed RW pin**: Pin `.init_array` at `(RX end rounded up to 64 KiB) + 256 KiB` so `vita-elf-create` import tables never collide with RW.
-- **Post-build gate (`check_rx_headroom.cmake` + `check_vita_image.py`)**: Require **≥ 128 KiB** clear gap after import expansion, zero `PT_LOAD` overlaps in the converted VELF, exactly one `0x02000000` EE arena, zero `EngineEU` symbols in US builds, and `VITA_MKSFOEX_FLAGS=-d ATTRIBUTE2=12`.
+- **Post-build gate (`check_rx_headroom.cmake` + `check_vita_image.py`)**: Require **≥ 128 KiB** clear gap after import expansion, zero `PT_LOAD` overlaps in the converted VELF, exactly one `0x02000000` EE arena, zero `EngineUS` symbols, and `VITA_MKSFOEX_FLAGS=-d ATTRIBUTE2=12`.
 - **Link flags**: `--gc-sections` (measure `-ffunction-sections -fdata-sections` A/B), `--wrap=__cxa_demangle` if referenced, `vita_create_self(... UNSAFE STRIPPED)` (strip only after `vita-elf-create` reads `sceUserMainThreadStackSize`). Keep unstripped ELF + `.map` + VELF locally.
 - **Optimization & UB policy**: `-O2 -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks -fno-fast-math -fno-trapping-math` on engine TUs (override VitaSDK's default Release `-O3` and verify in `compile_commands.json`; disable `MIKUPAN_OPTIMIZE_O3` until host ASan/UBSan is clean).
 
@@ -178,16 +178,16 @@ Installed VitaSDK `libavcodec.a` (63.1.102) omits `mpeg1video`, `mpeg2video`, `m
 ## 5. Storage, Baking, Suspend, Saves, UI & Controls (D5)
 
 ### 5.1 Texture Baking & Format Rollout
-No on-device `IMG_TEX.BIN` baking in v1 (Vita card throughput ~3.2–3.8 MB/s + high peak RAM during PS2 GS simulation).
+The data kit bakes `IMG_TEX_EU.BIN` on the PC. The following phases describe the original rollout plan (Vita card throughput ~3.2–3.8 MB/s + high peak RAM during PS2 GS simulation).
 - **Phase A (Bring-up, Spikes 1–3)**: Read stock PC-generated v4 `IMG_TEX.BIN` (RGBA8) via our 64-bit stream. Isolates renderer bring-up from cooker bugs.
-- **Phase B (Shipping v1)**: Single self-contained PC-cooked **`IMG_TEX_VITA.BIN`** (`tools/cook/`), preserving v4 header, directories, overrides, probes, stamps, and source fingerprint (mismatched pack rejected loudly), replacing pixel payloads with per-texture format tags:
+- **Phase B (original proposal)**: Single self-contained PC-cooked **`IMG_TEX_VITA.BIN`** (`tools/cook/`), preserving v4 header, directories, overrides, probes, stamps, and source fingerprint (mismatched pack rejected loudly), replacing pixel payloads with per-texture format tags:
   1. `RGBA8`: UI, fonts, tiny textures, or textures failing quality threshold.
   2. `P8_ABGR` (64-byte aligned 256-entry RGBA palette, 1 B/texel lossless for PS2 CLUTs when ≤ 256 unique RGBA colours across all mip levels). **Gated by Spike 2 hardware fixture** (bilinear filtering across palette indices, mips, alpha, swizzle); falls through to BC1/BC3 if hardware filtering misbehaves.
   3. Swizzled `BC1` (opaque > 256 colours, 8 B / 4×4 block) via `sceGxmTextureInitSwizzled` ONLY (prior hardware tests proved linear BC fails with `0x805B0009`).
   4. Swizzled `BC3` / DXT5 (smooth alpha > 256 colours, 16 B / 4×4 block).
 
 ### 5.2 Data Paths, 64-bit I/O & PS-Button Suspend (`ENODEV`)
-User data root: `ux0:data/MikuPan/` (`game/` for user's US/EU `IMG_HD.BIN` + `IMG_BD.BIN` + `MOVIE*` or ISO, `IMG_TEX.BIN` / `IMG_TEX_VITA.BIN`, `saves/`, `config/startup.txt`, `mikupan.ini`, `logs/`). Application assets live in `app0:resources/` and `app0:shaders/`. All 8 desktop file dialogs (7 open + 1 save) are replaced by fixed `ux0:data/MikuPan/` discovery and an actionable RmlUi missing-data page.
+The standard installation keeps `IMG_HD.BIN`, `IMG_BD.BIN`, `IMG_TEX_EU.BIN` and the five EU movie directories under `ux0:data/MikuPan/`. Japanese voices also use `undub/` and `IMG_TEX_EU_UNDUB.BIN`. See the [data kit](../tools/vita_data/README.md) for preparation instructions. Application assets live in `app0:resources/` and `app0:shaders/`. All 8 desktop file dialogs (7 open + 1 save) are replaced by fixed `ux0:data/MikuPan/` discovery and an actionable RmlUi missing-data page.
 
 **Two-layer suspend & 64-bit I/O** (verified that `libSDL3.a` on Vita emits **no** suspend/resume lifecycle events and newlib `_lseek_r` calls 32-bit `sceIoLseek32`):
 1. **Layer 1 — Explicit 64-bit positional stream + Power Callback**:
@@ -219,13 +219,15 @@ One helper (`MikuPan_AtomicWriteFile`): write `name.tmp` + flush/fsync + close, 
 - **Hardware etiquette**: Reserve the shared console slot (`CONSOLE-SHARED-SLOT.md`) before any device action, restore/read-back owner state afterward, never reboot with USB plugged in, never trust Vita3K for timing, visibility buffers, P8/BC rendering, card I/O, or suspend.
 
 ### 6.2 Spike 1 — Representative Full-Engine Null Build, Boot & CPU Truth
-**Goal**: Link the real single-region US engine + real RmlUi + real private FFmpeg + SDL3 video + standalone GXM boot presenter against `mikupan_gpu_null.cpp`, prove ELF/BSS/RX/ILP32/suspend health, and measure real 444 MHz CPU tick cost.
+The original [Spike 1 measurements](S1-RESULTS.md) predate the EU-only port. The checks below apply to the current EU build.
+
+**Goal**: Link the real EU engine + real RmlUi + real private FFmpeg + SDL3 video + standalone GXM boot presenter against `mikupan_gpu_null.cpp`, prove ELF/BSS/RX/ILP32/suspend health, and measure real 444 MHz CPU tick cost.
 
 **Exit Gates**:
 - **Lane H (Host + Toolchain — no game data, no hardware)**:
   - `H1`: 280/280 retained engine TUs compile with `arm-vita-eabi-g++` using only the initial fork patches (`mikupan_sources.cmake`, `typedefs.h` ILP32/`mode(TI)`, `MIKUPAN_SINGLE_REGION` + host registry).
   - `H2`: RmlUi 6.2, cglm, spdlog, inipp, and private FFmpeg n8.1 (`mpeg1video`/`mpeg2video`/`mpegvideo`/`mpegps`) cross-build cleanly; `compile_commands.json` confirms `-O2 -fno-strict-aliasing -fwrapv`.
-  - `H3`: US ELF links with zero undefined symbols; SELF & VPK pack cleanly; zero `EngineEU` symbols; one `0x02000000` EE arena; zero forbidden SDL display/renderer imports; EU configure/compile regression passes.
+  - `H3`: The EU ELF links with zero undefined symbols. SELF and VPK packaging succeeds. Check for one `0x02000000` EE arena and zero forbidden SDL display or renderer imports.
   - `H4`: **BSS ≤ 45 MiB**, loaded **RX+RO ≤ 10 MiB** (hard stop 20 MiB), **RX-to-RW headroom ≥ 128 KiB**, zero `PT_LOAD` overlap in VELF.
   - `H5`: ILP32 contract tests (`Q_WORDDATA` lanes, `P_INT` / `ENE_WRK` / 4-enemy save block offsets, high-bit `0x81xxxxxx` pointers, `gs_alpha` FIX bits, 64-bit offsets) pass on host/cross-asserts + full ARM pointer-cast census completed.
   - `H6`: Host null build (with identical `imgui_stub.c`) reaches missing-data state and exits cleanly under ASan + UBSan.
@@ -238,8 +240,8 @@ One helper (`MikuPan_AtomicWriteFile`): write `name.tmp` + flush/fsync + close, 
   - `V5`: `boot_presenter.cpp` presents the CPU-filled orientation fixture right-side-up for 300 flips with zero GXM errors and logged pool deltas (`V5s`: optional 2-GXP triangle allowed pending into Spike 2).
   - `V6`: One synthetic MPEG-2 frame decodes on console with wall time logged.
   - `V7`: 120 s PS-button suspend/resume at missing-data screen succeeds (reopen count logged, presenter + pad + logging continue cleanly).
-- **Lane D (Reserved Vita + user-supplied US game data — does not block Spike 2, gates Spike 3 & frame pacing)**:
-  - `D1`: Real US `IMG_HD.BIN`/`IMG_BD.BIN` + host-baked v4 `IMG_TEX.BIN` validate; message entry, unchanged sector range, overridden entry, and texture owner hashes match host pre- and post-suspend.
+- **Lane D (Reserved Vita + user-supplied EU game data — does not block Spike 2, gates Spike 3 & frame pacing)**:
+  - `D1`: Real EU `IMG_HD.BIN`/`IMG_BD.BIN` + host-baked v4 `IMG_TEX_EU.BIN` validate; message entry, unchanged sector range, overridden entry, and texture owner hashes match host pre- and post-suspend.
   - `D2–D3`: 3,600 ticks at title/attract on Null backend; log unpaced 444 MHz CPU tick p50/p95/p99 (**≤ 8 ms p99** → 60 Hz candidate; **8–16 ms** → 30 Hz two-tick display; **> 16 ms** → stop & profile).
   - `D4–D6`: Host census CSV (one scripted minute incl. photo & save: readback counts by site, skinned vertices by type, draws/targets/textures), sequential/random card MB/s, and audio smoke (`audio=1`).
 

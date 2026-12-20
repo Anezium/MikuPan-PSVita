@@ -16,7 +16,12 @@
 #include <stdio.h>
 
 #define KEYCODE "BA"
+// Vita must scan the same album prefix that mc_exec.cpp writes.
+#ifdef MIKUPAN_SINGLE_REGION_EU
+#define PRODUCT_CODE "SLES-50821"
+#else
 #define PRODUCT_CODE "SLUS-20388"
+#endif
 #define ICON_SYS_FILE_SIZE 0x3c4
 #define ICON_OBJ_FILE_SIZE 0xf850
 #define ICON2_OBJ_FILE_SIZE 0x104b0

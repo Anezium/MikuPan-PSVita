@@ -1,4 +1,4 @@
-# The borderless EU LiveArea
+# Project Zero EU LiveArea (`PZEROEU01`)
 
 To get the blue Project Zero logo without the silver **Start** button,
 install the EU VPK **over your existing PZEROEU01 bubble** in VitaShell.
@@ -13,7 +13,9 @@ VitaShell installation above. After that, continue updating in the game.
 
 ## What the game does
 
-This feature is enabled only for the EU build with the borderless
+The Vita port supports only Project Zero EU. CMake looks for optional
+artwork in `eu/` under `MIKUPAN_VITA_LIVEAREA_DIR`. Without a complete
+set, the VPK uses the system bubble. Refresh requires the borderless
 `ad0` template, its background and its launch logo. The game verifies
 the three files against their build-time hashes, stages them in a new
 directory under its data folder and requests one synchronous replacement

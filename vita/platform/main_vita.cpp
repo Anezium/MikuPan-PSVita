@@ -44,74 +44,30 @@ unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
 unsigned int _pthread_stack_default_user = 128 * 1024;
 #endif
 
-static const MikuPanHost::Engine &GetCompiledEngine(void)
-{
-#if defined(MIKUPAN_SINGLE_REGION_EU)
-    return MikuPanHost::GetEuEngine();
-#else
-    return MikuPanHost::GetUsEngine();
-#endif
-}
-
-enum class BootDataProblem { None, MissingGame, WrongRegion, TexturePack };
-
-struct BootRegion
-{
-    const char *code;
-    const char *disc_id;
-    const char *title;
-    const char *disc_title;
-    const char *pack;
-    const char *undub_pack;
-    int archive_entries;
-    int message_entry;
-};
-
-static const BootRegion &GetBootRegion(MikuPanHost::Region region)
-{
-    // Archive counts and message entries come from fnameee.h and enums.h.
-    static constexpr BootRegion eu = {"EU", "SLES-50821", "PROJECT ZERO", "Project Zero",
-                                      "IMG_TEX_EU.BIN", "IMG_TEX_EU_UNDUB.BIN", 2169, 40};
-    static constexpr BootRegion us = {"US", "SLUS-20388", "FATAL FRAME", "Fatal Frame",
-                                      "IMG_TEX.BIN", "IMG_TEX_UNDUB.BIN", 1897, 20};
-    return region == MikuPanHost::Region::EU ? eu : us;
-}
+enum class BootDataProblem { None, MissingGame, TexturePack };
 
 struct BootMessage
 {
     const char *lines[8];
     int count = 0;
-    char details[2][57];
 
-    BootMessage(BootDataProblem problem, const BootRegion &required, const BootRegion &found)
+    explicit BootMessage(BootDataProblem problem)
     {
-        lines[count++] = required.title;
+        lines[count++] = "PROJECT ZERO";
         lines[count++] = "";
-        if (problem == BootDataProblem::WrongRegion)
+        if (problem == BootDataProblem::TexturePack)
         {
-            snprintf(details[0], sizeof(details[0]), "Found %s data (%s).", found.code, found.disc_id);
-            snprintf(details[1], sizeof(details[1]), "This build needs the %s disc (%s).",
-                     required.code, required.disc_id);
-            lines[count++] = details[0];
-            lines[count++] = details[1];
-        }
-        else if (problem == BootDataProblem::TexturePack)
-        {
-            snprintf(details[0], sizeof(details[0]), "%s is missing or does not match", required.pack);
-            lines[count++] = details[0];
+            lines[count++] = "IMG_TEX_EU.BIN is missing or does not match";
             lines[count++] = "your game data.";
             lines[count++] = "Bake it on PC and copy it to ux0:data/MikuPan/";
             lines[count++] = "(see the README).";
         }
         else
         {
-            snprintf(details[0], sizeof(details[0]), "%s disc (%s) to ux0:data/MikuPan/",
-                     required.disc_title, required.disc_id);
-            snprintf(details[1], sizeof(details[1]), "and add %s (see the README).", required.pack);
-            lines[count++] = "Game data not found.";
+            lines[count++] = "Missing or incompatible game data.";
             lines[count++] = "Copy IMG_HD.BIN and IMG_BD.BIN from your own";
-            lines[count++] = details[0];
-            lines[count++] = details[1];
+            lines[count++] = "Project Zero EU disc (SLES-50821) to ux0:data/MikuPan/";
+            lines[count++] = "and add IMG_TEX_EU.BIN (see the README).";
         }
         lines[count++] = "";
         lines[count++] = "Press X or START to exit.";
@@ -141,39 +97,6 @@ struct BootArchiveEntry
 };
 static_assert(sizeof(BootArchiveEntry) == 8);
 
-static bool HasOtherRegionData(const BootRegion &other)
-{
-    // A single-region engine rejects the other release in find_game_data().
-    // Recognize it here for the error screen only, without selecting it.
-    const auto index = OpenArchive("IMG_HD.BIN");
-    const auto archive = OpenArchive("IMG_BD.BIN");
-    const size_t index_size = other.archive_entries * sizeof(BootArchiveEntry);
-    if (!index || !archive || SDL_GetIOSize(index.get()) != int64_t(index_size))
-        return false;
-    const int64_t archive_size = SDL_GetIOSize(archive.get());
-    std::vector<BootArchiveEntry> entries(other.archive_entries);
-    if (archive_size <= 0 || !ReadBootData(index.get(), 0, entries.data(), index_size))
-        return false;
-    for (const auto &entry : entries)
-    {
-        if (entry.Offset() + entry.size > uint64_t(archive_size))
-            return false;
-    }
-
-    // As in CheckGameData, check the message bank to reject mismatched archives.
-    const auto &message = entries[other.message_entry];
-    uint32_t offsets[512 / sizeof(uint32_t)];
-    uint32_t table_size;
-    if (message.size < sizeof(table_size) ||
-        !ReadBootData(archive.get(), message.Offset(), &table_size, sizeof(table_size)) ||
-        table_size < 200 || table_size > sizeof(offsets) || table_size > message.size ||
-        table_size % sizeof(uint32_t) != 0 ||
-        !ReadBootData(archive.get(), message.Offset(), offsets, table_size))
-        return false;
-    return std::all_of(offsets, offsets + table_size / sizeof(uint32_t),
-                       [&](uint32_t offset) { return offset >= table_size && offset <= message.size; });
-}
-
 static std::string FindBootPack(const char *name)
 {
     // Preserve the loader's preference for the root pack over game/.
@@ -185,11 +108,11 @@ static std::string FindBootPack(const char *name)
     return std::filesystem::is_regular_file(path, ec) ? path : std::string();
 }
 
-static bool HasMatchingBaseTexturePack(const BootRegion &region, int entry_count)
+static bool HasMatchingBaseTexturePack(int entry_count)
 {
     using namespace MIKUPAN_NAMESPACE::MikuPanBake;
 
-    const std::string path = FindBootPack(region.pack);
+    const std::string path = FindBootPack("IMG_TEX_EU.BIN");
     const BootStream pack(path.empty() ? nullptr : SDL_IOFromFile(path.c_str(), "rb"), SDL_CloseIO);
     const int64_t pack_size = pack ? SDL_GetIOSize(pack.get()) : -1;
     PackHeader header{};
@@ -306,11 +229,11 @@ static bool HasVitaJapaneseDisc()
     return reject("path must be directly inside undub/ or jp/");
 }
 
-static bool HasMatchingTexturePack(const BootRegion &region, int entry_count)
+static bool HasMatchingTexturePack(int entry_count)
 {
-    return HasMatchingBaseTexturePack(region, entry_count) ||
+    return HasMatchingBaseTexturePack(entry_count) ||
            (MIKUPAN_NAMESPACE::mikupan_configuration.undub_enabled &&
-            !FindBootPack(region.undub_pack).empty() && HasVitaJapaneseDisc());
+            !FindBootPack("IMG_TEX_EU_UNDUB.BIN").empty() && HasVitaJapaneseDisc());
 }
 #endif
 
@@ -375,12 +298,10 @@ static void ProbeStorageAndCardSpeed(int run_read_benchmark)
 
     /* Measure sequential card read throughput & > 2 GiB seek if an archive/ISO exists. */
     const char *candidates[] = {
-        "ux0:data/MikuPan/game/Fatal Frame (USA).iso",
+        "ux0:data/MikuPan/game/Project Zero (Europe).iso",
         "ux0:data/MikuPan/IMG_BD.BIN",
         "ux0:data/MikuPan/game/IMG_BD.BIN",
-        "ux0:data/MikuPan/IMG_TEX.BIN",
         "ux0:data/MikuPan/IMG_TEX_EU.BIN",
-        "ux0:data/MikuPan/game/IMG_TEX.BIN",
         "ux0:data/MikuPan/game/IMG_TEX_EU.BIN",
     };
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i)
@@ -533,44 +454,27 @@ int main(int argc, char **argv)
 
     SDL_Window *window = nullptr;
 #ifdef __vita__
-    window = SDL_CreateWindow("Fatal Frame Vita", 960, 544, 0);
+    window = SDL_CreateWindow("Project Zero", 960, 544, 0);
     MikuPan_DiagLog("SDL_CreateWindow -> %p", (void *)window);
 #endif
 
     MikuPan_DiagMarker("fs_probe");
     ProbeStorageAndCardSpeed(cfg.run_storage_probe);
-    const MikuPanHost::Engine &engine = GetCompiledEngine();
-    MikuPan_DiagLog("Compiled engine: region=%s file_count=%d message_file=%d base_dir=%s",
-                    engine.region == MikuPanHost::Region::EU ? "EU" : "US",
+    const MikuPanHost::Engine &engine = MikuPanHost::GetEuEngine();
+    MikuPan_DiagLog("Compiled engine: region=EU file_count=%d message_file=%d base_dir=%s",
                     engine.file_count(), engine.message_file, engine.base_directory());
 
     MikuPanHost::Region found_region = engine.region;
-    bool has_data = engine.find_game_data(&found_region);
-#ifdef __vita__
-    if (!has_data)
-    {
-        const auto other = engine.region == MikuPanHost::Region::EU ? MikuPanHost::Region::US
-                                                                    : MikuPanHost::Region::EU;
-        if (HasOtherRegionData(GetBootRegion(other)))
-        {
-            has_data = true;
-            found_region = other;
-        }
-    }
-#endif
-    const BootRegion &required = GetBootRegion(engine.region);
-    const BootRegion &found = GetBootRegion(found_region);
-    MikuPan_DiagLog("find_game_data -> %d (region=%s)",
-                    has_data ? 1 : 0, found.code);
+    const bool has_data = engine.find_game_data(&found_region) && found_region == engine.region;
+    MikuPan_DiagLog("find_game_data -> %d (region=EU)", has_data ? 1 : 0);
 
-    BootDataProblem boot_problem = !has_data ? BootDataProblem::MissingGame
-        : found_region != engine.region ? BootDataProblem::WrongRegion : BootDataProblem::None;
+    BootDataProblem boot_problem = has_data ? BootDataProblem::None : BootDataProblem::MissingGame;
     bool late_texture_failure = false;
 #ifdef __vita__
     if (boot_problem == BootDataProblem::None)
     {
         MikuPan_DiagMarker("texture_pack_preflight");
-        if (!HasMatchingTexturePack(required, engine.file_count()))
+        if (!HasMatchingTexturePack(engine.file_count()))
             boot_problem = BootDataProblem::TexturePack;
     }
 #endif
@@ -822,7 +726,7 @@ int main(int argc, char **argv)
     }
     if (boot_problem != BootDataProblem::None)
     {
-        const BootMessage message(boot_problem, required, found);
+        const BootMessage message(boot_problem);
         for (int i = 0; i < message.count; ++i)
         {
             if (message.lines[i][0] != '\0')

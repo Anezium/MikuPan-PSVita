@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Offline content checks and shader packaging for the two MikuPan Vita packages.
+"""Offline content checks and shader packaging for the Project Zero EU Vita package.
 
-Example: python3 tools/audit_vita_release.py --root . --eu foo.vpk --us bar.vpk
+Example: python3 tools/audit_vita_release.py --root . --eu foo.vpk
 Accept a build directory with MikuPanVita.vpk or the VPK itself.
 Use --release-dir for the single EU VPK prepared for the in-game updater.
 An optional --previous PATH can be repeated to compare older bubble IDs.
@@ -44,10 +44,10 @@ movie_yuv_f postprocess_grade_f""".split()
 FONTS = ["C059-Roman.ttf", "URW Chancery L Medium Italic U.ttf", "LICENSE", "COPYING",
          "FONT-SOURCES.txt", "URW-Chancery-L-COPYING", "URW-Chancery-L-LICENSE"]
 SFO = "sce_sys/param.sfo"
-EXPECTED = {"EU": ("PZEROEU01", "Project Zero"), "US": ("FFVSUS001", "Fatal Frame Vita US")}
+TITLE_ID = "PZEROEU01"
+TITLE = "Project Zero"
 SUBTITLES = "resources/text/english_subtitles.po"
-# V29 and BD7 have identical EU presentation files. The US package used
-# the system bubble. The images are supplied separately from the source.
+# The approved EU images are supplied separately from the source.
 LIVEAREA = {
     "sce_sys/icon0.png": "0d73158e3350b0190134b99d6adb75abc4a86ff1329c6d81f91c9bf8f62071b1",
     "sce_sys/livearea/contents/bg.png": "a1ee848f80b4d247bceb4e1dc563d4d24b06602807445a520ecfc7f926c7fa9e",
@@ -61,7 +61,7 @@ EU_VERSION = "01.21"
 TEXT_INSTALLER_VERSIONS = {"01.21", "01.22", "01.23"}
 
 
-def allowed(region):
+def allowed():
     files = {"eboot.bin", SFO, "resources/mikupan.png"}
     files.update("shaders/" + name + ".gxp" for name in SHADERS)
     files.update("resources/fonts/" + name for name in FONTS)
@@ -72,9 +72,8 @@ def allowed(region):
                  for page in "title data_setup options mode_select save_load save_point".split()
                  for ext in ("rml", "rcss"))
     files.add("resources/rml/message_box.rcss")
-    if region == "EU":
-        files.add(SUBTITLES)
-        files.update(LIVEAREA)
+    files.add(SUBTITLES)
+    files.update(LIVEAREA)
     return files
 
 
@@ -169,12 +168,12 @@ def path_hits(blob):
     return sorted({re.split(rb"[\\/]", match)[-1].decode("ascii", "replace") for match in HOST_PATH.findall(blob)})
 
 
-def check_names(names, region):
+def check_names(names):
     names = list(names)
     counts = collections.Counter(name.casefold() for name in names)
     errors = ["duplicate " + key for key, n in counts.items() if n > 1]
-    errors += ["unexpected " + name for name in sorted(set(names) - allowed(region))]
-    errors += ["missing " + name for name in sorted(allowed(region) - set(names))]
+    errors += ["unexpected " + name for name in sorted(set(names) - allowed())]
+    errors += ["missing " + name for name in sorted(allowed() - set(names))]
     return errors
 
 
@@ -199,7 +198,7 @@ def jp_windows(root):
     return b"".join(struct.pack("<II", int(a), int(b)) for a, b in cues)
 
 
-def inspect(path, region, root, version, previous, private_qa=False, with_japanese_text=False):
+def inspect(path, root, version, previous, private_qa=False, with_japanese_text=False):
     import embed_japanese_text as seed
     path = vpk_path(path)
     errors = []
@@ -208,7 +207,7 @@ def inspect(path, region, root, version, previous, private_qa=False, with_japane
     result = {"sha256": file_hash(path.read_bytes()), "bytes": path.stat().st_size,
               "members": members, "errors": errors, "segments": segments}
     with zipfile.ZipFile(path) as archive:
-        errors.extend(check_names(archive.namelist(), region))
+        errors.extend(check_names(archive.namelist()))
         result["files"] = len(archive.infolist())
         result["unpacked_bytes"] = sum(rec.file_size for rec in archive.infolist())
         require(result["unpacked_bytes"] < MAX_BYTES, "unexpected VPK size")
@@ -221,18 +220,17 @@ def inspect(path, region, root, version, previous, private_qa=False, with_japane
             members[name] = {"sha256": digest, "bytes": len(payload)}
             if rec.comment or stat.S_ISLNK(rec.external_attr >> 16):
                 errors.append("unexpected metadata " + name)
-            if name not in allowed(region):
+            if name not in allowed():
                 continue
             if name == SFO:
                 result["sfo"] = fields = parse_sfo(payload)
-                exp_id, title = EXPECTED[region]
-                for key, target in (("TITLE_ID", exp_id), ("TITLE", title), ("APP_VER", version), ("ATTRIBUTE2", 12)):
+                for key, target in (("TITLE_ID", TITLE_ID), ("TITLE", TITLE), ("APP_VER", version), ("ATTRIBUTE2", 12)):
                     if fields.get(key) != target:
                         errors.append("unexpected " + key)
                 result["older_bubbles_with_same_id"] = [
                     prev for prev in previous if prev["title_id"] == fields["TITLE_ID"]]
             elif name == "eboot.bin":
-                timing = jp_windows(root) if region == "EU" else None
+                timing = jp_windows(root)
                 has_experimental = False
                 qa_controls = {b"One-shot ghosts\0", b"qa_one_shot\0", b"qa_diary\0",
                                b"qa_protect_hp\0", b"qa_keep_film\0"}
@@ -248,7 +246,7 @@ def inspect(path, region, root, version, previous, private_qa=False, with_japane
                             errors.append("invalid embedded Japanese text")
                     missing = {n: data for n, data in missing.items() if data not in body}
                     found = path_hits(body)
-                    if timing and timing in body:
+                    if timing in body:
                         result["japanese_subtitle_windows"] = len(timing) // 8
                         result["japanese_subtitle_sha256"] = file_hash(timing)
                     has_experimental |= b"60 FPS (Experimental)\0" in body
@@ -261,7 +259,7 @@ def inspect(path, region, root, version, previous, private_qa=False, with_japane
                 if seeds != int(with_japanese_text):
                     errors.append("expected exactly one verified Japanese text payload" if with_japanese_text
                                   else "unexpected embedded Japanese text")
-                if timing and "japanese_subtitle_windows" not in result:
+                if "japanese_subtitle_windows" not in result:
                     errors.append("JP subtitle timings missing or stale in EU executable")
                 if not has_experimental:
                     errors.append("experimental frame-rate option missing")
@@ -285,20 +283,12 @@ def inspect(path, region, root, version, previous, private_qa=False, with_japane
     return result
 
 
-def compare(pair):
-    eu, us = pair["EU"]["members"], pair["US"]["members"]
-    common = set(eu) & set(us)
-    independent = common - {"eboot.bin", SFO}
-    return ["region-independent contents differ " + n for n in sorted(independent) if eu[n] != us[n]]
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--eu", type=Path)
-    parser.add_argument("--us", type=Path)
     parser.add_argument("--previous", action="append", type=Path, default=[])
-    parser.add_argument("--version", help="expected APP_VER (defaults to the current region build)")
+    parser.add_argument("--version", help="expected APP_VER (defaults to the current EU build)")
     parser.add_argument("--update-list", type=Path, help="generate the legacy EU update allowlist")
     parser.add_argument("--list-embedded-shaders", action="store_true", help="print CMake shader dependencies")
     parser.add_argument("--embed-shaders", type=Path, help="write the GXM embedded program table")
@@ -310,7 +300,7 @@ def main():
                         help="audit the only EU release VPK and enforce the installer policy for its version")
     args = parser.parse_args()
     if args.release_dir is not None:
-        if (args.eu or args.us or args.private_qa or args.with_japanese_text or args.update_list
+        if (args.eu or args.private_qa or args.with_japanese_text or args.update_list
                 or args.list_embedded_shaders or args.embed_shaders):
             parser.error("--release-dir requires a standalone EU release audit")
         args.eu = release_vpk(args.release_dir)
@@ -322,29 +312,20 @@ def main():
         embed_shaders(args.root, args.embed_shaders)
         return 0
     if args.update_list:
-        order = sorted(allowed("EU") - {"eboot.bin", SFO}) + [SFO, "eboot.bin"]
+        order = sorted(allowed() - {"eboot.bin", SFO}) + [SFO, "eboot.bin"]
         args.update_list.write_text("".join(json.dumps(name) + ",\n" for name in order), encoding="utf-8")
         return 0
-    if args.private_qa and (args.us or not args.eu):
-        parser.error("--private-qa requires an EU-only audit")
-    if args.with_japanese_text and (args.us or not args.eu):
-        parser.error("--with-japanese-text requires an EU-only audit")
-    packages = {}
-    if not (args.eu or args.us):
-        parser.error("supply at least one of --eu or --us")
+    if not args.eu:
+        parser.error("supply --eu or --release-dir")
     older = []
     for path in args.previous:
         with zipfile.ZipFile(vpk_path(path)) as pkg:
             fields = parse_sfo(pkg.read(SFO))
         older.append({"file": path.name, "title_id": fields["TITLE_ID"], "app_ver": fields["APP_VER"]})
-    for region, file in (("EU", args.eu), ("US", args.us)):
-        if file:
-            packages[region] = inspect(file, region, args.root,
-                                       args.version or (EU_VERSION if region == "EU" else "01.00"),
-                                       older, args.private_qa, args.with_japanese_text)
-    issues = compare(packages) if len(packages) == 2 else []
-    print(json.dumps({"packages": packages, "pair_errors": issues}, sort_keys=True, indent=2))
-    return int(bool(issues or any(pkg["errors"] for pkg in packages.values())))
+    package = inspect(args.eu, args.root, args.version or EU_VERSION, older,
+                      args.private_qa, args.with_japanese_text)
+    print(json.dumps({"packages": {"EU": package}}, sort_keys=True, indent=2))
+    return int(bool(package["errors"]))
 
 
 if __name__ == "__main__":

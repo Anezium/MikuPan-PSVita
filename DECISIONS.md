@@ -1,5 +1,9 @@
 # Decisions
 
+## 2026-12-20 — Project Zero EU only
+
+The Vita build, updater and data kit target `PZEROEU01` and the European disc `SLES-50821`. Earlier entries record prototype measurements. See [REBUILD.md](REBUILD.md) for current build instructions.
+
 ## 2026-12-05 — Spike 1 Lane D (Real US ISO + 444 MHz CPU Truth) PASS
 
 - **Decision**: Spike 1 is **COMPLETE (Lanes H, V, D ALL PASS)**. Proceed directly to **Spike 2 (Direct `sceGxm` 3D Renderer + Offline `.gxp` Shaders)**. Target **30 Hz (`33.33 ms`)** initial presentation cadence until CPU profiling reduces the measured `19.44 ms` p50 3D tick time.
@@ -32,7 +36,7 @@
 
 - **Decision**: Freeze the PS Vita architecture in [docs/01-architecture.md](docs/01-architecture.md) and begin **Spike 1 (Representative Full-Engine Null Build, Boot & CPU Truth)** before implementing the 3D renderer.
 - **Key architectural calls** (verified directly against `Mikompilation/MikuPan@da82a39`, `VitaSDK` arm-vita-eabi-gcc 15.2.0, and prior Vita port receipts):
-  1. **Repo & License**: Pin our `MikuPan` fork as submodule `engine/MikuPan` (≤ 15 desktop-safe upstreamable patches); keep all Vita platform/renderer/tooling files in this port repo under `vita/` and `tools/`. Single-region SELF (`-DMIKUPAN_REGION=US|EU`, US first). License is **AGPL-3.0** (exact matching source accompanies every VPK).
+  1. **Repo & License**: Pin our `MikuPan` fork as submodule `engine/MikuPan` (≤ 15 desktop-safe upstreamable patches); keep all Vita platform/renderer/tooling files in this port repo under `vita/` and `tools/`. The original prototype used a single-region SELF. License is **AGPL-3.0** (exact matching source accompanies every VPK).
   2. **Graphics (`sceGxm`, no `vitaGL`)**: Direct `sceGxm` behind `mikupan_gpu.h` with offline `.gxp` shaders (AMR VitaShaRK offline tool; `.cg` + `.gxp` + `manifest.json` committed, never Sony compiler binaries). `640×448` internal, 1× MSAA initially, per-vertex lighting (`lighting_mode = 1`), static opaque (no `discard`) vs cutout split, `ApplyPs2SceneTone` kept in mesh fragment stage (`TONE0`/`TONE1`), `BOUNDING_BOX` kept for occlusion, `MikuPan_GPUReadTextureR8` dropped.
   3. **Readbacks**: `sceGxmSetVisibilityBuffer` as primary Camera Obscura occlusion (zero extra scene / depth store; hardware fixture in Spike 2), bounded async colour-marker pass as fallback. Unified 5-class `MikuPan_GPUReadback` contract covering two-step shutter (`EXACT`), generation-keyed `0x2d00` photo screen (`RETAINED`), pre-menu save thumbnail (`PREVIOUS_FRAME`), and `effect_sub.cpp` feedback sites (`EXACT` until host census proves `GPU_COPY`).
   4. **Memory, BSS & ELF**: Test-compiling all 280 US engine TUs measured **92.1 MiB static BSS** per region (`2.73 MiB` `.text`, `1.0 MiB` `.data`). Eliminating the 44 MiB desktop mesh staging arrays (`mikupan_mesh_render.cpp`) and 4 MiB shadow debug buffer (`mikupan_shadow.cpp`) brings BSS to **≤ 45 MiB**. Unified budget (`ATTRIBUTE2=12`): **241 MiB target / 324 MiB ceiling** main RAM (≥ 24 MiB free runtime gate), **68 MiB target / 96 MiB ceiling** CDRAM (≥ 16 MiB free gate), **≥ 128 KiB** RX-to-RW ELF headroom with computed `.init_array` pin and `--gc-sections`, `-O2 -fno-strict-aliasing -fwrapv`.

@@ -1,5 +1,6 @@
 # Project Zero updates on PS Vita
 
+The Vita updater accepts only Project Zero EU packages for `PZEROEU01`.
 The first build with this feature is v1.1.0 Beta (Vita version 01.10).
 The original v1.00 Beta needs a manual VPK upgrade. Keep the existing
 `PZEROEU01` bubble and install the new VPK over it with VitaShell.

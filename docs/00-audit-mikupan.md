@@ -45,19 +45,19 @@ Upstream audited: `https://github.com/Mikompilation/MikuPan` (shallow clone of `
    - **Action**: normalize pointer-to-int conversions through `uintptr_t` and audit `P_INT`.
 4. **Dual-engine static link = 2 × 32 MB BSS (`CMakeLists.txt:469-470`, `mikupan_memory.cpp:15`)**
    - Upstream links both `MikuPanUS` and `MikuPanEU` statically into one executable, allocating `ps2_virtual_ram[32 MB]` twice (64 MB static BSS) plus duplicated code/data tables.
-   - **Action**: build single-region targets on Vita (or allocate `ps2_virtual_ram` dynamically only for the active region).
+   - **Action**: link only `MikuPanEU` for Project Zero on Vita (`PZEROEU01`).
 
 ## 4. Audio, FMV video, assets & build notes
 
 - **Audio**: `SDL_OpenAudioDevice` + `SDL_AudioStream` (`sdk/sce/libsd.cpp`, `src/iop/se/voice.cpp`, `src/graphics/mov/movie.cpp`) with custom PS2 ADPCM and movie audio decoders → works via SDL3 on Vita.
 - **Video FMV (MPEG-2 / PSS)**: `src/mikupan/av/mikupan_video_decoder.cpp` uses trimmed FFmpeg (`mpeg1video`/`mpeg2video` + MPEG-PS demux + `swscale` → RGBA). If CPU `sws_scale` is tight at 444 MHz, convert YUV420P → RGB in a fragment shader.
-- **Texture baking (`IMG_TEX.BIN`)**: runs in a `std::thread` (`mikupan_bake.cpp`) on first boot from `IMG_HD.BIN`/`IMG_BD.BIN` or `.iso`. Validate peak RAM on Vita and allow pre-baked `IMG_TEX.BIN` transfer from PC.
+- **Texture baking (`IMG_TEX.BIN`)**: runs in a `std::thread` (`mikupan_bake.cpp`) on first boot from `IMG_HD.BIN`/`IMG_BD.BIN` or `.iso`. The Vita data kit bakes `IMG_TEX_EU.BIN` on the PC.
 - **File dialogs**: 7 calls to `SDL_ShowOpenFileDialog` / `SDL_ShowOpenFolderDialog` → replace on Vita with fixed `ux0:data/MikuPan/` discovery.
 - **Release optimization**: upstream README warns of Release-build issues on PC → test `-O2 -fno-strict-aliasing -fwrapv` early on Vita.
 
 ## 5. Recommended Spike 1 plan
 
-1. Fork/pin `Mikompilation/MikuPan` and add a VitaSDK CMake toolchain configuration (single-region US, ImGui disabled, `MIKUPAN_COMPILE_SHADERS=OFF`).
+1. Fork/pin `Mikompilation/MikuPan` and add a VitaSDK CMake toolchain configuration (EU only, ImGui disabled, `MIKUPAN_COMPILE_SHADERS=OFF`).
 2. Fix 32-bit types/casts (`u_long`, `u_long128`, `P_INT`, `uintptr_t`) and stub `mikupan_gpu.cpp` to confirm clean compilation, link, ELF size, and boot logs on real Vita hardware.
 3. Implement `mikupan_gpu_vita.cpp` on `vitaGL` incrementally:
    - Stage A: clear + 2D sprites + RmlUi menus.

@@ -92,7 +92,8 @@ static void heat_sequences() {
         for (int mode : {2, 0, 1, 3, 4, 5, 0, 2, 2, 0, 5, -1, 6, 7, 2}) {
             for (int bw : {0, 1, 0}) {
                 setup_heat(mode, bw);
-                const string normal = (mode == 3 || mode == 2) && !bw ? special(mode) : base;
+                const string normal = (mode == 6 || mode == 7) ? "heat_ghost_f" :
+                    (mode == 3 || mode == 2 || mode == 5) && !bw ? special(mode) : base;
                 verify_heat(normal);
                 g_bound_tex[0] = 2;
                 g_uniforms.uFramebufferUvScale[1] = 0.22f + repeat;

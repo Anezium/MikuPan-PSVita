@@ -124,6 +124,7 @@ static const ShaderSpec kShaders[] = {
     {"sprite_fast_f",        SHARK_FRAGMENT_SHADER},
     {"sprite_f",             SHARK_FRAGMENT_SHADER},
     {"sprite_alpha_f",       SHARK_FRAGMENT_SHADER},
+    {"heat_ghost_f",         SHARK_FRAGMENT_SHADER},
     {"heat_haze_f",          SHARK_FRAGMENT_SHADER},
     {"finder_blur_f",        SHARK_FRAGMENT_SHADER},
     {"finder_blur_prefilter_f", SHARK_FRAGMENT_SHADER},

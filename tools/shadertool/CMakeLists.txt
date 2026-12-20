@@ -18,7 +18,7 @@ vita_create_self(eboot.bin ffv_shadertool UNSAFE)
 set(SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../vita/shaders")
 set(SHADER_FILES
   clear_v clear_f
-  sprite_v sprite_fast_f sprite_f sprite_alpha_f heat_haze_f finder_blur_f
+  sprite_v sprite_fast_f sprite_f sprite_alpha_f heat_haze_f heat_ghost_f finder_blur_f
   finder_blur_prefilter_f finder_blur_composite_f finder_dither_boost_f
   untex_v untex_f
   bbox_v

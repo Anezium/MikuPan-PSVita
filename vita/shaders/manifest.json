@@ -36,10 +36,16 @@
       "gxp_bytes": 372,
       "discard": true
     },
+    "heat_ghost_f": {
+      "cg_sha256": "404d31b819e0e7cf4f3c4fdf8a1975a48363f652d88ed8ca8a14bd1476652d7f",
+      "gxp_sha256": "2b6ea13da961193b177be3496f85cc4ce9d00cbcaf621d141d28020b2bcc3c4c",
+      "gxp_bytes": 1060,
+      "discard": true
+    },
     "heat_haze_f": {
-      "cg_sha256": "b4fd8b1e54aec1dddd25f29b6153ce1acc7820c4ba1ba221e8544f56103552ce",
-      "gxp_sha256": "e1e04c560a1b41f1e28736649ae39e28564cd9708588d1269566f1931559db63",
-      "gxp_bytes": 2032,
+      "cg_sha256": "99b2113d4598a649f2d86f40b7d6f745366f0ea29703f7f08c3503861dc802fa",
+      "gxp_sha256": "42f14a1e15db2b5cbcb1f435f89b8c7ce18055253794fb4a8ab7667aea00f700",
+      "gxp_bytes": 1440,
       "discard": true
     },
     "finder_blur_f": {

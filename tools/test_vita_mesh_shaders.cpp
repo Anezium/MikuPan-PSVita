@@ -784,6 +784,8 @@ static void strided_sprites() {
     mock_strided = nullptr;
 }
 
+#include "test_vita_screen_copy.h"
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     const string suite = argv[1];
@@ -807,9 +809,14 @@ int main(int argc, char **argv) {
         else if (suite == "programs") program_failures();
         else if (suite == "uniforms") uniform_failures();
         else if (suite == "effects") testEffects();
+        else if (suite == "screen") screen::test();
         else return 2;
     }
     reset();
+    if (suite == "screen") {
+        printf("%u screen-copy draws with direct and SDK uniform uploads\n", thermal_draws);
+        return 0;
+    }
     if (suite == "effects") {
         printf("%u heat draws, %u postprocess draws, %u uploads, %u injected faults\n",
                thermal_draws, postDraws, thermal_uniforms, thermal_faults + postFaults);

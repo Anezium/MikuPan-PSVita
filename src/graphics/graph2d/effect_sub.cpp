@@ -2928,10 +2928,12 @@ void SetTexDirect(SPRITE_DATA *sd, int atype, bool use_previous_frame)
     const bool native_screen_copy = EffectSubIsLiveFramebufferTexture(mikupan_texture_load);
     const float texture_w = (float)(1 << mikupan_texture_load->TW);
     const float texture_h = (float)(1 << mikupan_texture_load->TH);
-    const float source_w = native_screen_copy ? float(SCR_WIDTH) : texture_w;
-    const float source_h = native_screen_copy ? float(SCR_HEIGHT) : texture_h;
-    const float u[2] = {0.5f / source_w, ((float)tw / 16.0f - 0.5f) / source_w};
-    const float v[2] = {0.5f / source_h, ((float)th / 16.0f - 0.5f) / source_h};
+    // Only the GS texture needs the packet's half-texel inset. The
+    // native copy is the whole scene, without 1024 x 256 page padding.
+    const float u[2] = {native_screen_copy ? 0.0f : 0.5f / texture_w,
+                        native_screen_copy ? 1.0f : (tw / 16.0f - 0.5f) / texture_w};
+    const float v[2] = {native_screen_copy ? 0.0f : 0.5f / texture_h,
+                        native_screen_copy ? 1.0f : (th / 16.0f - 0.5f) / texture_h};
     constexpr int corner_order[] = {0, 2, 1, 3};
     float vertices[4][12];
 
@@ -3017,20 +3019,20 @@ void DrawDepthFocus(float near_depth, float far_depth)
 
     float half_w, half_h;
     MikuPan_GetFullScreenHalfExtent(&half_w, &half_h);
-    constexpr float u_inset = 0.5f / SCR_WIDTH;
-    constexpr float v_inset = 0.5f / SCR_HEIGHT;
+    // Respect each pass's vertex alpha. FIX=0x80 would replace both
+    // masks with 1 in MikuPan_ScreenCopyBlendForHeatHaze.
     constexpr u_long gs_alpha = SCE_GS_SET_ALPHA_1(
-        SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD, SCE_GS_ALPHA_FIX, SCE_GS_ALPHA_CD, 0x80);
+        SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD, SCE_GS_ALPHA_AS, SCE_GS_ALPHA_CD, 0);
 
     float quad[4][12];
     EffectSubWriteNativeScreenCopyVertex(
-        quad[0], u_inset, v_inset, -half_w - 0.5f, -half_h, far_depth, 0x80, 0x80, 0x80, 0x40);
+        quad[0], 0.0f, 0.0f, -half_w - 0.5f, -half_h, far_depth, 0x80, 0x80, 0x80, 0x40);
     EffectSubWriteNativeScreenCopyVertex(
-        quad[1], 1.0f - u_inset, v_inset, half_w - 0.5f, -half_h, far_depth, 0x80, 0x80, 0x80, 0x40);
+        quad[1], 1.0f, 0.0f, half_w - 0.5f, -half_h, far_depth, 0x80, 0x80, 0x80, 0x40);
     EffectSubWriteNativeScreenCopyVertex(
-        quad[2], u_inset, 1.0f - v_inset, -half_w - 0.5f, half_h, far_depth, 0x80, 0x80, 0x80, 0x40);
+        quad[2], 0.0f, 1.0f, -half_w - 0.5f, half_h, far_depth, 0x80, 0x80, 0x80, 0x40);
     EffectSubWriteNativeScreenCopyVertex(
-        quad[3], 1.0f - u_inset, 1.0f - v_inset, half_w - 0.5f, half_h, far_depth, 0x80, 0x80, 0x80, 0x40);
+        quad[3], 1.0f, 1.0f, half_w - 0.5f, half_h, far_depth, 0x80, 0x80, 0x80, 0x40);
 
     // The GS copied the scene once, then drew both shifted quads without writing depth.
     if (EffectSubRenderNativeScreenCopyQuadGSAlpha(&source, quad, MIKUPAN_DEPTH_LEQUAL, gs_alpha))

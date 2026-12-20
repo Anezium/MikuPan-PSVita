@@ -1,0 +1,38 @@
+// Filter a 640 x 224 field in its 1024 x 256 GS backing texture.
+// Keep coordinates in float even when the scene resolution is reduced.
+half4 main(
+    float4 vWpos : WPOS,
+    float2 vUV : TEXCOORD0,
+    float2 vDstUV : TEXCOORD1,
+    half4 vColor : TEXCOORD2,
+    uniform sampler2D uTexture,
+    uniform float4 uRenderSize,
+    uniform float4 uFramebufferUvScale,
+    uniform float4 uFlags2)
+{
+    half mask = saturate(vColor.a);
+    if (mask <= 0.004h)
+        discard;
+
+    float2 stepUV = uFramebufferUvScale.xy / float2(1024.0f, 256.0f);
+    float2 crossUV = float2(stepUV.x, -stepUV.y);
+    half3 sum = 4.0h * (half3)tex2D(uTexture, saturate(vUV)).rgb;
+    sum += (half3)tex2D(uTexture, saturate(vUV + stepUV)).rgb;
+    sum += (half3)tex2D(uTexture, saturate(vUV - stepUV)).rgb;
+    sum += (half3)tex2D(uTexture, saturate(vUV + crossUV)).rgb;
+    sum += (half3)tex2D(uTexture, saturate(vUV - crossUV)).rgb;
+    half3 field = sum * 0.125h;
+
+    // Mode 7 blends the previous field over the live destination.
+    if (uFlags2.w > 6.5f)
+        return half4(field, mask);
+
+    // Mode 6 resolves the live glow with eight GS feedback iterations.
+    half3 gain = 1.0h + saturate(lerp((half3)vDstUV.xxy, vColor.rgb, 0.75h));
+    gain *= gain;
+    gain *= gain;
+    gain *= gain;
+    float2 screenUV = saturate(vWpos.xy / max(uRenderSize.xy, float2(1.0f, 1.0f)));
+    half3 scene = (half3)tex2D(uTexture, screenUV).rgb;
+    return half4(lerp(scene, saturate(field * gain), mask), 1.0h);
+}

@@ -53,7 +53,7 @@ void MikuPan_RmlTitleShowExitPrompt(int) { assert(modern); ++dialogs; }
 int MikuPan_RmlTitleConsumeCommand() { int c = command; command = 0; return c; }
 int MikuPan_RmlTitleConsumeSelection() { return -1; }
 void MikuPan_RequestQuit() { abort(); }
-void MikuPan_TitleAudioPlayBgm(int) { assert(faded); ++music; }
+void MikuPan_TitleAudioPlayBgm(int) { assert(faded); faded = false; ++music; }
 bool IsLoadEnd(int) { return loaded; }
 int LoadReq(int, int) { return 5; }
 int LoadReqLanguage(int, int) { return 6; }
@@ -113,8 +113,7 @@ static void check_settings_return(bool from_option, bool use_modern) {
     assert(!music && title_wrk.mode == TITLE_INIT_FROM_IN_BGMREQ);
     faded = true;
     finish();
-    assert(music == 1 && title_wrk.mode == TITLE_INIT_FROM_IN);
-    finish();
+    assert(music == 1 && title_wrk.mode == TITLE_WAIT_FROM_IN);
     finish();
     assert(title_wrk.mode == TITLE_WAIT_FROM_IN);
     loaded = true;
@@ -155,9 +154,22 @@ int main() {
     for (bool from_option : {false, true})
         for (bool use_modern : {false, true}) check_settings_return(from_option, use_modern);
     assert(!new_games);
-    title_wrk.mode = TITLE_WAIT_FROM_IN;
+    // A non-Settings MS_EXIT also starts music before loading. Do not wait
+    // for the newly playing track to stop, or restart it a second time.
+    title_wrk.mode = TITLE_INIT_FROM_IN_BGMREQ;
+    music = 0;
+    faded = true;
+    finish();
+    assert(title_wrk.mode == TITLE_WAIT_FROM_IN && music == 1 && !faded);
+    finish();
+    assert(title_wrk.mode == TITLE_TITLE_SEL && music == 1);
+
+    // Direct gameplay returns load immediately and may still be fading out.
+    title_wrk.mode = TITLE_INIT_FROM_IN;
     music = 0;
     faded = false;
+    finish();
+    assert(title_wrk.mode == TITLE_WAIT_FROM_IN && !music);
     finish();
     assert(title_wrk.mode == TITLE_TITLE_SEL_BGMREQ && !music);
     finish();

@@ -643,14 +643,15 @@ void TitleCtrl()
         title_wrk.mode = TITLE_INIT;
     break;
     case TITLE_INIT_FROM_IN_BGMREQ:
-        if (IsEndAdpcmFadeOut() != 0)
-        {
-            MikuPan_TitleAudioPlayBgm(0);
-
-            title_wrk.mode = TITLE_INIT_FROM_IN;
-        }
-    break;
+        if (!IsEndAdpcmFadeOut())
+            break;
+        MikuPan_TitleAudioPlayBgm(0);
+        [[fallthrough]];
     case TITLE_INIT_FROM_IN:
+        // Only a direct gameplay return still needs a music request after
+        // loading. A track just started above will no longer report stopped.
+        title_wrk.next_mode = title_wrk.mode == TITLE_INIT_FROM_IN_BGMREQ
+            ? TITLE_TITLE_SEL : TITLE_TITLE_SEL_BGMREQ;
         MikuPan_TitleResetSceneColourState();
 #ifdef BUILD_EU_VERSION
         title_wrk.load_id = LoadReqLanguage(TITLE_E_PK2, SPRITE_ADDRESS);
@@ -693,10 +694,8 @@ void TitleCtrl()
             }
         }
 
-        // A direct return from gameplay still needs the title music. Keep
-        // waiting for the fade instead of entering the menu on a busy frame.
         title_wrk.csr = 0;
-        title_wrk.mode = TITLE_TITLE_SEL_BGMREQ;
+        title_wrk.mode = title_wrk.next_mode;
     break;
     case TITLE_TITLE_SEL_BGMREQ:
         if (IsEndAdpcmFadeOut() != 0)

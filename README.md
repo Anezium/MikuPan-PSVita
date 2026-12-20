@@ -131,6 +131,19 @@ If the file is absent or invalid, the game keeps the EU text. For an
 invalid file, move it aside and generate a new one. The extractor never
 overwrites a different file.
 
+An EU transition build can install a verified copy on first launch. If
+`JapaneseText.bin` is already there, skip the copy step. Updating to a
+later build without the installer leaves the data file and your setting
+in place. If you skip the transition, use the extractor above.
+
+For a **private** build, set the CMake cache entry
+`MIKUPAN_VITA_JP_SEED:FILEPATH` to the absolute path of your own verified
+`JapaneseText.bin` and use a build directory outside Git. The default is
+empty. Clear it explicitly with `-DMIKUPAN_VITA_JP_SEED:FILEPATH=` when
+reusing the directory for a normal build. The installer refuses a wrong
+input, and CMake rejects the option from SFO version `01.24` onward.
+Keep the generated include and any VPK built with it private.
+
 ## Japanese voices and movies
 
 1. Prepare both discs with the second command above. If you already have

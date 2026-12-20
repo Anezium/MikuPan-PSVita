@@ -438,6 +438,9 @@ void MikuPan_DiagInit(void)
         sceKernelCreateLwMutex(&g_boot_log_mutex, "ffv_boot_log", 0, 0, NULL) >= 0;
 
     MikuPan_VitaMigrateUserData(MIKUPAN_VITA_LEGACY_ROOT, kVitaRoot);
+#ifdef MIKUPAN_INSTALL_JAPANESE_TEXT
+    MikuPan_VitaInstallJapaneseText(kVitaRoot);
+#endif
     sceIoMkdir(MIKUPAN_VITA_DATA_ROOT "/config", 0777);
     sceIoMkdir(MIKUPAN_VITA_DATA_ROOT "/game", 0777);
 

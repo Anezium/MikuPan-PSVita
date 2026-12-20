@@ -25,6 +25,9 @@ typedef struct MikuPan_StartupConfig {
 
 void MikuPan_DiagInit(void);
 void MikuPan_VitaMigrateUserData(const char *old_root, const char *new_root);
+#ifdef MIKUPAN_INSTALL_JAPANESE_TEXT
+void MikuPan_VitaInstallJapaneseText(const char *root);
+#endif
 void MikuPan_DiagShutdown(void);
 void MikuPan_DiagMarker(const char *marker);
 void MikuPan_DiagLog(const char *fmt, ...);

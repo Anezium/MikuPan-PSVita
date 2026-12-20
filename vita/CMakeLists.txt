@@ -417,6 +417,7 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
         set(VITA_APP_NAME "Fatal Frame Vita US")
     endif()
     set(VITA_VERSION "01.00")
+    include(install_japanese_text.cmake)
     set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
 
     # New Vita attribution changes by Anezium under AGPL 7(b). See /NOTICE.

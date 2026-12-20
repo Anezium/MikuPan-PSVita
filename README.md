@@ -105,8 +105,14 @@ The kit checks the prepared files. Keep `IMG_HD.BIN`, `IMG_BD.BIN`,
 
 ## Japanese dialogue, items and documents
 
-On an EU build with **Japanese Text**, keep your original EU data. From
-the source tree, run this with Python 3.10+ and your full **Zero (Japan)**
+Keep your EU data. The EU transition VPK installs `JapaneseText.bin`
+on the first launch if the file is missing. Updated EU data packs also
+contain the file. Once installed, it stays in `ux0:data/MikuPan/` when
+you update to a later version without the installer. To turn it on, go
+to **Settings → Special → Japanese Text**, leave Settings and restart.
+
+If you skipped the transition and have an older data pack, you can
+generate the file using Python 3.10+ and your complete **Zero (Japan)**
 disc (SLPS-25074). Choose an output directory outside the source tree.
 
 ```sh
@@ -116,7 +122,7 @@ python tools/make_japanese_text.py "Zero (Japan).iso" --out ../MikuPan
 An extracted disc directory containing the original executable and both
 archives works too. The smaller voice pack lacks the font and messages.
 
-1. Copy only `JapaneseText.bin` next to the EU `IMG_HD.BIN`, normally
+1. If using the extractor, copy `JapaneseText.bin` next to `IMG_HD.BIN`, normally
    `ux0:data/MikuPan/JapaneseText.bin`. Leave the EU archives intact.
 2. Select your usual language, open **Settings → Special** and enable
    **Japanese Text**. Leave Settings, close the game and start it again.
@@ -131,18 +137,13 @@ If the file is absent or invalid, the game keeps the EU text. For an
 invalid file, move it aside and generate a new one. The extractor never
 overwrites a different file.
 
-An EU transition build can install a verified copy on first launch. If
-`JapaneseText.bin` is already there, skip the copy step. Updating to a
-later build without the installer leaves the data file and your setting
-in place. If you skip the transition, use the extractor above.
-
-For a **private** build, set the CMake cache entry
-`MIKUPAN_VITA_JP_SEED:FILEPATH` to the absolute path of your own verified
-`JapaneseText.bin` and use a build directory outside Git. The default is
-empty. Clear it explicitly with `-DMIKUPAN_VITA_JP_SEED:FILEPATH=` when
-reusing the directory for a normal build. The installer refuses a wrong
-input, and CMake rejects the option from SFO version `01.24` onward.
-Keep the generated include and any VPK built with it private.
+For source builds, set `MIKUPAN_VITA_JP_SEED:FILEPATH` to a verified
+`JapaneseText.bin` in a build directory outside Git. The default is
+empty. Leave the disc data and generated include out of source archives.
+The transition window covers EU releases 1.2.1 to 1.2.3. Clear the
+setting with `-DMIKUPAN_VITA_JP_SEED:FILEPATH=` when reusing the build
+directory for 1.2.4 or later. CMake rejects a stale installer from
+SFO version `01.24` onward.
 
 ## Japanese voices and movies
 

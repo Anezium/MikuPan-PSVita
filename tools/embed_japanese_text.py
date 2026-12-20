@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the temporary, private EU installer payload outside the checkout."""
+"""Generate the temporary EU installer payload outside the checkout."""
 # SPDX-License-Identifier: AGPL-3.0-only
 import argparse
 import hashlib

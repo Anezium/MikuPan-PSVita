@@ -359,7 +359,7 @@ void MikuPan_VitaMigrateUserData(const char *old_root, const char *new_root)
 }
 
 #ifdef MIKUPAN_INSTALL_JAPANESE_TEXT
-// Only private transition builds contain this code. Always prefer a file
+// Only EU transition builds contain this code. Always prefer a file
 // already installed by the player, a data pack or the legacy migration.
 void MikuPan_VitaInstallJapaneseText(const char *root)
 {

@@ -6,7 +6,8 @@ deps="${FFV_DEPS_DIR:-$HOME/vita-j0/fatal-frame/deps}"
 tmp_dir=$(mktemp -d)
 trap 'rm -rf -- "$tmp_dir"' EXIT
 
-flags=(-std=gnu++20 -O2 -g -UNDEBUG -fno-strict-aliasing -fsigned-char -fwrapv
+# PS2 sceVu0FMATRIX is 16-byte aligned; AVX cglm requires 32-byte alignment otherwise.
+flags=(-std=gnu++20 -O2 -g -UNDEBUG -DCGLM_ALL_UNALIGNED -fno-strict-aliasing -fsigned-char -fwrapv
        -fno-fast-math -ffp-contract=off -ffunction-sections -fdata-sections
        -DSPDLOG_COMPILED_LIB -I "$deps/spdlog/include"
        -I "$root/sdk" -I "$root/src" -I "$deps/cglm/include")

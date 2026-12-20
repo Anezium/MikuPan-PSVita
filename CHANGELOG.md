@@ -4,26 +4,33 @@ All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) 
 
 ## v2.0.0 (`APP_VER 02.00`)
 
-- **Upstream MikuPan `v1.0.0+` (`5a11cd66`) visual & UX parity:**
-  - **Flashlight & ghost effects (GXM):** Ported flashlight starbursts/halos (`DrawStarRay` / `SetRenzFlare`), ghost glow/trail/fade-out (`heat_ghost_f`, now 71 compiled GXM shaders = 60 packaged + 11 embedded), dedicated `(Cs − Cd) × As` blend mode, depth focus per-vertex alpha, and `SubContrast3` untextured RGB scaling.
-  - **Original Title Screen:** Added **Settings → Game → Interface → Original Title Screen** to use the classic PS2 EU title screen (`TITLE_E_PK2`) with Vita-safe input handling (no headless ImGui exit trap on Triangle, proper EU cooldown on Settings return, clean BGM restoration).
-  - **Enlarged 16:9 corner mini map, cutscene fades & pond/courtyard polish:** Enlarged corner mini map preserving JP labels, cutscene fade fixes (`fod.cpp`), homogeneous pond clipping, courtyard rope shadows, and room-item guards.
-- **Late-game stability & crash fixes (Nights 2–4, FMV, audio):**
-  - Fixed `PosInAreaJudge1()` out-of-bounds read on `data == 0xff` (verified crash fix on Night 4 `R023_IKESU`), `GetRoomArea(0xff)` padding match, `GetPointHeight` room-index/height-zone mismatch, `MapCameraCdivideAB` pointer offset/infinite loop, `DoorCtrlNoClose` loop-variable collision, and `AreaRoomAllLoad` uninitialized index.
-  - Fixed Night 4 Magatoki raw PS2 pointer crash (`ap_zgost.cpp`), floating ghost `0xff` OOB reads (`ap_fgost.cpp`), enemy light counter underflow (`ene_ctl.cpp`), `move_ctl.cpp` `EWRK_AUTO` slot-3 static array OOBs & dangling `ResetEffects` pointers, `PhotoEventOpenJudge` OOB read, and `SetFirstDestination` sentinel handling.
+### Player highlights
+
+- **Full MikuPan `v1.0.0+` (`5a11cd66`) visual & gameplay parity:** Flashlight starbursts and halos, ghost glow/trails/fade-out effects, depth focus, cutscene fade fixes, pond clipping, courtyard rope shadows, enlarged 16:9 corner mini map, and the **Original Title Screen** option (**Settings → Game → Interface → Original Title Screen**).
+- **Late-game stability & EU Photo Album overhaul:** Fixes critical Nights 2–4 crashes and memory corruption across rooms, ghosts, doors, and FMV soft-resets, and restores multi-slot EU photo album loading and saving even when exported PNG photos exist in `ux0:data/MikuPan/`.
+- **Hardware-verified 30 FPS native performance:** Verified locked **30.0 FPS** at native `960 × 544` across all 5 Story Chapters, all 20 Battle Mode stages, and all 26 playable Mansion rooms (`0` crashes / `0` VRAM evictions) plus hands-on level-by-level playtesting.
+
+### Technical details
+
+- **GXM shaders & rendering (`71` shaders = `60` packaged + `11` embedded):**
+  - Ported `DrawStarRay` / `SetRenzFlare`, ghost field modes 6–7 split into embedded `heat_ghost_f` with dedicated `(Cs − Cd) × As` GXM blend mode, `SubContrast3` untextured RGB scaling, and per-vertex alpha depth focus.
+  - Fixed SGX543 `SceShaccCg` float-to-int `VPCK` round-to-nearest-even misdispatch (`5.5 → 6`) on mode-5 `SubBlur` UVs and added an automated CI GXP bytecode guard.
+  - Isolated hardware depth-query selftest (`MIKUPAN_POINT_DEPTH_KEY_SELFTEST = 0x70`) from flashlight lens flare (`kind = 5`), guarded `MikuPan_CaptureEnemyOutScreen` on hidden ticks with physical scene allocation and alpha-independent Pass 1, and restored local caster transforms after world-space shadow silhouettes.
+- **Original Title Screen (Vita hardening):** Removed the headless ImGui Triangle exit trap on PS Vita, fixed EU Settings-return cooldown, and fixed title BGM mode restoration (`next_mode`).
+- **Late-game engine, FMV & audio stability (Nights 2–4):**
+  - Fixed `PosInAreaJudge1()` OOB read on sentinel `0xff` (verified crash fix on Night 4 `R023_IKESU`), `GetRoomArea(0xff)`, `GetPointHeight` room-index/height-zone mismatch, `MapCameraCdivideAB` pointer offset/infinite loop, `DoorCtrlNoClose` loop-variable collision, and `AreaRoomAllLoad` uninitialized index.
+  - Fixed Night 4 Magatoki raw PS2 pointer crash (`ap_zgost.cpp`), floating ghost `0xff` OOB reads (`ap_fgost.cpp`), enemy light counter underflow (`ene_ctl.cpp`), `move_ctl.cpp` `EWRK_AUTO` slot-3 bounds & dangling `ResetEffects` pointers, `PhotoEventOpenJudge` OOB read, and `SetFirstDestination` sentinel handling.
   - Fixed `InGameInit()` 60 Hz re-entry during opening FMV, `movie.cpp` decoder/ADPCM cleanup on soft-reset (`AdpcmReturnFromMovie`), `VideoDecoder::close()` pointer nulling, `FodSetEffectParam` `fade_mdl[4]` bounds, and `PL_SAVE_E_PK2` localized loading.
-- **EU Photo Album & Memory Card fixes:**
-  - Restored multi-slot EU album discovery (`BASLES-50821albm0..4`) in `MikuPan_GetListFiles()` with wildcard filtering before the 18-entry PS2 cap, deterministic ordering, and guaranteed 32-byte `EntryName` NUL-termination (fixing album loading/saving when exported PNG photos exist in `ux0:data/MikuPan/`).
+- **EU Photo Album & Memory Card:**
+  - Restored multi-slot EU album discovery (`BASLES-50821albm0..4`) in `MikuPan_GetListFiles()` with wildcard filtering before the 18-entry PS2 cap, deterministic ordering, and guaranteed 32-byte `EntryName` NUL-termination.
   - Fixed 32-bit PS Vita album header short-read (`44` → `48` bytes) and implemented path-validated `sceMcDelete` for corrupt slot repair.
-- **GXM, shadows & depth-query polish:**
-  - Isolated hardware depth-query selftest (`MIKUPAN_POINT_DEPTH_KEY_SELFTEST = 0x70`) from the flashlight lens flare (`kind = 5`), guarded `MikuPan_CaptureEnemyOutScreen` on hidden game ticks with physical scene allocation and alpha-independent Pass 1, restored local caster transforms after world-space shadow silhouettes, and fixed SGX543 mode-5 shader rounding / `SubBlur` UVs.
-- **EU-only cleanup & release hardening:**
-  - Removed inactive US (`FFVSUS001` / `SLUS-20388`) Vita build paths, localized the EU-only data-error prompts in `fr/de/es/it.po`, retired the temporary `01.21–01.23` embedded `JapaneseText.bin` installer (preserving any existing `ux0:data/MikuPan/JapaneseText.bin`), and expanded CI to run all 52 Vita host suites with ASan/UBSan + release EU build gates.
+- **EU-only cleanup & CI/release hardening:**
+  - Removed inactive US (`FFVSUS001` / `SLUS-20388`) Vita build paths, localized EU-only data-error prompts (`fr/de/es/it.po`), retired the temporary `01.21–01.23` embedded `JapaneseText.bin` installer (preserving existing `ux0:data/MikuPan/JapaneseText.bin`), updated release kit/source archive names (`VitaDataKit-EU-v2.0.0.zip`, `Project-Zero-EU-v2.0.0-Source.zip`), and expanded CI to all 52 Vita host suites under ASan/UBSan + Release EU build gates.
 
 ### Upgrade notes
 
-- **Updating from `v1.1.0`, `v1.1.1`, `v1.2.0`, or `v1.2.1 Beta`:** Update directly from the title screen via the native PlayStation auto-updater (published under tag **`v2.0.0`**, `APP_VER 02.00`, keeping the exact 102-file VPK contract). Existing saves, albums, settings, and `ux0:data/MikuPan/JapaneseText.bin` are preserved untouched.
-- **Fresh `v2.0.0` installs (optional Japanese text):** The temporary embedded `JapaneseText.bin` seed ended after `01.23`; new installations get `JapaneseText.bin` from `VitaDataKit` (or `Data-JP-Text.zip`).
+- **Updating from `v1.1.0`, `v1.1.1`, `v1.2.0`, or `v1.2.1 Beta`:** Update directly from the title screen via the native PlayStation auto-updater (published under tag **`v2.0.0`**, `APP_VER 02.00`, keeping the exact `Project-Zero-EU-25th.vpk` 102-file updater contract). Existing saves, albums, settings, and `ux0:data/MikuPan/JapaneseText.bin` are preserved untouched.
+- **Fresh `v2.0.0` installs (optional Japanese text):** The temporary embedded `JapaneseText.bin` seed ended after `01.23`; new installations get `JapaneseText.bin` from `VitaDataKit-EU-v2.0.0.zip` (or `Data-JP-Text.zip`).
 - **Updating from `v1.00 Beta`:** Install `Project-Zero-EU-25th.vpk` once over your existing `PZEROEU01` bubble with VitaShell.
 
 ## v1.2.1 Beta (`APP_VER 01.21`)

@@ -1635,7 +1635,7 @@ def check(root):
     assert case3.index(b"CalcVertexBufferShadow(prim);") < case3.index(b"#if !MIKUPAN_VITA_HARDWARE")
     assert b"AppendDmaBuffer(5);" in case3
     case4 = between(prim, b"case 4:", b"break;")
-    assert case4.index(b"MikuPan_SetModelTransformMatrix(lcp[prim[2]].lwmtx);") < case4.index(b"#if !MIKUPAN_VITA_HARDWARE")
+    assert case4.index(b"MikuPan_SetModelTransformMatrix(coordinate->lwmtx);") < case4.index(b"#if !MIKUPAN_VITA_HARDWARE")
     assert b"AppendDmaBuffer(5);" in case4
     mesh = between(shadow_lf, b"void ShadowModelMesh", b"\nstatic void DrawShadowModelPrim")
     assert mesh.index(b"MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER *) vuvnprim") < mesh.index(b"#if !MIKUPAN_VITA_HARDWARE", mesh.index(b"case 2:"))

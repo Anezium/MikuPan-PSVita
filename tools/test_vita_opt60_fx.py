@@ -20,10 +20,10 @@ def section(text, begin, end):
 
 
 def generate_neon(work):
-    root = test_vita_grid.ROOT
-    obj = (root / "engine/MikuPan/src/graphics/graph2d/effect_obj.cpp").read_text(encoding="utf-8")
-    oth = (root / "engine/MikuPan/src/graphics/graph2d/effect_oth.cpp").read_text(encoding="utf-8")
-    screen = (root / "engine/MikuPan/src/graphics/graph2d/effect_scr.cpp").read_text(encoding="utf-8")
+    src = test_vita_grid.SRC
+    obj = (src / "graphics/graph2d/effect_obj.cpp").read_text(encoding="utf-8")
+    oth = (src / "graphics/graph2d/effect_oth.cpp").read_text(encoding="utf-8")
+    screen = (src / "graphics/graph2d/effect_scr.cpp").read_text(encoding="utf-8")
     (work / "parts_mat4_neon.inc").write_text(
         section(obj, "typedef struct PartsMat4Neon", "\n#endif\n\nstatic int PartsDeformClipHasUsableW")
         + section(screen, "typedef struct { // 0x18\n\t/* 0x00 */ float rrr;", "} DEFWORK;")
@@ -38,7 +38,7 @@ def generate_neon(work):
         section(oth, "/* lifetime and blife are small integers", chr(10) + "void sceVu0RotCameraMatrix")
     )
     (work / "effect_particles_neon.inc").write_text(particles_inc, encoding="utf-8")
-    g2d = (root / "engine/MikuPan/src/graphics/graph2d/g2d_main.cpp").read_text(encoding="utf-8")
+    g2d = (src / "graphics/graph2d/g2d_main.cpp").read_text(encoding="utf-8")
     g2d_end = chr(10) + "#endif" + chr(10) + chr(10) + "static void gra2dSubG2"
     (work / "g2d_share.inc").write_text(
         section(g2d, "static int gra2dNeedsSharedIg2ScreenCopy", g2d_end),
@@ -123,8 +123,8 @@ class Opt60FxTest(unittest.TestCase):
         cls.work = Path(temp.name)
         cls.exe = cls.work / "opt60_fx"
         test_vita_grid.generate(cls.work)
-        sprite = (test_vita_grid.ROOT /
-                  "engine/MikuPan/src/mikupan/rendering/mikupan_sprite.cpp").read_text(encoding="utf-8")
+        sprite = (test_vita_grid.SRC /
+                  "mikupan/rendering/mikupan_sprite.cpp").read_text(encoding="utf-8")
         blend = section(sprite,
                         "static MikuPan_GPUBlendMode MikuPan_ScreenCopyBlendForHeatHaze",
                         "\nstatic void MikuPan_ApplyHeatHazeTriangleState")

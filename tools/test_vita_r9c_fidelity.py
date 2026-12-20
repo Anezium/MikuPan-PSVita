@@ -108,7 +108,10 @@ bool MikuPan_IsShadowPassActive() { return true; }
 void MikuPan_FlushTexturedSpriteBatch() {}
 void MikuPan_SetCurrentShaderProgram(int s) { assert(s==SHADOW_SILHOUETTE_SHADER); }
 void MikuPan_SetMeshRenderStateForCurrentPass() {}
-int transforms, draws, uploads;
+using sceVu0FVECTOR = float[4];
+sceVu0FVECTOR matrix[4];
+int transforms, draws, uploads, local_draws;
+void MikuPan_SetModelTransformMatrix(sceVu0FVECTOR *m) { assert(m == matrix); ++local_draws; }
 void MikuPan_SetWorldSpaceModelTransform() { ++transforms; }
 void MikuPan_BindVAO(int) {}
 void MikuPan_ShadowDebugRecordCasterDraw(int,int) {}
@@ -130,12 +133,12 @@ void MikuPan_TimedDrawElements(int, int n, int, void*) {
             + section(mesh, "static void DrawPreparedSilhouette", "/*\n * 0x80 uses") + r"""
 unsigned v[12]{}, m[10]{};
 float scratch[300*4];
-void packet(int id, int n=7, int tail=3, int type=0) {
+void packet(int id, int n=7, int tail=3, int type=0, sceVu0FVECTOR *transform=nullptr) {
     ((VUVN_PRIM*)&v[2])->vnum=n;
     ((unsigned char*)m)[13]=type;
     m[4]=2; m[6]=n-3; m[7]=tail;
     for(int k=0;k<n*4;++k) scratch[k]=id*2000+k;
-    MikuPan_RenderShadowSilhouettePrepared(v,m,scratch);
+    MikuPan_RenderShadowSilhouettePrepared(v,m,scratch,transform);
     memset(scratch,0,sizeof(scratch));
 }
 void sequence(bool batch) {
@@ -173,6 +176,13 @@ int main() {
     MikuPan_SetShadowSilhouetteBatch(false);
     MikuPan_FlushShadowSilhouettes();
     assert(draws==6);
+    MikuPan_SetShadowSilhouetteBatch(true);
+    packet(6);
+    packet(7,7,3,0,matrix);
+    packet(8,7,3,0,matrix);
+    packet(9);
+    MikuPan_SetShadowSilhouetteBatch(false);
+    assert(draws==9 && local_draws==1);
 }
 """)
         dispatch = function(SHADOW, "void ShadowModelMesh")

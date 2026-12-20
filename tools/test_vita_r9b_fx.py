@@ -14,7 +14,7 @@ from test_vita_opt60_fx import generate_neon, section
 
 
 TOOLS = Path(__file__).resolve().parent
-SRC = TOOLS.parent / "engine/MikuPan/src"
+SRC = grid.SRC
 GRAPH = SRC / "graphics/graph2d"
 SPRITE = SRC / "mikupan/rendering/mikupan_sprite.cpp"
 
@@ -150,7 +150,10 @@ void MikuPan_FlushTexturedSpriteBatch(){++flushes;}
         code += r"""
 constexpr int MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES=4608;
 float *ExpandScreenCopy(const float*,const uint16_t*,int){abort();}
-void MikuPan_RenderScreenCopyTriangles3DSTQ(sceGsTex0*,float*,int,int,int){abort();}
+void MikuPan_RenderScreenCopyTriangles3DSTQ(sceGsTex0*,float*,int,int,int,bool){abort();}
+bool MikuPan_IsPs2MainFramebufferAddress(int addr){return addr==0 || addr==0x8c0;}
+unsigned previous;
+unsigned MikuPan_RequestGhostFrame(){return previous;}
 alignas(16) unsigned char memory[50000];
 size_t offset;
 GxmFsId expected;
@@ -183,13 +186,24 @@ float GetYOffsetf(){return .375f;}
 float vu0Rand(){return (++rng_calls%127)*.0078125f;}
 DEFWORK dw[25][33];
 """
-        code += section(sprite, "void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(", "const MikuPan_TextureInfo *MikuPan_GetScreenCopyTextureInfo(")
+        code += section(sprite, "static unsigned int PrepareDeformSource(", "void MikuPan_RenderScreenCopyTriangles3DSTQ(")
+        code += section(sprite, "void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(", "const MikuPan_TextureInfo *MikuPan_GetScreenCopyTextureInfo(").replace("reason, bool ghost)", "reason, bool ghost = false)")
         code += section(sprite, "void MikuPan_RenderScreenCopyDeformGrid(", "\n#endif") + "\n"
         code += section(screen, "static u_char EffectScrClampColor", "static float EffectScrFullScreenHalfWidth")
         code += section(screen, "struct EffectScrGridTransform", "\n#endif\n\nvoid MakeScrDeformPacket(")
         code += section(screen, "static inline int EffectScrDeformDrawRows(", "void SetDeform4(")
         code += r"""
 int main(){
+    reset();
+    auto sheet = quad(.1f,.1f);
+    assert(PrepareDeformSource(&tex,sheet.data(),4,indices,6,grid,true)==scratch);
+    assert(g_uniforms.uFlags2[3]==6);
+    tex.TBP0=0x8c0;
+    assert(!PrepareDeformSource(&tex,sheet.data(),4,indices,6,grid,true));
+    previous=history;
+    assert(PrepareDeformSource(&tex,sheet.data(),4,indices,6,grid,true)==history);
+    assert(g_uniforms.uFlags2[3]==7 && full+crops==1);
+    tex.TBP0=0x1a40;
     reset();
     assert(MikuPan_TrySkipNeutralScreenBlur(&tex) && flushes==1);
     tex.src=history;

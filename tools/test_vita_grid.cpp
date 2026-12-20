@@ -87,9 +87,9 @@ static float g_screen_copy_uv_offset[2], g_screen_copy_uv_scale[2], g_screen_cop
 static struct { struct { unsigned id; int width, height; } texture; } render_back_msaa = {{scene, 791, 448}};
 enum { PHOTO_OFF, PHOTO_BASE, PHOTO_CONTRAST, PHOTO_DRAW_CONTRAST, PHOTO_DRAW_BASE, PHOTO_BLUR, PHOTO_DRAW_BLUR };
 static int g_review_step;
-struct sceGsTex0 { int TW = 10, TH = 8; unsigned src = scene; };
+struct sceGsTex0 { int TW = 10, TH = 8; unsigned src = scene; int TBP0 = 0x1a40; };
 static sceGsTex0 tex;
-static unsigned MikuPan_GetScreenCopySourceTexture(sceGsTex0 *t) { return t->src; }
+static unsigned MikuPan_GetScreenCopySourceTexture(sceGsTex0 *t, bool = false) { return t->src; }
 static bool MikuPan_EnsureScreenCopyTexture(int w, int h) { return w == g_scene_w && h == g_scene_h; }
 static bool PhotoReviewBlackSource(sceGsTex0 *, int, const uint16_t *, MikuPan_ScreenCopySample,
                                    MikuPan_ScreenCopyReason, unsigned) { return false; }
@@ -234,11 +234,14 @@ static void reuse()
     assert(g_perf.copy_reasons[grid] == 1 && !g_copy_reason);
     assert(colours[scene] != colours[scratch]);
     // No serial change yet. Even then an ordinary request must fetch every tile.
-    MikuPan_GPUCopyTexture(scene, scratch, g_scene_w, g_scene_h);
+    assert(MikuPan_GPUCopyTexture(scene, scratch, g_scene_w, g_scene_h));
     assert(full == 1 && colours[scene] == colours[scratch] && !g_last_copy.partial);
     assert(MikuPan_VitaGpuCopyIsCurrent(scene, scratch));
-    MikuPan_GPUCopyTexture(scene, scratch, g_scene_w, g_scene_h);
+    assert(MikuPan_GPUCopyTexture(scene, scratch, g_scene_w, g_scene_h));
     assert(full == 1 && g_perf.copies_skipped == 1);
+    assert(!MikuPan_GPUCopyTexture(scene, scene, g_scene_w, g_scene_h));
+    assert(!MikuPan_GPUCopyTexture(scene, scratch, 0, g_scene_h));
+    assert(!MikuPan_GPUCopyTexture(0, scratch, g_scene_w, g_scene_h));
 
     reset();
     assert(copy(a));

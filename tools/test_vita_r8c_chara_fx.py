@@ -14,7 +14,7 @@ import test_vita_opt60_fx as fx
 import test_vita_opt60_mirror as mirror
 
 TOOLS = Path(__file__).resolve().parent
-SRC = TOOLS.parent / "engine/MikuPan/src"
+SRC = grid.SRC
 FILES = ("sgsu", "mikupan_mesh_render", "mikupan_meshcache", "mikupan_sprite",
          "effect_scr", "effect_ene", "effect_oth", "effect_obj")
 
@@ -131,8 +131,8 @@ float32x4_t vmlaq_lane_f32(float32x4_t r,float32x4_t a,float32x2_t b,int i){
 
 def character(work):
     raw = (SRC / "graphics/graph3d/sgsu.cpp").read_bytes()
-    assert b"\x97" in raw and b"\r" not in raw
-    sg = raw.decode("latin1")
+    assert b"\x97" in raw and b"\r" not in raw.replace(b"\r\n", b"\n")
+    sg = raw.decode("latin1").replace("\r\n", "\n")
     mesh = read(SRC / "mikupan/rendering/mikupan_mesh_render.cpp")
     scan = section(mesh, "u_int *MikuPan_TryCharacterRun(", "if (!m) break;")
     assert scan.index("memcmp(CharacterTexture") < scan.index("SgMaterialRepeatIsNoop") < scan.index("nodes[count++]")
@@ -428,9 +428,12 @@ void check_grain(){
     }
 }
 """
-    run(work, "effects", code + PARTICLES + section(other, "static u_char EffectClampColor(", "static float EffectTextureWidth(")
+    utils = read(SRC / "mikupan/mikupan_utils.cpp")
+    run(work, "effects", code + PARTICLES
+        + section(utils, "float MikuPan_ConvertOverbrightColor(", "float MikuPan_ConvertColorFloat(")
+        + section(other, "static u_char EffectClampColor(", "static float EffectTextureWidth(")
         + section(other, "static void EffectWriteTexturedVertex(", "static void EffectWriteScreenTexturedVertex(")
-        + section(other, "static void EffectDrawHalo(", "\n#endif")
+        + section(other, "static void EffectDrawHalo(", "void SetEffSQTex(")
         + section(other, "void DrawNewPerticleSub(", "void SetEneFace(") + EFFECT_MAIN)
 
 
@@ -447,7 +450,10 @@ void sceVu0RotTransPersNF(sceVu0FVECTOR *p,const sceVu0FMATRIX,sceVu0FVECTOR *s,
     memcpy(p,s,n*sizeof(*s));
 }
 void MikuPan_ConvertPs2GSCoordToNDC(float *p,float w,float h,float x,float y){p[0]=x/w;p[1]=y/h;}
-void MikuPan_RenderSprite3D(sceGsTex0*,float *p){memcpy(got,p,48*sizeof(float));}
+struct SPRT_DAT { sceGsTex0 tex0; int w,h; };
+void MikuPan_RenderSprite3DWithStateGSAlpha(sceGsTex0*,float *p,u_long blend){
+    assert(blend==0x48);memcpy(got,p,48*sizeof(float));
+}
 constexpr int MIKUPAN_GPU_BLEND_NORMAL=1;
 int count;
 void MikuPan_RenderUntexturedTriangles3D(float *p,int n,int,int blend){
@@ -480,10 +486,11 @@ int main(){
     MikuPan_RenderScreenCopyDeformGrid(nullptr,small,24,16);
     assert(MikuPan_MapFullDeformUV(ref,425) && !memcmp(got,ref,sizeof(ref)));
     check_grain();
-    EffectDrawHalo(7,12,22,121,221,.75f,.01f,.99f,1,2,3,44);
+    EffectDrawHalo({{7,0,0,6,5,0,0},48,32},12,22,121,221,.75f,0x48,255,128,3,44);
     for(int i=0;i<4;i++){
         float *p=got+i*12;
-        assert(p[0]==(i%2?.99f:.01f) && p[1]==(i/2?.99f:.01f));
+        assert(p[0]==(i%2?47.5f:.5f)/64 && p[1]==(i/2?31.5f:.5f)/32);
+        assert(p[4]==255/128.f && p[5]==1 && p[6]==3/128.f);
         assert(p[8]==(i%2?121:12)/960.f && p[9]==(i/2?221:22)/544.f);
         assert(p[10]==.75f && p[11]==1 && p[7]==44/128.f);
     }
@@ -505,6 +512,61 @@ int main(){
     }
 }
 """
+
+
+def ghost_light(work):
+    other = read(SRC / "graphics/graph2d/effect_oth.cpp")
+    # Identity clip and GS transforms isolate the actual field sampling math.
+    code = LANES + r"""
+struct EFFECT_CONT { void *pnt[5]; };
+struct PARTICLE { float position[4], color[4]; };
+struct HEAT_HAZE { PARTICLE particles[200]; };
+struct { float fov; } camera{1};
+struct { int mode, stts; } ingame_wrk;
+constexpr int INGAME_MODE_MENU=1, INGAME_STTS_DSP3D_OFF=2, enemy_fire_scale=1;
+int monochrome_mode;
+sceVu0FMATRIX SgWSMtx;
+auto MikuPan_GetWorldClipView(){return &SgWSMtx;}
+void HeatHazeWorldMatrix(sceVu0FMATRIX,float*,float*){}
+void sceVu0MulMatrix(sceVu0FMATRIX,sceVu0FMATRIX,sceVu0FMATRIX){}
+void MikuPan_GetFullScreenHalfExtent(float *x,float *y){*x=320;*y=224;}
+void EffectTransformPoint(float *out,sceVu0FMATRIX*,const float *in){memcpy(out,in,16);}
+int EffectGetClipFlags(float*){return 0;}
+"""
+    code += section(other, "static u_char EffectClampColor(", "static float EffectTextureWidth(")
+    code += section(other, "void SampleEnemyFire(", "void* ContHeatHaze(")
+    run(work, "ghost_light", code + r"""
+int main(){
+    std::mt19937 random(456);
+    HEAT_HAZE haze{};
+    float size=64;
+    EFFECT_CONT fire{{&size,nullptr,&size,&haze,nullptr}};
+    for (auto &p:haze.particles) {
+        p.position[0]=1728+random()%640;
+        p.position[1]=1936+random()%224;
+        p.position[3]=1;
+        p.color[0]=p.color[1]=128; p.color[2]=255; p.color[3]=random()%129;
+    }
+    float uv[289][2], light[289][3]={};
+    for(int i=0;i<289;++i){
+        uv[i][0]=(i%17)/16.f;
+        uv[i][1]=(i/17)/16.f+(int(random()%9)-4)/64.f;
+    }
+    SampleEnemyFire(&fire,uv,light,289);
+    for(int i=0;i<289;++i){
+        float expected[3]={};
+        for(const auto &p:haze.particles){
+            float dx=uv[i][0]*640-320-(p.position[0]-2048);
+            float dy=uv[i][1]*448-224-2*(p.position[1]-2048);
+            float coverage=1-(fabsf(dx)+fabsf(dy))/size;
+            if(coverage>0)
+                for(int c=0;c<3;c++)
+                    expected[c]+=coverage*(p.color[3]/128)*(p.color[c]/128);
+        }
+        assert(!memcmp(expected,light[i],sizeof(expected)));
+    }
+}
+""")
 
 
 def synchronized_mirror():
@@ -540,6 +602,7 @@ elif __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         fx.generate_neon(work)
+        ghost_light(work)
         character(work)
         cache_and_finder(work)
         effects(work)

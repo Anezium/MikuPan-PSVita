@@ -11,6 +11,8 @@
 #include "gxm_photo_negative.h"
 
 namespace {
+bool g_pass_failed;
+void CopyToGpuMemory(void *dst, const void *src, size_t bytes) { memcpy(dst, src, bytes); }
 constexpr int W = 960, H = 544, PS2_RESOLUTION_X_INT = 640, PS2_RESOLUTION_Y_INT = 448;
 constexpr float PS2_RESOLUTION_X_FLOAT = 640, PS2_RESOLUTION_Y_FLOAT = 448;
 enum { MIKUPAN_ASPECT_AUTO, MIKUPAN_ASPECT_4_3, MIKUPAN_ASPECT_16_9, MIKUPAN_ASPECT_ORIGINAL,
@@ -115,12 +117,15 @@ int DrawGxm(unsigned mode, unsigned format, const void *idx, unsigned count, Gxm
 int physical_w, physical_h, filled_w, filled_h;
 unsigned MikuPan_GPUGetSceneWidth() { return physical_w; }
 unsigned MikuPan_GPUGetSceneHeight() { return physical_h; }
-void MikuPan_GPUCopyTexture(unsigned src, unsigned dst, int w, int h) {
+bool fail_copy;
+bool MikuPan_GPUCopyTexture(unsigned src, unsigned dst, int w, int h) {
     assert(src == Scene && dst == Aux);
+    if (fail_copy) return false;
     // The GXM blit maps only this rectangle onto the destination surface.
     // A logical-size blit used to leave the right and bottom edges stale.
     filled_w = w;
     filled_h = h;
+    return true;
 }
 
 unsigned g_pause_capture_texture_id, pause_creates, pause_prepared, pause_released;
@@ -134,7 +139,47 @@ unsigned MikuPan_GPUCreateRenderTextureRGBA8(int w, int h) {
 void MikuPan_VitaGpuPrepareRenderTarget(unsigned id) { assert(id == Aux); ++pause_prepared; }
 void MikuPan_GPUReleaseTexture(unsigned id) { assert(id == Aux); ++pause_released; }
 
+struct SgCAMERA {} camera, *nowcamera = &camera;
+struct { struct { int cam_type, camera_no, camera_btl, camera_drm, camera_door; } pr_info; } plyr_wrk;
+bool mikupan_hidden_game_tick;
+bool MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed() { return false; }
+void MikuPan_FlushTexturedSpriteBatch() {}
+unsigned g_enemy_out_capture_texture_id[3];
+int g_enemy_out_capture_valid[3], g_enemy_out_capture_width[3], g_enemy_out_capture_height[3];
+
 #include "photo_negative.inc"
+
+void EffectCaptures() {
+    render_back_msaa.texture = {W, H, Scene};
+    physical_w = W;
+    physical_h = H;
+    assert(!MikuPan_CaptureEnemyOutScreen(3));
+    assert(MikuPan_CaptureEnemyOutScreen(1));
+    fail_copy = true;
+    assert(!MikuPan_CaptureEnemyOutScreen(1) && !g_enemy_out_capture_valid[1]);
+    assert(!MikuPan_RequestGhostFrame());
+    MikuPan_CaptureGhostFrame();
+    assert(!MikuPan_RequestGhostFrame());
+    assert(!MikuPan_RequestPreviousBlurFrame() && !g_blur_frames[0].valid);
+
+    fail_copy = false;
+    assert(MikuPan_CaptureEnemyOutScreen(1));
+    MikuPan_CaptureGhostFrame();
+    assert(MikuPan_RequestGhostFrame() == Aux);
+    mikupan_hidden_game_tick = true;
+    MikuPan_CaptureGhostFrame();
+    assert(MikuPan_RequestGhostFrame() == Aux);
+    mikupan_hidden_game_tick = false;
+    assert(!MikuPan_RequestPreviousBlurFrame());
+    g_blur_capture_slot ^= 1;
+    assert(MikuPan_RequestPreviousBlurFrame() == Aux);
+    ++plyr_wrk.pr_info.camera_no;
+    assert(!MikuPan_RequestPreviousBlurFrame() && !MikuPan_RequestGhostFrame());
+    MikuPan_CaptureGhostFrame();
+    assert(MikuPan_RequestGhostFrame() == Aux);
+    MikuPan_ResetBlurFrameHistory();
+    assert(!MikuPan_RequestGhostFrame() && !g_blur_frames[0].valid && !g_blur_frames[1].valid);
+}
 
 void PauseCapture() {
     int w, h;
@@ -148,6 +193,9 @@ void PauseCapture() {
     deny_pause = false;
     assert(MikuPan_CapturePauseScreen(1) && pause_creates == 3);
     assert(filled_w == 791 && filled_h == 448);
+    fail_copy = true;
+    assert(!MikuPan_CapturePauseScreen(1) && !g_pause_capture_valid);
+    fail_copy = false;
     MikuPan_ClearPauseScreenCapture(1);
     MikuPan_GPUReleaseTexture(g_pause_capture_texture_id);
     g_pause_capture_texture_id = 0;
@@ -185,6 +233,10 @@ void SceneCopies() {
             assert(valid == 1 && filled_w == physical_w && filled_h == physical_h);
         }
         filled_w = filled_h = 0;
+        fail_copy = true;
+        MikuPan_CopyCurrentSceneToTexture(Aux, &valid);
+        assert(!valid && !filled_w && !filled_h);
+        fail_copy = false;
         MikuPan_CopyCurrentSceneToTexture(0, &valid);
         assert(!valid && !filled_w && !filled_h);
         render_back_msaa.texture.id = 0;
@@ -418,6 +470,7 @@ void RejectInvalid() {
 int main() {
     SceneCopies();
     PauseCapture();
+    EffectCaptures();
     NativeViewport();
     GradeSelection();
     RejectInvalid();

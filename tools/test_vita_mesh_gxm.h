@@ -38,7 +38,7 @@ enum {
     SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FILTER_LINEAR,
     SCE_GXM_ATTRIBUTE_FORMAT_F32, SCE_GXM_INDEX_SOURCE_INDEX_16BIT, SCE_GXM_INDEX_SOURCE_INDEX_32BIT,
     SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE,
-    SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT,
+    SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT, SCE_GXM_BLEND_FUNC_SUBTRACT,
     SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
     SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_DST_COLOR,
     MIKUPAN_FINDER_SKIP_SPOT2, MIKUPAN_FINDER_SKIP_SPRITE_CUTOUT,
@@ -91,7 +91,7 @@ static constexpr unsigned kMaxVaos = 3, kMaxBuffers = 8, kMaxTextures = 5;
 static VaoEntry g_vaos[kMaxVaos];
 static struct { bool used; size_t size; } g_buffers[kMaxBuffers];
 static RenderState g_state;
-static unsigned g_scene_color_id=1;
+static unsigned g_scene_color_id=1, g_target_color_id=7;
 static int g_viewport[4]={0,0,960,544}, g_scissor_enabled;
 static void *g_buffer_data[kMaxBuffers], *g_zero_stream;
 static struct TextureEntry {

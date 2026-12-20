@@ -18,8 +18,8 @@ static void setup_heat(int mode, int bw = 0) {
     g_bound_vao = 1;
     MikuPan_GPUSetRenderStateSprite3D();
     MikuPan_GPUSetDepthWrite(0);
-    MikuPan_GPUSetDepthFunc(mode == 0 ? GL_LEQUAL : GL_ALWAYS);
-    MikuPan_GPUSetBlendMode(1, mode == 0 ? MIKUPAN_GPU_BLEND_ADDITIVE : MIKUPAN_GPU_BLEND_NORMAL);
+    MikuPan_GPUSetDepthFunc(mode == 3 ? GL_LEQUAL : GL_ALWAYS);
+    MikuPan_GPUSetBlendMode(1, mode == 3 ? MIKUPAN_GPU_BLEND_ADDITIVE : MIKUPAN_GPU_BLEND_NORMAL);
     MikuPan_GPUSetColorWriteMask(1, 1, 1, 1);
     g_uniforms.uFlags2[0] = bw;
     g_uniforms.uFlags2[1] = 0;
@@ -89,10 +89,10 @@ static void heat_sequences() {
     assert(!MikuPan_InitShaders());
     for (int repeat = 0; repeat < 3; repeat++) {
         ++g_frame_index;
-        for (int mode : {2, 0, 1, 3, 4, 5, 0, 2, 2, 0, 5, -1, 6, 0, 2}) {
+        for (int mode : {2, 0, 1, 3, 4, 5, 0, 2, 2, 0, 5, -1, 6, 7, 2}) {
             for (int bw : {0, 1, 0}) {
                 setup_heat(mode, bw);
-                const string normal = (mode == 0 || mode == 2) && !bw ? special(mode) : base;
+                const string normal = (mode == 3 || mode == 2) && !bw ? special(mode) : base;
                 verify_heat(normal);
                 g_bound_tex[0] = 2;
                 g_uniforms.uFramebufferUvScale[1] = 0.22f + repeat;
@@ -105,7 +105,7 @@ static void heat_sequences() {
                 verify_heat(normal);
             }
         }
-        for (int mode : {0, 2}) {
+        for (int mode : {3, 2}) {
             setup_heat(mode);
             for (auto target :
                  {MIKUPAN_GPU_TARGET_MIRROR, MIKUPAN_GPU_TARGET_SCREEN_COPY, MIKUPAN_GPU_TARGET_WINDOW}) {
@@ -125,7 +125,7 @@ static void heat_sequences() {
             MikuPan_GPUSetBlendMode(0, MIKUPAN_GPU_BLEND_NORMAL);
             verify_heat(base);
             setup_heat(mode);
-            MikuPan_GPUSetBlendMode(1, mode ? MIKUPAN_GPU_BLEND_ADDITIVE : MIKUPAN_GPU_BLEND_NORMAL);
+            MikuPan_GPUSetBlendMode(1, mode == 2 ? MIKUPAN_GPU_BLEND_ADDITIVE : MIKUPAN_GPU_BLEND_NORMAL);
             verify_heat(base);
             setup_heat(mode);
             g_state.fixed_alpha = .5f;
@@ -146,14 +146,14 @@ static void heat_sequences() {
 }
 static void heat_failures() {
     const string base = "heat_haze_f";
-    for (int mode : {2, 0}) {
+    for (int mode : {2, 3}) {
         auto check = [&] {
             setup_heat(mode);
             verify_heat(base);
             fault = {};
             verify_heat(base);
-            setup_heat(2 - mode);
-            verify_heat(special(2 - mode));
+            setup_heat(5 - mode);
+            verify_heat(special(5 - mode));
             ++thermal_faults;
         };
         reset();
@@ -625,8 +625,8 @@ static void testEffects() {
         verify_heat(special(2));
         setupPost(true, i);
         checkPost("untex_positive_f");
-        setup_heat(0);
-        verify_heat(special(0));
+        setup_heat(3);
+        verify_heat(special(3));
         setupPost(false);
         checkPost("postprocess_invert128_f");
         setupPost(false);
@@ -636,8 +636,8 @@ static void testEffects() {
         verify_heat("heat_haze_f");
         setupPost(true, 0);
         checkPost("untex_f");
-        setup_heat(0);
-        verify_heat(special(0));
+        setup_heat(3);
+        verify_heat(special(3));
         setupPost(false);
         g_uniforms.uScreenNegative[3] = 0;
         checkPost("postprocess_fast_f");

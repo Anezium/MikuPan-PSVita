@@ -5,6 +5,7 @@
 
 #include "mikupan/mikupan_region.h"
 #include "mikupan/mikupan_config.h"
+#include "mikupan/gameplay/mikupan_point_depth.h"
 #include "mikupan/mikupan_vita_finder_diag.h"
 #include "mikupan/rendering/mikupan_baked_texture.h"
 #include "mikupan/rendering/mikupan_gpu.h"
@@ -4482,13 +4483,15 @@ static GxmFsId HeatProgram(GxmVsId vs, int pipeline, bool white_grid = false)
 {
     // Only ghost sheets carry fan weights in UV.zw and RGB. Never let a
     // fullscreen copy enter the gain loop, including after a patch failure.
+    if (vs != VS_SPRITE || pipeline != UV4_COLOUR4_POSITION4 ||
+        g_current_shader != HEAT_HAZE_SHADER || g_shader_override >= 0)
+        return FS_HEAT_HAZE;
+
     const int mode = g_uniforms.uFlags2[3];
     if (mode == 6 || mode == 7)
         return FS_HEAT_GHOST;
 
-    if (vs != VS_SPRITE || pipeline != UV4_COLOUR4_POSITION4 ||
-        g_current_shader != HEAT_HAZE_SHADER || g_shader_override >= 0 ||
-        g_target != MIKUPAN_GPU_TARGET_SCENE || g_target_is_r8 ||
+    if (g_target != MIKUPAN_GPU_TARGET_SCENE || g_target_is_r8 ||
         g_state.depth_write || !g_state.blend_enabled || !(g_state.fixed_alpha < 0.0f) ||
         g_state.color_mask != SCE_GXM_COLOR_MASK_ALL || g_uniforms.uFlags2[0] != 0)
         return FS_HEAT_HAZE;
@@ -4670,9 +4673,11 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
         if (fs == FS_HEAT_HAZE)
         {
             fs = HeatProgram(vs, vao->pipeline_type, white_grid);
-            // Both mode 2 variants return alpha 1 for every surviving fragment.
-            // Normal blending would multiply src by 1 and dst by 0.
-            if (fs == FS_HEAT_PAIR || fs == FS_HEAT_DEFORM_COLOR)
+            // Mode 2 and the live ghost resolve (6) return alpha 1.
+            // The history pass (7) still needs its vertex mask blended.
+            if (fs == FS_HEAT_PAIR || fs == FS_HEAT_DEFORM_COLOR ||
+                (fs == FS_HEAT_GHOST && g_uniforms.uFlags2[3] == 6 &&
+                 g_state.blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL && g_state.fixed_alpha < 0.0f))
                 eff_blend = 0;
         }
         else if (fs == FS_FINDER_BLUR_COMPOSITE)
@@ -5013,14 +5018,14 @@ static_assert(kPhotoNotifSlot != kTraceNotifSlot && kPhotoNotifSlot != kNotifSlo
 static constexpr unsigned int kQuadBytes = 4U * 8U;            /* 4 verts, float2 clip xy */
 static constexpr int kDebugProbes = 2;                         /* probes echoed in first_batch */
 /* Control draws issued once, on the first batch that carries a probe of the
- * autotest dq_selftest (key kind kSelftestKind, above the engine's gameplay
- * kinds 0..4), at the pixel of that probe: one DEPTH_FUNC_ALWAYS draw (proves
+ * autotest dq_selftest (reserved key kind kSelftestKind), at the pixel of
+ * that probe: one DEPTH_FUNC_ALWAYS draw (proves
  * the visibility buffer, shader, viewport and quad produce counts at all) and
  * a depth ladder that brackets the depth value actually stored at that pixel.
  * Tying them to the self-test keeps a gameplay batch drawn during a screen
  * fade from taking the one-shot diagnostic. They use the last kDiagSlots
  * indices of the bank; keys use the first kKeySlots. */
-static constexpr int kSelftestKind = 5;
+static constexpr int kSelftestKind = MIKUPAN_POINT_DEPTH_KEY_SELFTEST;
 struct LadderStep
 {
     SceGxmDepthFunc func;

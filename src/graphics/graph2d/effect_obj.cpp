@@ -982,15 +982,20 @@ static inline bool PartsDeformNeedsProjection(float aprate)
 void Ig2NotePartsGrid();
 #endif
 
-static void PrepareGhostGrid(int stride, int count, float (*uv)[2], float (*ndc)[3])
+static void PrepareGhostGrid(int stride, int count, float (*uv)[2], float (*ndc)[3],
+                             const int *clipped)
 {
     // The enemy scripts use unit texture scale. Keep the projected sheet
     // intact and invert its displacement, bounded by half a grid cell.
     const int center = count / 2;
-    const float du = fabsf(uv[center + 1][0] - uv[center][0]);
-    const float dv = fabsf(uv[center + stride][1] - uv[center][1]);
+    // Clipped UVs are placeholders and cannot measure a projected cell.
+    const float du = center + 1 < count && !clipped[center] && !clipped[center + 1]
+        ? fabsf(uv[center + 1][0] - uv[center][0]) : 0.0f;
+    const float dv = center + stride < count && !clipped[center] && !clipped[center + stride]
+        ? fabsf(uv[center + stride][1] - uv[center][1]) : 0.0f;
     for (int i = 0; i < count; ++i)
     {
+        if (clipped[i]) continue;
         const float x = 2.0f * uv[i][0] - 1.0f;
         const float y = 1.0f - 2.0f * uv[i][1];
         const float dx = x - ndc[i][0];
@@ -1330,7 +1335,7 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
             src_uv = warped;
             memset(light, 0, total * sizeof(light[0]));
             memset(soft, 0, total * sizeof(soft[0]));
-            PrepareGhostGrid(pnumw + 1, total, src_uv, gl_ndc);
+            PrepareGhostGrid(pnumw + 1, total, src_uv, gl_ndc, gl_clip);
             const auto *fire = static_cast<const EFFECT_CONT *>(enemy.nee);
             if (primary && fire && fire->dat.uc8[0] == EF_ENEFIRE &&
                 fire->pnt[1] == &enemy.nee_col && enemy.nee_rate > 0.0f &&

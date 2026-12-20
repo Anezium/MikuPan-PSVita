@@ -72,6 +72,8 @@ def screen_copy_fixture(destination, code):
     header = read("src/graphics/graph2d/effect_sub.h")
     sub = read("src/graphics/graph2d/effect_sub.cpp")
     scr = read("src/graphics/graph2d/effect_scr.cpp")
+    ene = read("src/graphics/graph2d/effect_ene.cpp")
+    obj = read("src/graphics/graph2d/effect_obj.cpp")
     utils = read("src/mikupan/mikupan_utils.cpp")
     sprite = read("src/mikupan/rendering/mikupan_sprite.cpp")
     render = read("src/mikupan/rendering/mikupan_renderer.cpp")
@@ -80,6 +82,7 @@ def screen_copy_fixture(destination, code):
         section(ee, "typedef struct {\n  /// TBP0", "} sceGsTex0;") + "} sceGsTex0;",
         section(header, "typedef struct {\n\tsceGsTex0 g_GsTex0;", "} DRAW_ENV;") + "} DRAW_ENV;",
         section(render, "struct BlurFrame", "static int g_photo_capture_suppress"),
+        section(render, "static unsigned int g_enemy_out_capture_texture_id", "/// Pixel size to allocate"),
         section(scr, "#define INIT_TBP", "#define EFFECT_SCR_SCREEN_COPY_W"),
     ]
     (destination / "screen_types.inc").write_text("\n".join(types), encoding="utf-8")
@@ -90,11 +93,15 @@ def screen_copy_fixture(destination, code):
         function(code, "MikuPan_GPUSetVec2"), function(code, "MikuPan_SetCurrentShaderProgram"),
         *(function(utils, f"MikuPan_{fn}") for fn in (
             "GetPS2Viewport", "ConvertPs2HalfScreenCoordToNDCMaintainAspectRatio",
-            "ConvertGsDepthToNDC", "ConvertScaleColor")),
+            "ConvertGsDepthToNDC", "ConvertScaleColor", "ConvertColorFloat")),
+        function(ene, "EneWriteTexturedNdcVertex"), function(obj, "PrepareGhostGrid"),
         *(function(render, fn) for fn in (
             "MikuPan_GetFullScreenHalfExtent", "MikuPan_GetSceneCopyAllocSize",
             "MikuPan_CopyCurrentSceneToTexture", "CurrentBlurCamera", "SameBlurCamera",
-            "MikuPan_RequestPreviousBlurFrame", "MikuPan_RequestGhostFrame")),
+            "MikuPan_RequestPreviousBlurFrame", "MikuPan_RequestGhostFrame",
+            "MikuPan_IsValidEnemyOutCaptureSlot", "MikuPan_ReleaseEnemyOutCaptureSlot",
+            "MikuPan_EnsureEnemyOutCaptureTexture", "MikuPan_CaptureEnemyOutScreen",
+            "MikuPan_GetEnemyOutScreenCaptureTexture")),
         section(update, "static int MikuPan_UpdateScreenCopyTextureIndexed(", "    if (out_alpha_scale")
         + "\n" + section(update, "    int texture_w;", "    MikuPan_ScreenCopyReuse *reuse")
         + "\n#endif\n    return MikuPan_GPUCopyTexture(source_texture, g_screen_copy_texture, copy_w, copy_h);\n}",
@@ -104,7 +111,8 @@ def screen_copy_fixture(destination, code):
             "MikuPan_ScreenCopyBlendForHeatHaze", "MikuPan_ApplyHeatHazeTriangleState",
             "MikuPan_ApplyParticleTriangleState", "MikuPan_SetHeatCopyUniforms",
             "MikuPan_RenderScreenCopyTriangles3DDirectUvGSAlpha", "PrepareDeformSource",
-            "MikuPan_RenderTextureIdTriangles3DWithState", "MikuPan_RenderEnemyOutGrid")),
+            "MikuPan_RenderTextureIdTriangles3DWithState", "ExpandScreenCopy",
+            "MikuPan_RenderEnemyOutScreenCaptureTriangles", "MikuPan_RenderEnemyOutGrid")),
         *(function(sub, fn) for fn in (
             "EffectSubClampColor", "EffectSubConvertSpriteDepthToNDC",
             "EffectSubIsMainFramebufferAddress", "EffectSubIsLiveFramebufferTexture",
@@ -115,6 +123,30 @@ def screen_copy_fixture(destination, code):
         function(scr, "SubContrast2"), function(scr, "SubContrast3"),
     ]
     (destination / "screen_copy.inc").write_text("\n".join(body), encoding="utf-8")
+    (destination / "desktop_heat.inc").write_text(
+        function(sprite, "MikuPan_SetHeatCopyUniforms"), encoding="utf-8")
+
+    # Exercise the actual deduplication and cache with the control probe and
+    # flashlight both using object 0, point 0. Only driver polling is omitted.
+    depth = read("src/mikupan/gameplay/mikupan_point_depth.h")
+    autotest = read("vita/platform/vita_autotest.cpp")
+    gpu = read("src/mikupan/rendering/mikupan_gpu.h")
+    query = [
+        section(depth, "#define MIKUPAN_POINT_DEPTH_KEY_DEFAULT", "MIKUPAN_NAMESPACE_BEGIN"),
+        section(autotest, "#define AUTOTEST_DQ_KIND", "enum AutotestState"),
+        section(gpu, "#define MIKUPAN_GPU_DEPTH_QUERY_PENDING", "int MikuPan_GPUDepthQuery"),
+        "namespace dq {",
+        *(section(code, "static constexpr " + key + " =", "\n") for key in
+          ("int kMaxRequests", "int kCacheSlots", "uint32_t kCacheMaxAge", "int kSelftestKind")),
+        section(code, "struct Key\n{", "struct Bank\n{"),
+        "struct { Request requests[kMaxRequests]; CacheEntry cache[kCacheSlots]; "
+        "int request_count; uint32_t frame; } state, *g_dq = &state;",
+        "void Poll() {}",
+        function(code, "KeysEqual"), function(code, "CacheFind"), function(code, "CacheSet"),
+        function(code, "CacheGet"), "}",
+        function(code, "MikuPan_GPUDepthQueryPointVisibleWorldScreenQueued"),
+    ]
+    (destination / "depth_query.inc").write_text("\n".join(query), encoding="utf-8")
 
 
 def generate(destination):

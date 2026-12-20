@@ -426,6 +426,7 @@ int main() {
 def test_enemy_and_entry(tmp_dir):
     ene_ctl = read_src("src/ingame/enemy/ene_ctl.cpp")
     move_ctl = read_src("src/ingame/enemy/move_ctl.cpp")
+    effect = read_src("src/graphics/graph2d/effect.cpp")
     ap_fgost = read_src("src/ingame/entry/ap_fgost.cpp")
     ap_dgost = read_src("src/ingame/entry/ap_dgost.cpp")
     ap_ggost = read_src("src/ingame/entry/ap_ggost.cpp")
@@ -459,9 +460,9 @@ struct MOVE_BOX {
     u_char idx, pos_no, job_no, wait_time;
     u_short loop;
     COMM_PTR comm_add;
-    sceVu0FVECTOR pos, rot, spd;
+    sceVu0FVECTOR pos, rot, spd, tpos, trot;
 };
-struct ENE_DAT { u_char attr1; u_char dir; };
+struct ENE_DAT { u_char attr1, dir, wspd, rspd; };
 struct AENE_INFO_DAT { u_char soul_no; };
 struct ENE_WRK {
     u_int sta;
@@ -474,7 +475,12 @@ struct ENE_WRK {
     AENE_INFO_DAT *aie;
     MOVE_BOX move_box;
     COMM_PTR bcomm_add;
-    struct { sceVu0FVECTOR p0, p1; } mpos;
+    struct { sceVu0FVECTOR p0, p1, p9; } mpos;
+    u_char d_pd, d_pd2, ani_reso, apos_no, await_time;
+    u_int nee_col;
+    float nee_size;
+    int64_t acomm_add_top;
+    COMM_PTR acomm_add;
     sceVu0FVECTOR pp, sp, si, bep;
     LIGHT_PACK mylight;
 };
@@ -549,7 +555,33 @@ static void sceVu0SubVector(sceVu0FVECTOR d, sceVu0FVECTOR a, sceVu0FVECTOR b) {
     for (int k = 0; k < 4; ++k) d[k] = a[k] - b[k];
 }
 static float GetDistV2(sceVu0FVECTOR, sceVu0FVECTOR) { return 100.0f; }
-static void ResetEffects(void *) {}
+static constexpr u_char EWRK_AUTO = 3;
+static struct { void *ep; } fly_wrk[10];
+static int GetRndSP(int lo, int) { return lo; }
+static void GetTrgtRot(float *, float *, float *v, int) { std::memset(v, 0, sizeof(sceVu0FVECTOR)); }
+static float GetTrgtRotY(float *, float *) { return 0; }
+static void RotLimitChk(float *) {}
+static int ConvertRot2Dir(float, int) { return 0; }
+static int HitChkSegment2AllChk(float *, float *, float) { return 0; }
+static void sceVu0ScaleVector(float *d, float *s, float f) {
+    for (int i = 0; i < 4; ++i) d[i] = s[i] * f;
+}
+static u_char effects[8];
+static int effect_count;
+static void *SetPartsDeformEffect(int, int, int, float, float, float *, int, int, int, void *,
+                                  float *spd, float *rate, float *trate) {
+    assert(*spd > 0 && *rate > 0 && *trate > 0 && effect_count < 8);
+    effects[effect_count] = 1;
+    return &effects[effect_count++];
+}
+static void *CallFire(float *, int, int, int, float) { return nullptr; }
+static void *CallPartsDeform5(int, float, float, float *, u_char *) { return nullptr; }
+static constexpr int ADDRESS = 0x7e0000;
+static u_char commands[64];
+static int64_t MikuPan_GetHostAddress(int addr) {
+    assert(addr >= ADDRESS && addr < ADDRESS + 64);
+    return (intptr_t)(commands + (addr - ADDRESS));
+}
 static void EneSeOmenChk(ENE_WRK *, int) {}
 static void RequestSpirit(u_char, int) {}
 static void ReleaseEneTexture(u_char) {}
@@ -575,12 +607,26 @@ static void DummyMoveJob(MOVE_BOX *mb) { g_job_calls++; mb->wait_time = 1; }
 static void DummyBlinkJob(ENE_WRK *ew) { g_job_calls++; ew->bwait_time = 1; }
 static void (*CommJmpTbl[2])(MOVE_BOX *) = {DummyMoveJob, DummyMoveJob};
 static void (*BCommJmpTbl[2])(ENE_WRK *) = {DummyBlinkJob, DummyBlinkJob};
-static u_short ReadFadeDuration(MOVE_BOX *mb) {
-    u_short v = mb->comm_add.pu8[0] | (mb->comm_add.pu8[1] << 8);
-    mb->comm_add.pu16++;
-    return v;
-}
 """,
+        extract_region(move_ctl, "u_char er_max_tbl[", "// read a 16-bit"),
+        extract_region(ene_ctl, "int erootd0[", "u_char req_dmg_ef["),
+        extract_def(effect, "void ResetEffects("),
+        extract_def(move_ctl, "static bool ValidEnemyMoveSlot("),
+        extract_def(move_ctl, "static int ReadFadeDuration("),
+        extract_def(move_ctl, "int* GetEneRootData("),
+        extract_def(move_ctl, "u_char GetEneRootMax("),
+        extract_def(move_ctl, "void EJob004("),
+        extract_def(move_ctl, "void EJob015("),
+        extract_def(move_ctl, "void EJob01B("),
+        extract_def(move_ctl, "void EJob022("),
+        extract_def(move_ctl, "void EJob023("),
+        extract_def(move_ctl, "void EJob02B("),
+        extract_def(move_ctl, "void EJob048("),
+        extract_def(move_ctl, "void EJob056("),
+        extract_def(move_ctl, "void BJob00C("),
+        extract_def(move_ctl, "void BJob014("),
+        extract_def(ene_ctl, "void EneNormalEffectCtrl("),
+        extract_def(ene_ctl, "void EneARatioDataSet("),
         extract_region(map_area, "u_char area_dat[", "AREA_WRK area_wrk"),
         extract_def(map_area, "u_char GetRoomArea("),
         extract_def(ene_ctl, "int EneWrkReleaseChk("),
@@ -602,7 +648,119 @@ static u_short ReadFadeDuration(MOVE_BOX *mb) {
         extract_def(ap_rgost, "void SetRareGhostDispAlpha("),
         extract_def(ap_rgost, "void RareGhostDispCtrl("),
         r"""
+static void TestEnemyCommands() {
+    ENE_WRK& auto_ene = ene_wrk[EWRK_AUTO];
+    ENE_DAT dat = {0, 0, 7, 9};
+    auto_ene.dat = &dat;
+    auto_ene.slight_svo = 0xfe;
+    MOVE_BOX& mb = auto_ene.move_box;
+    mb.idx = EWRK_AUTO;
+    u_char turn[] = {2, 1};
+    mb.comm_add.pu8 = turn;
+    EJob015(&mb);
+    assert(mb.pos_no == 1 && (auto_ene.sta & 0x800000));
+    EJob015(&mb);
+    EJob015(&mb);
+    EJob015(&mb);
+    assert(!mb.pos_no && !(auto_ene.sta & 0x800000) && mb.spd[2] == 7);
+    u_char deform[] = {1, 0, 2, 0, 3, 0};
+    mb.comm_add.pu8 = deform;
+    EJob01B(&mb);
+    assert(effect_count == 1 && auto_ene.nee_col == 0x40404860);
+    u_char fade[] = {0, 0, 0, 1, 0, 1, 0, 0, 0};
+    auto_ene.tr_rate = 100;
+    mb.comm_add.pu8 = fade;
+    EJob022(&mb);
+    assert(mb.loop == 2 && mb.comm_add.pu8 == fade + 9);
+    EJob022(&mb);
+    assert(auto_ene.tr_rate == 50);
+    EJob022(&mb);
+    EJob022(&mb);
+    assert(!mb.pos_no && !auto_ene.tr_rate && !(auto_ene.sta & 0x2000000));
+    mb.comm_add.pu8 = fade;
+    EJob023(&mb);
+    assert(mb.wait_time == 2 && mb.comm_add.pu8 == fade + 9);
+    EJob023(&mb);
+    u_char duration[] = {2, 0};
+    mb.comm_add.pu8 = duration;
+    auto_ene.tr_rate = 80;
+    EJob048(&mb);
+    assert(auto_ene.tr_rate == 40);
+    EJob048(&mb);
+    EJob048(&mb);
+    assert(!mb.pos_no && !auto_ene.tr_rate);
+
+    // Routes are regular-enemy data. Skip all operands through the sentinel
+    // for the automatic slot and cap the regular slot at its storage size.
+    assert(GetEneRootData(3) == nullptr && GetEneRootData(255) == nullptr);
+    assert(GetEneRootMax(3) == 0 && GetEneRootMax(255) == 0);
+    u_char route[22 * 6] = {};
+    for (int i = 0; i < 21; ++i) route[i * 6] = i + 1;
+    std::memset(route + 21 * 6, 0xff, 6);
+    mb.comm_add.pu8 = route;
+    EJob056(&mb);
+    assert(mb.comm_add.pu8 == route + sizeof(route) && er_max_tbl[3] == 0);
+    mb.comm_add.pu8 = route;
+    EJob004(&mb);
+    assert(mb.pos_no == 100 && mb.wait_time == 1);
+    MOVE_BOX regular = {};
+    regular.idx = 2;
+    regular.comm_add.pu8 = route;
+    EJob056(&regular);
+    assert(GetEneRootMax(2) == 20 && erootd2[19][0] == 20);
+    assert(regular.comm_add.pu8 == route + sizeof(route));
+    void (*jobs[])(MOVE_BOX *) = {EJob004, EJob015, EJob01B, EJob022, EJob023, EJob048, EJob056};
+    for (auto job : jobs) {
+        MOVE_BOX projectile = {};
+        projectile.idx = 9;
+        job(&projectile);
+        assert(projectile.wait_time == 0xff && projectile.pos_no == 0);
+    }
+
+    u_char active[3] = {1, 1, 1};
+    u_char stop[] = {0xff, 0, 0, 0};
+    auto_ene.pdf = &active[0];
+    auto_ene.pdf2 = &active[1];
+    auto_ene.bcomm_add.pu8 = stop;
+    BJob00C(&auto_ene);
+    auto_ene.bcomm_add.pu8 = stop;
+    BJob014(&auto_ene);
+    assert(!auto_ene.pdf && !auto_ene.pdf2 && !active[0] && !active[1]);
+    fly_wrk[3].ep = &active[2];
+    stop[0] = 0;
+    mb.comm_add.pu8 = stop;
+    EJob02B(&mb);
+    assert(!fly_wrk[3].ep && !active[2]);
+    MOVE_BOX invalid = {};
+    invalid.idx = 10;
+    EJob02B(&invalid);
+    assert(invalid.wait_time == 0xff);
+
+    // A cancelled slot 2 effect must release its own handle, leaving slot 0 active.
+    plyr_wrk.mode = 1;
+    for (int i = 0; i <= 2; i += 2) {
+        ENE_WRK& ew = ene_wrk[i];
+        ew.move_box.idx = i;
+        ew.hp = ew.ani_reso = ew.tr_rate = 1;
+        for (int t = 0; t < 63; ++t) EneNormalEffectCtrl(&ew);
+    }
+    assert(effect_count == 3);
+    plyr_wrk.mode = 0;
+    EneNormalEffectCtrl(&auto_ene);
+    EneNormalEffectCtrl(&ene_wrk[2]);
+    assert(effects[1] && !effects[2]);
+    EneNormalEffectCtrl(&ene_wrk[0]);
+    assert(!effects[1]);
+
+    commands[0] = 8; commands[8] = 16; commands[18] = 24; commands[28] = 32;
+    EneARatioDataSet(&auto_ene, 2);
+    assert(auto_ene.acomm_add_top == (intptr_t)commands);
+    assert(auto_ene.acomm_add.wrk == (intptr_t)(commands + 32));
+    std::memset(ene_wrk, 0, sizeof(ene_wrk));
+}
+
 int main() {
+    TestEnemyCommands();
     // 1. EneWrkReleaseChk must NOT decrement room point_num when plight_svm == 0xff.
     std::memset(&room_wrk, 0, sizeof(room_wrk));
     room_wrk.mylight[0].point_num = 1;

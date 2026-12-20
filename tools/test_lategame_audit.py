@@ -741,10 +741,9 @@ int main() {
     run_case(tmp_dir, "enemy_and_entry", "\n".join(code))
 
 
-def test_mc_album_and_libmc(tmp_dir):
+def test_mc_album(tmp_dir):
     mc_at = read_src("src/mc/mc_at.cpp")
     mc_exec = read_src("src/mc/mc_exec.cpp")
-    libmc = read_src("sdk/sce/libmc.cpp")
 
     code = [
         r"""
@@ -758,7 +757,8 @@ using u_int = unsigned int;
 #define KEYCODE "BA"
 #define PRODUCT_CODE "SLES-50821"
 
-struct sceMcTblGetDir { unsigned char EntryName[32]; };
+constexpr int sceMcFileAttrSubdir = 0x20;
+struct sceMcTblGetDir { unsigned short AttrFile; unsigned char EntryName[32]; };
 struct sceMcIconSys {
     unsigned char Head[4];
     unsigned short Reserv1;
@@ -793,13 +793,9 @@ static float mc_lightcol[3][4] = {};
 static float mc_ambient[4] = {};
 static const char *mc_iconName[1] = {"icon.ico"};
 
-static int strindex(const char *s, const char *needle) {
-    const char *p = std::strstr(s, needle);
-    return p ? (int)(p - s) : -1;
-}
 """,
         extract_def(mc_exec, "char mcCheckRootList("),
-        extract_def(mc_exec, "char mcGetAlbumNo("),
+        extract_def(mc_exec, "int mcGetAlbumNo("),
         r"""
 static void TestIconSysHead() {
     sceMcIconSys sys;
@@ -832,6 +828,7 @@ int main() {
     };
     mc_ctrl.dir.file_num = (u_int)(sizeof(names) / sizeof(names[0]));
     for (u_int i = 0; i < mc_ctrl.dir.file_num; ++i) {
+        mc_ctrl.dir.table[i].AttrFile = sceMcFileAttrSubdir;
         std::strcpy((char *)mc_ctrl.dir.table[i].EntryName, names[i]);
     }
     mcCheckRootList();
@@ -863,66 +860,7 @@ int main() {
     ]
     run_case(tmp_dir, "mc_album_bounds", "\n".join(code))
 
-    # libmc sceMcDelete / sceMcFormat retval & NUL termination.
-    libmc_code = [
-        r"""
-#include <cassert>
-#include <cstring>
-
-constexpr int sceMcExecFinish = 1;
-constexpr int sceMcExecIdle = 0;
-constexpr int sceMcExecRun = 0;
-constexpr int sceMcResSucceed = 0;
-constexpr int sceMcResNoEntry = -4;
-constexpr int sceMcResFailReplace = -5;
-constexpr int sceMcErrNullStr = -10;
-constexpr int sceMcTypePS2 = 2;
-constexpr int SCE_MC_FUNC_DELETE = 1;
-constexpr int SCE_MC_FUNC_FORMAT = 2;
-constexpr int SCE_MC_FUNC_MKDIR = 3;
-constexpr int SCE_MC_FUNC_GETINFO = 4;
-constexpr int SCE_MC_FUNC_WRITE = 5;
-constexpr int SCE_MC_FUNC_READ = 6;
-constexpr int SCE_MC_FUNC_CLOSE = 7;
-constexpr int SCE_MC_FUNC_OPEN = 8;
-constexpr int SCE_MC_FUNC_GETDIR = 9;
-struct sceMcTblGetDir { int dummy; };
-struct MikuPan_McTblGetDir { int dummy; };
-#define info_log(...) ((void)0)
-static bool MikuPan_CreateFolder(const char *) { return true; }
-static bool MikuPan_WriteFile(const char *, const void *, int) { return true; }
-static bool MikuPan_ReadFile(const char *, void *, int) { return false; }
-static bool MikuPan_FolderExists(const char *) { return false; }
-static int MikuPan_GetListFiles(const char *, MikuPan_McTblGetDir *, int) { return 0; }
-""",
-        extract_region(libmc, "int retval = 0;", "MIKUPAN_NAMESPACE_END"),
-        r"""
-int main() {
-    int cmd = 0, result = 0;
-    // Simulate a failed read setting retval = sceMcResNoEntry (-4).
-    sceMcRead(0, nullptr, 16);
-    assert(sceMcSync(0, &cmd, &result) == sceMcExecFinish && result == sceMcResNoEntry);
-
-    // sceMcDelete and sceMcFormat must set retval = sceMcResSucceed (not leak -4).
-    sceMcDelete(0, 0, "/test");
-    assert(sceMcSync(0, &cmd, &result) == sceMcExecFinish && result == sceMcResSucceed);
-
-    sceMcRead(0, nullptr, 16);
-    sceMcSync(0, &cmd, &result);
-    sceMcFormat(0, 0);
-    assert(sceMcSync(0, &cmd, &result) == sceMcExecFinish && result == sceMcResSucceed);
-
-    // Overlong path must still be NUL-terminated.
-    char long_path[2048];
-    std::memset(long_path, 'A', sizeof(long_path) - 1);
-    long_path[sizeof(long_path) - 1] = '\0';
-    sceMcOpen(0, 0, long_path, 0);
-    assert(sifParamPath[sizeof(sifParamPath) - 1] == '\0');
-    return 0;
-}
-""",
-    ]
-    run_case(tmp_dir, "libmc_retval", "\n".join(libmc_code))
+    # The full libmc implementation and filesystem are exercised by test_vita_saves.py.
 
 
 def test_movie_and_ingame_init(tmp_dir):
@@ -1154,7 +1092,7 @@ def main():
         test_map_camera_and_doors(tmp_dir)
         test_events_and_wansoul(tmp_dir)
         test_enemy_and_entry(tmp_dir)
-        test_mc_album_and_libmc(tmp_dir)
+        test_mc_album(tmp_dir)
         test_movie_and_ingame_init(tmp_dir)
     print("Late-game audit regression tests passed")
 

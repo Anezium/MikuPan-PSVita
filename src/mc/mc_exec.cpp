@@ -91,6 +91,7 @@ static u_int mcFindListedFileSize(const char *name)
 
     for (i = 0; i < mc_ctrl.dir.file_num; i++)
     {
+        if (mc_ctrl.dir.table[i].AttrFile & sceMcFileAttrSubdir) continue;
         if (strcmp((char *)mc_ctrl.dir.table[i].EntryName, entry_name) == 0)
         {
             return mc_ctrl.dir.table[i].FileSizeByte;
@@ -275,7 +276,10 @@ void mcAcsFileReq(char type, int mode, int header)
 
         if (header != 0)
         {
-            mc_ctrl.rw.size = sizeof(MC_ALBUM_HEADER) + sizeof(MC_DATA_STR);
+            // mcMakeSaveFile and mcSetLoadFile start the payload at work_addr[4].
+            constexpr int header_size = 4 * sizeof(u_int) + sizeof(MC_ALBUM_HEADER);
+            static_assert(header_size == 48);
+            mc_ctrl.rw.size = header_size;
         }
         else
         {
@@ -421,6 +425,7 @@ char mcCheckFileList()
 
         for (i = 0; i < mc_ctrl.dir.file_num; i++)
         {
+            if (mc_ctrl.dir.table[i].AttrFile & sceMcFileAttrSubdir) continue;
             if (strindex((char *)mc_ctrl.dir.table[i].EntryName, KEYCODE PRODUCT_CODE "zero") >= 0)
             {
                 file_num++;
@@ -447,6 +452,7 @@ char mcCheckFileList()
 
         for(i = 0; i < mc_ctrl.dir.file_num; i++)
         {
+            if (mc_ctrl.dir.table[i].AttrFile & sceMcFileAttrSubdir) continue;
             if (strindex((char *)mc_ctrl.dir.table[i].EntryName, str) >= 0)
             {
                 file_num++;
@@ -470,6 +476,7 @@ char mcCheckFileList()
 
     for (i = 0; i < mc_ctrl.dir.file_num; i++)
     {
+        if (mc_ctrl.dir.table[i].AttrFile & sceMcFileAttrSubdir) continue;
         if (strindex((char *)(mc_ctrl.dir.table[i].EntryName), "icon.sys") >= 0)
         {
             file_num++;
@@ -492,6 +499,7 @@ char mcCheckFileList()
 
     for (i = 0; i < mc_ctrl.dir.file_num; i++)
     {
+        if (mc_ctrl.dir.table[i].AttrFile & sceMcFileAttrSubdir) continue;
         if (strindex((char *)(mc_ctrl.dir.table[i].EntryName), (char *)mc_iconName[0]) >= 0)
         {
             file_num++;
@@ -525,53 +533,23 @@ char mcCheckFileList()
 
 char mcCheckRootList()
 {
-    u_int i;
-    u_int j;
-    u_int file_num;
-    char str[256];
+    constexpr char prefix[] = KEYCODE PRODUCT_CODE "albm";
+    memset(mc_ctrl.album.file_no, 0xff, sizeof(mc_ctrl.album.file_no));
+    memset(mc_ctrl.album.sta, 0xff, sizeof(mc_ctrl.album.sta));
+    mc_ctrl.album.file_num = 0;
 
-    for (i = 0; i < mc_ctrl.dir.file_num; i++)
+    for (int i = 0; i < mc_ctrl.dir.file_num && mc_ctrl.album.file_num < 5; ++i)
     {
-       // debug code ?
+        const auto& entry = mc_ctrl.dir.table[i];
+        const char *name = (const char *)entry.EntryName;
+        if (!(entry.AttrFile & sceMcFileAttrSubdir) ||
+            strncmp(name, prefix, sizeof(prefix) - 1) != 0 || name[sizeof(prefix)] != '\0')
+            continue;
+
+        const char digit = name[sizeof(prefix) - 1];
+        if (digit >= '0' && digit <= '4')
+            mc_ctrl.album.file_no[mc_ctrl.album.file_num++] = digit - '0';
     }
-
-    file_num = 0;
-
-    for (i = 0; i < 5; i++)
-    {
-        mc_ctrl.album.file_no[i] = 0xff;
-        mc_ctrl.album.sta[i] = 0xff;
-    }
-
-    for (i = 0; i < mc_ctrl.dir.file_num && file_num < 5; i++)
-    {
-        if (strindex((char *)mc_ctrl.dir.table[i].EntryName, KEYCODE PRODUCT_CODE "albm") >= 0)
-        {
-            j = 0;
-
-            while (mc_ctrl.dir.table[i].EntryName[j] != '\0')
-            {
-                j++;
-            }
-
-            if (j == 0)
-            {
-                continue;
-            }
-
-            const unsigned char digit = mc_ctrl.dir.table[i].EntryName[j - 1];
-            if (digit < '0' || digit > '4')
-            {
-                continue;
-            }
-
-            mc_ctrl.album.file_no[file_num] = digit - '0';
-
-            file_num++;
-        }
-    }
-
-    mc_ctrl.album.file_num = file_num;
 
     return 0;
 }
@@ -931,7 +909,7 @@ void mcSetHeaderFile()
     }
 }
 
-char mcGetAlbumNo()
+int mcGetAlbumNo()
 {
     u_int i;
     char flg[5] = { 0, 0, 0, 0, 0 };

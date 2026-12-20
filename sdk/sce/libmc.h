@@ -77,7 +77,7 @@ TYPEDEF_ALIGNED(64, struct
 #define sceMcFileAttrWritable		SCE_STM_W
 #define sceMcFileAttrExecutable		SCE_STM_X
 #define sceMcFileAttrDupProhibit	SCE_STM_C
-#define sceMcFileAttrSubdir		    SCE_STM_D
+#define sceMcFileAttrSubdir		    0x0020
 #define sceMcFileAttrClosed		    0x0080
 #define sceMcFileAttrPDAExec		0x0800
 #define sceMcFileAttrPS1		    0x1000

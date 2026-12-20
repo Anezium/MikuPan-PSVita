@@ -1,4 +1,5 @@
 #include "vita_diag.h"
+#include "vita_livearea.h"
 #include "vita_autotest.h"
 #include "power_cb.h"
 #include "ffmpeg_probe.h"
@@ -461,6 +462,7 @@ int main(int argc, char **argv)
 
     MikuPan_DiagInit();
     MikuPan_DiagMarker("main_entry");
+    VitaLiveArea::Refresh();
 
     MikuPan_StartupConfig cfg;
     MikuPan_DiagLoadStartupConfig(&cfg, argc, argv);

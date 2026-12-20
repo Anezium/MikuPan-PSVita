@@ -71,6 +71,11 @@ the Vita, or **7 GB** with the optional Japanese pack.
 album and settings. If you already have working EU data, install the new VPK
 with VitaShell. It keeps your current frame rate selection.
 
+For the borderless LiveArea, install the EU VPK **over the existing
+bubble** in VitaShell. Keep the game installed. An in-game update can
+refresh the background and logo while retaining the silver **Start**
+button on older installations. See [LiveArea updates](vita/LIVEAREA.md).
+
 1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.0-beta/Project-Zero-EU-25th.vpk)
    for the Vita and [VitaDataKit-EU-25th.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.0-beta/VitaDataKit-EU-25th.zip)
    for your computer. The [installation guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.0-beta/INSTALL.md)

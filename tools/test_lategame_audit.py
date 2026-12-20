@@ -239,7 +239,7 @@ static u_char GetDataRoom(u_char, u_char) { return g_door_room_ret; }
 
 static u_char g_furn_rids[2] = {1, 5};
 static int g_furn_room_tbl[2] = {2, 3};
-static int g_furn_dt_cnt = 5;
+static u_char g_furn_dt_cnt[1] = {5};
 static FURN_DATA_POP g_fdpp = {0};
 static int g_furn_fdt = 5;
 static int g_furn_room_list[6] = {4, 6, 6, 6, 6, 6};
@@ -248,7 +248,7 @@ static void *MikuPan_GetHostPointer(int offset) {
         case 1: return g_furn_room_tbl;
         case 2: return g_furn_rids;
         case 3: return g_furn_room_list;
-        case 4: return &g_furn_dt_cnt;
+        case 4: return g_furn_dt_cnt;
         case 5: return &g_fdpp;
         case 6: return &g_furn_fdt;
         default: assert(false && "unexpected offset"); return nullptr;
@@ -298,6 +298,10 @@ int main() {
     g_set_furn_calls = 0;
     FurnDataInit();
     assert(g_set_furn_calls == 0);
+    furn_wrk[59].use = FURN_USER_NOTHING;
+    g_furn_dt_cnt[0] = 1;
+    FurnDataInit();
+    assert(g_set_furn_calls == 1);
 
     // 4. SetAreaLoadRoom + AreaRoomAllLoad bounds & area_wrk.room[load_count] write.
     assert(SetAreaLoadRoom(0, 0xff) == 0);
@@ -426,6 +430,7 @@ def test_enemy_and_entry(tmp_dir):
     ap_dgost = read_src("src/ingame/entry/ap_dgost.cpp")
     ap_ggost = read_src("src/ingame/entry/ap_ggost.cpp")
     ap_rgost = read_src("src/ingame/entry/ap_rgost.cpp")
+    map_area = read_src("src/ingame/map/map_area.cpp")
 
     code = [
         r"""
@@ -563,7 +568,7 @@ static void CallWanderSoul(u_char, sceVu0FVECTOR) {}
 static void BattleEndEventOpenJudge(u_char) {}
 static int EnemyUseJudge(int) { return 0; }
 static int IsAllConnectDoorClose() { return 1; }
-static int GetRoomArea(u_char) { return 0xff; }
+
 
 static int g_job_calls = 0;
 static void DummyMoveJob(MOVE_BOX *mb) { g_job_calls++; mb->wait_time = 1; }
@@ -576,6 +581,8 @@ static u_short ReadFadeDuration(MOVE_BOX *mb) {
     return v;
 }
 """,
+        extract_region(map_area, "u_char area_dat[", "AREA_WRK area_wrk"),
+        extract_def(map_area, "u_char GetRoomArea("),
         extract_def(ene_ctl, "int EneWrkReleaseChk("),
         extract_def(ene_ctl, "u_char EneTrtryChk("),
         extract_def(ene_ctl, "void EneLightCtrl("),
@@ -665,6 +672,9 @@ int main() {
     ene_wrk[0].bcomm_add.pu8 = mcmd + 1;
     EneBlinkCtrl(&ene_wrk[0]);
     assert(g_job_calls == 0);
+
+    assert(GetRoomArea(0xff) == 0xff);
+    assert(GetRoomArea(14) == 1 && GetRoomArea(34) == 10);
 
     // 6. BJob012 tr_time == 1 and EJob040/041/05F zero duration must not div-by-zero.
     ene_wrk[0].move_box.idx = 0;

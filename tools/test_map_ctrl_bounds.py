@@ -26,13 +26,12 @@ using sceVu0FVECTOR = float[4];
 constexpr int MAP_DATA_ADDRESS = 0;
 struct { int64_t dat_adr; } map_wrk;
 struct { u_char msn_no; } ingame_wrk;
-struct { u_char camera_no, camera_bno, height_no, height_num; } room_wrk;
+struct { u_char camera_no, camera_bno, height_no, height_num, room_num; } room_wrk;
 struct { struct { u_char room_no; } pr_info; struct { float pos[3]; } move_box; float bwp[4]; } plyr_wrk;
 u_char gtmp_cam_type, gtmp_room;
 u_short gtmp_cam_no;
 u_char GetDoorDataRoom(u_char) { std::abort(); }
-u_char GetRoomIdFromRoomNo(u_char, u_char room) { assert(room != 0xff); return 23; }
-int GetPointRoomNo(u_short, u_short) { return 0xff; }
+u_char GetDoorRoomIdFromRoomNo(u_char) { std::abort(); }
 
 // Only two records exist. All other slots (including 256) translate to a trap.
 int rooms[] = {2, 3}, areas[257] = {4, 5, 6}, count = 2;
@@ -48,6 +47,12 @@ int cam_rec_ok[2] = {20, 21};
 int cam_rec_bady[2] = {22, 23};
 int cam_rec_degen[2] = {20, 24};
 int cam_areas[3] = {4, 25, 26};
+// Room 23 is second in the floor list but first in the height list.
+// Only its second trigger covers the queried point.
+int floor_rooms[] = {31, 32, 33}, room_a[] = {40, 17}, room_b[] = {50, 18};
+u_char floor_ids[] = {2, 7, 23}, miss[] = {1, 7}, hit[] = {1, 8};
+short base_a = 500, base_b = -10, trigger_height = 75;
+int heights[] = {4, 61, 62}, low[] = {70, 17}, high[] = {80, 18};
 int reads, tests, fail_at;
 void *failure;
 void *MikuPan_GetHostPointer(int offset) {
@@ -72,6 +77,18 @@ void *MikuPan_GetHostPointer(int offset) {
         case 26: return cam_rec_bady;
         case 27: return cam_areas;
         case 28: return cam_rec_degen;
+        case 30: return floor_rooms;
+        case 31: return floor_ids;
+        case 32: return room_a;
+        case 33: return room_b;
+        case 46: return &base_a;
+        case 48: case 74: return miss;
+        case 56: return &base_b;
+        case 58: case 84: return hit;
+        case 60: return heights;
+        case 61: return low;
+        case 62: return high;
+        case 80: return &trigger_height;
         default: assert(false && "invalid PS2 map offset"); std::abort();
     }
 }
@@ -144,6 +161,39 @@ int main() {
         }
     }
 
+    base[MAP_ROOM_DAT] = 30;
+    rooms[1] = 60;
+    room_wrk.room_num = 2;
+    room_wrk.height_num = 1;
+    room_wrk.height_no = 77;
+    fail_at = 0;
+    ResetMapLookups();
+    assert(GetPointRoom(28810, 27310) == 23);
+    assert(GetPointHeight(28810, 27310) == 65.0f);
+    assert(room_wrk.height_no == 77 && room_wrk.height_num == 1);
+    room_wrk.height_num = 200;
+    count = 1;
+    assert(GetPointHeight(28810, 27310) == 0.0f);
+    count = 2;
+    for (int bad = 0; bad >= -1; --bad) {
+        failure = (void *)(intptr_t)bad;
+        for (int off : {30, 31, 33, 58, 18, 1, 2, 60, 4, 62, 84, 80, 56}) {
+            fail_at = off;
+            ResetMapLookups();
+            assert(GetPointHeight(28810, 27310) == 0.0f);
+            assert(room_wrk.height_no == 77);
+        }
+    }
+    fail_at = 0;
+    floor_ids[0] = 1;
+    ResetMapLookups();
+    assert(GetPointHeight(28810, 27310) == 0.0f);
+    floor_ids[0] = 2;
+    ids[1] = 7;
+    ResetMapLookups();
+    assert(GetPointHeight(28810, 27310) == 0.0f);
+    ids[1] = 23;
+
     // MapCameraCdivideAB + GetMCLocalPosPer bounds, pointer translation, and degeneracy.
     fail_at = 0;
     failure = nullptr;
@@ -180,9 +230,11 @@ def main():
     code = [STUBS, extract_region(ENUMS, "enum MAP_TYPE_CODE", "};") + "};",
             extract_region(SOURCE, "struct MapRoomLookup", "int MissonMapDataLoad("),
             extract_function(SOURCE, "u_char GetDataRoom("),
+            extract_function(SOURCE, "u_char GetRoomIdFromRoomNo("),
             extract_region(SOURCE, "static int *GetRoomAreas(", "static u_char GetDataNum(")]
     definitions = SOURCE[SOURCE.index("static int *GetRoomAreas("):]
-    for signature in ("u_char PosInAreaJudge1(", "static int *MapDebugGetDataRecord(",
+    for signature in ("u_char PosInAreaJudge0(", "int GetPointRoomNo(",
+                      "u_char PosInAreaJudge1(", "static int *MapDebugGetDataRecord(",
                       "int GetPointRoom(", "float GetPointHeight(", "int GetRoomPos(",
                       "static u_char CameraChangeJudgeEach(", "static u_char CameraChangeJudge(",
                       "static u_char HeightChangeJudge(", "static u_short GetNowCameraEach(",

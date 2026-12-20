@@ -85,6 +85,12 @@ struct MapRoomLookup
 };
 static MapRoomLookup room_lookup[MAP_MOVE_MOT + 1];
 
+static bool IsInvalidMapPointer(const void *ptr)
+{
+    // The PS2 address translator returns -1 for an unmapped address.
+    return ptr == nullptr || ptr == (void *)-1;
+}
+
 static void ResetMapLookups()
 {
     memset(room_lookup, 0, sizeof(room_lookup));
@@ -763,25 +769,46 @@ static u_char GetRoomNumFloor(u_char floor)
 
 static int *GetRoomAreas(u_char map, u_char index)
 {
+    if (index == 0xff || map > MAP_MOVE_MOT || IsInvalidMapPointer((void *)map_wrk.dat_adr))
+        return nullptr;
+
     const auto &entry = room_lookup[map];
     if (entry.areas && entry.base == map_wrk.dat_adr &&
         entry.mission == ingame_wrk.msn_no && entry.index == index)
         return entry.areas;
 
     int *rooms = (int *)MikuPan_GetHostPointer(((int *)map_wrk.dat_adr)[map] + MAP_DATA_ADDRESS);
-    return (int *)MikuPan_GetHostPointer(rooms[index + 1] + MAP_DATA_ADDRESS);
+    if (IsInvalidMapPointer(rooms))
+        return nullptr;
+    int *areas = (int *)MikuPan_GetHostPointer(rooms[index + 1] + MAP_DATA_ADDRESS);
+    return IsInvalidMapPointer(areas) ? nullptr : areas;
 }
 
-static int *GetAreaData(u_char map, u_char index, u_char data)
+static u_char GetRoomAreaCount(const int *areas)
 {
-    return (int *)MikuPan_GetHostPointer(GetRoomAreas(map, index)[data + 1] + MAP_DATA_ADDRESS);
+    if (IsInvalidMapPointer(areas))
+        return 0;
+    const u_char *count = (u_char *)MikuPan_GetHostPointer(areas[0] + MAP_DATA_ADDRESS);
+    return IsInvalidMapPointer(count) ? 0 : *count;
 }
 
 static u_char GetRoomAreaCount(u_char map, u_char index)
 {
-    if (index == 0xff)
-        return 0;
-    return *(u_char *)MikuPan_GetHostPointer(GetRoomAreas(map, index)[0] + MAP_DATA_ADDRESS);
+    return GetRoomAreaCount(GetRoomAreas(map, index));
+}
+
+static int *GetAreaData(u_char map, u_char index, u_char data)
+{
+    // No camera trigger matched, or a cached index belongs to a different room.
+    if (data == 0xff)
+        return nullptr;
+
+    const int *areas = GetRoomAreas(map, index);
+    if (!areas || data >= GetRoomAreaCount(areas))
+        return nullptr;
+
+    int *record = (int *)MikuPan_GetHostPointer(areas[data + 1] + MAP_DATA_ADDRESS);
+    return IsInvalidMapPointer(record) ? nullptr : record;
 }
 
 static u_char GetDataNum(u_char map, u_char room)
@@ -803,6 +830,12 @@ static u_char CameraChangeJudgeEach(u_char cam_type, u_short cam_no)
     gtmp_cam_type = cam_type;
     gtmp_cam_no = cam_no;
 
+    if (cam_no == 0xff)
+    {
+        gtmp_room = 0xff;
+        return 0;
+    }
+
     room_no = GetDataRoom(cam_type, plyr_wrk.pr_info.room_no);
     gtmp_room = room_no;
 
@@ -811,11 +844,17 @@ static u_char CameraChangeJudgeEach(u_char cam_type, u_short cam_no)
 
 static u_char CameraChangeJudge()
 {
+    if (room_wrk.camera_no == 0xff)
+        return 0;
+
     return PosInAreaJudge1(MAP_CAMERA, GetDataRoom(MAP_CAMERA, plyr_wrk.pr_info.room_no), room_wrk.camera_no, plyr_wrk.move_box.pos[2], plyr_wrk.move_box.pos[0]);
 }
 
 static u_char HeightChangeJudge()
 {
+    if (room_wrk.height_no == 0xff)
+        return 0;
+
     return PosInAreaJudge1(
         MAP_HEIGHT, GetDataRoom(MAP_HEIGHT, plyr_wrk.pr_info.room_no),
         room_wrk.height_no, plyr_wrk.move_box.pos[2], plyr_wrk.move_box.pos[0]
@@ -985,7 +1024,7 @@ u_char GetDataRoom(u_char map, u_char room_id)
         return GetDoorDataRoom(room_id);
     }
 
-    if (map > MAP_MOVE_MOT || !map_wrk.dat_adr)
+    if (map > MAP_MOVE_MOT || IsInvalidMapPointer((void *)map_wrk.dat_adr))
         return 0xff;
 
     auto &entry = room_lookup[map];
@@ -995,7 +1034,11 @@ u_char GetDataRoom(u_char map, u_char room_id)
 
     addr0 = (int *)(map_wrk.dat_adr + map * 4);
     addr0 = (int *)MikuPan_GetHostPointer(*addr0 + MAP_DATA_ADDRESS);
+    if (IsInvalidMapPointer(addr0))
+        return 0xff;
     addr1 = (u_char *)MikuPan_GetHostPointer(*addr0 + MAP_DATA_ADDRESS);
+    if (IsInvalidMapPointer(addr1))
+        return 0xff;
 
     room_num = *addr1;
 
@@ -1013,7 +1056,10 @@ u_char GetDataRoom(u_char map, u_char room_id)
 
     entry = {map_wrk.dat_adr, ingame_wrk.msn_no, room_id, (u_char)(i == room_num ? 0xff : i), nullptr};
     if (entry.index != 0xff && (map == MAP_REQ_EVENT || map == MAP_FIND_DAT || map == MAP_MOVE_MOT))
-        entry.areas = (int *)MikuPan_GetHostPointer(addr0[i + 1] + MAP_DATA_ADDRESS);
+    {
+        int *areas = (int *)MikuPan_GetHostPointer(addr0[i + 1] + MAP_DATA_ADDRESS);
+        entry.areas = IsInvalidMapPointer(areas) ? nullptr : areas;
+    }
     return entry.index;
 }
 
@@ -1171,11 +1217,14 @@ int GetPointRoomNoFloor(u_short pos_x, u_short pos_z, u_char floor)
 int GetPointRoom(u_short pos_x, u_short pos_z)
 {
     int *addr;
+    const int room = GetPointRoomNo(pos_x, pos_z);
+    if (room == 0xff)
+        return 0xff;
 
     addr = (int *)(map_wrk.dat_adr);
     addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
 
-    return *(u_char *)MikuPan_GetHostPointer(*addr + GetPointRoomNo(pos_x, pos_z) + 1 + MAP_DATA_ADDRESS);
+    return *(u_char *)MikuPan_GetHostPointer(*addr + room + 1 + MAP_DATA_ADDRESS);
 }
 
 float GetPointHeight(u_short pos_x, u_short pos_z)
@@ -1187,14 +1236,9 @@ float GetPointHeight(u_short pos_x, u_short pos_z)
     short val1;
     short val2;
 
-    GetPointRoom(pos_x, pos_z);
-
-    room = GetPointRoomNo(pos_x, pos_z);
-
-    addr = (int *)(map_wrk.dat_adr);
-    addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
-
-    room_id = *(u_char *)MikuPan_GetHostPointer(*addr + room + 1 + MAP_DATA_ADDRESS);
+    room_id = GetPointRoom(pos_x, pos_z);
+    if (room_id == 0xff)
+        return 0.0f;
 
     room = GetDataRoom(MAP_HEIGHT, room_id);
 
@@ -1362,37 +1406,21 @@ static u_char PosInAreaJudge0Floor(u_char room, u_short pos_x, u_short pos_y, u_
 
 u_char PosInAreaJudge1(u_char map, u_char room, u_char data, u_short pos_x, u_short pos_y)
 {
-    int i;
-    int *addr;
-    int *addr_bak;
-    u_char sq_num;
-    u_char ofs[13] = { 8, 4, 4, 4, 8, 4, 4, 4, 4, 4, 4, 24, 4 };
-    char type;
-
-    if (room == 0xff || map > MAP_MOVE_MOT)
-    {
+    static const u_char ofs[13] = { 8, 4, 4, 4, 8, 4, 4, 4, 4, 4, 4, 24, 4 };
+    const int *record = GetAreaData(map, room, data);
+    if (!record)
         return 0;
-    }
 
-    addr = GetAreaData(map, room, data);
+    // The square count is followed by one type byte per square.
+    const u_char *squares = (u_char *)MikuPan_GetHostPointer(record[0] + MAP_DATA_ADDRESS + ofs[map]);
+    if (IsInvalidMapPointer(squares))
+        return 0;
 
-    sq_num = *(u_char *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS + ofs[map]);
-
-    addr_bak = addr;
-
-    for (i = 0; i < sq_num; i++)
+    for (int i = 0; i < squares[0]; i++)
     {
-        type = *(char *)MikuPan_GetHostPointer(*addr + i + 1 + (long long)MAP_DATA_ADDRESS + ofs[map]); // cast to long long?
-
-        addr = &addr[i] + 1;
-        addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
-
-        if (PosInAreaJudgeSub(addr, pos_x, pos_y, type) != 0)
-        {
+        int *area = (int *)MikuPan_GetHostPointer(record[i + 1] + MAP_DATA_ADDRESS);
+        if (!IsInvalidMapPointer(area) && PosInAreaJudgeSub(area, pos_x, pos_y, (char)squares[i + 1]) != 0)
             return 1;
-        }
-
-        addr = addr_bak;
     }
 
     return 0;
@@ -1400,20 +1428,7 @@ u_char PosInAreaJudge1(u_char map, u_char room, u_char data, u_short pos_x, u_sh
 
 static int *MapDebugGetDataRecord(u_char map, u_char room, u_char data)
 {
-    int *addr;
-
-    if (map_wrk.dat_adr == 0 || room == 0xff)
-    {
-        return NULL;
-    }
-
-    addr = (int *)map_wrk.dat_adr + map;
-    addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
-    addr = &addr[room] + 1;
-    addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
-    addr = &addr[data] + 1;
-
-    return (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
+    return GetAreaData(map, room, data);
 }
 
 static u_char MapDebugGetAreaCount(int *record, u_char map)
@@ -1918,6 +1933,8 @@ static void GetNowOpenEvent()
                 continue;
             }
             addr = GetAreaData(MAP_REQ_EVENT, room, i);
+            if (!addr)
+                continue;
 
             ev_wrk.pos_req[cnt] = *(u_char *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
 
@@ -1965,6 +1982,8 @@ static void GetNowOpenFindAct()
                 continue;
             }
             addr = GetAreaData(MAP_FIND_DAT, room, i);
+            if (!addr)
+                continue;
 
             find_wrk.pos_req[cnt] = *(u_short *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
 
@@ -1987,6 +2006,8 @@ static u_char ResolveMoveMotion(sceVu0FVECTOR p, u_char no, u_char *count)
         if (PosInAreaJudge1(MAP_MOVE_MOT, room, i, p[2], p[0]) != 0)
         {
             int *addr = GetAreaData(MAP_MOVE_MOT, room, i);
+            if (!addr)
+                continue;
 
             mot = *(u_char *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
         }
@@ -2209,7 +2230,7 @@ int GetRoomPos(u_char room_no, sceVu0FVECTOR room_pos)
 
     dat_room = GetDataRoom(MAP_ROOM_DAT, room_no);
 
-    if (GetRoomIdFromRoomNo(MAP_ROOM_DAT, dat_room) != room_no)
+    if (dat_room == 0xff || GetRoomIdFromRoomNo(MAP_ROOM_DAT, dat_room) != room_no)
     {
         return 1;
     }

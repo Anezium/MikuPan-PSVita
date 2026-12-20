@@ -47,6 +47,7 @@ jobs:
             ran=$((ran + 1))
           fi
           for script in \
+            tools/test_map_ctrl_bounds.py \
             tools/test_vita_livearea.py \
             tools/test_japanese_text.py \
             tools/test_vita_japanese_seed.py \

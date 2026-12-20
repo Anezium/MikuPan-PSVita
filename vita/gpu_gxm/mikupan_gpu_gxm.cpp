@@ -1104,6 +1104,7 @@ enum GxmFsId
     FS_MESH_CUTOUT_SPOT3SU,
     FS_POSTPROCESS_GRADE,
     FS_MOVIE_YUV,
+    FS_HEAT_GHOST,
     FS_COUNT
 };
 
@@ -1141,7 +1142,7 @@ static void ConsumeProgramCounts(char *out, size_t out_sz, double inv)
              (double(n[FS_MESH_OPAQUE_SPOT2]) + n[FS_MESH_CUTOUT_SPOT2]) * inv,
              n[FS_SPRITE] * inv, n[FS_SPRITE_CUTOUT] * inv,
              (double(n[FS_UNTEX]) + n[FS_UNTEX_POSITIVE] + n[FS_CLEAR]) * inv,
-             (double(n[FS_HEAT_HAZE]) + n[FS_HEAT_DEFORM_COLOR] + n[FS_HEAT_PARTICLE_COLOR] + n[FS_HEAT_PAIR]) * inv,
+             (double(n[FS_HEAT_HAZE]) + n[FS_HEAT_GHOST] + n[FS_HEAT_DEFORM_COLOR] + n[FS_HEAT_PARTICLE_COLOR] + n[FS_HEAT_PAIR]) * inv,
              n[FS_HEAT_HAZE] * inv, n[FS_HEAT_DEFORM_COLOR] * inv, n[FS_HEAT_PARTICLE_COLOR] * inv,
              n[FS_POSTPROCESS_FAST] * inv, n[FS_POSTPROCESS] * inv, n[FS_POSTPROCESS_GRADE] * inv,
              n[FS_POSTPROCESS_NEGATIVE] * inv, n[FS_POSTPROCESS_INVERT128] * inv, n[FS_POSTPROCESS_BAND] * inv,
@@ -1192,7 +1193,8 @@ static_assert(FS_MESH_OPAQUE_SPOT2 == 24 && FS_MESH_CUTOUT_SPOT2 == 25 &&
               "GxmFsId spot2 order is part of the fast-path bitmask contract");
 static_assert(FS_MESH_OPAQUE_SPOT3DU == 38 && FS_MESH_CUTOUT_SPOT3DU == 39 &&
               FS_MESH_OPAQUE_SPOT3SU == 40 && FS_MESH_CUTOUT_SPOT3SU == 41 &&
-              FS_POSTPROCESS_GRADE == 42 && FS_MOVIE_YUV == 43 && FS_COUNT == 44,
+              FS_POSTPROCESS_GRADE == 42 && FS_MOVIE_YUV == 43 &&
+              FS_HEAT_GHOST == 44 && FS_COUNT == 45,
               "GxmFsId spot3 order is part of the fast-path bitmask contract");
 
 static constexpr uint64_t kOpaqueMeshFastFsMask =
@@ -1261,7 +1263,8 @@ static const char *kFsNames[FS_COUNT] = {
     "mesh_opaque_spot3su_f",
     "mesh_cutout_spot3su_f",
     "postprocess_grade_f",
-    "movie_yuv_f"
+    "movie_yuv_f",
+    "heat_ghost_f"
 };
 
 struct LoadedProgram
@@ -4061,7 +4064,7 @@ static void PutMeshRgb(UniformImage &image, const GxmUniformParam &param,
         UniPut(fimg, fp.uMaterialAlpha, 4, g_lights.uMaterialAlpha);
         UniPut(fimg, fp.uRenderSize, 4, phys_rs);
     }
-    else if (fs == FS_HEAT_HAZE || IsHeatVariant(fs))
+    else if (fs == FS_HEAT_HAZE || fs == FS_HEAT_GHOST || IsHeatVariant(fs))
     {
         const float phys_rs[4] = {(float)g_target_w, (float)g_target_h, 0.0f, 0.0f};
         float f2[4] = {(float)g_uniforms.uFlags2[0], (float)g_uniforms.uFlags2[1], (float)g_uniforms.uFlags2[2], (float)g_uniforms.uFlags2[3]};
@@ -4477,6 +4480,12 @@ static OpaqueHeatGrid g_opaque_grid;
 
 static GxmFsId HeatProgram(GxmVsId vs, int pipeline, bool white_grid = false)
 {
+    // Only ghost sheets carry fan weights in UV.zw and RGB. Never let a
+    // fullscreen copy enter the gain loop, including after a patch failure.
+    const int mode = g_uniforms.uFlags2[3];
+    if (mode == 6 || mode == 7)
+        return FS_HEAT_GHOST;
+
     if (vs != VS_SPRITE || pipeline != UV4_COLOUR4_POSITION4 ||
         g_current_shader != HEAT_HAZE_SHADER || g_shader_override >= 0 ||
         g_target != MIKUPAN_GPU_TARGET_SCENE || g_target_is_r8 ||
@@ -4484,7 +4493,6 @@ static GxmFsId HeatProgram(GxmVsId vs, int pipeline, bool white_grid = false)
         g_state.color_mask != SCE_GXM_COLOR_MASK_ALL || g_uniforms.uFlags2[0] != 0)
         return FS_HEAT_HAZE;
 
-    const int mode = g_uniforms.uFlags2[3];
     if (white_grid && mode == 2 &&
         g_state.blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL && g_state.depth_test &&
         g_state.depth_func == GL_ALWAYS && g_heat_ready[FS_HEAT_PAIR])
@@ -4492,7 +4500,10 @@ static GxmFsId HeatProgram(GxmVsId vs, int pipeline, bool white_grid = false)
     if (mode == 2 && g_state.blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL &&
         g_heat_ready[FS_HEAT_DEFORM_COLOR])
         return FS_HEAT_DEFORM_COLOR;
-    if (mode == 3 && g_state.blend_mode_low == MIKUPAN_GPU_BLEND_ADDITIVE &&
+    // Mode 5 supplies an identity map, so both modes need one modulated
+    // RGB sample and vertex alpha (the framebuffer alpha is unrelated).
+    if (((mode == 3 && g_state.blend_mode_low == MIKUPAN_GPU_BLEND_ADDITIVE) ||
+         (mode == 5 && g_state.blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL)) &&
         g_heat_ready[FS_HEAT_PARTICLE_COLOR])
         return FS_HEAT_PARTICLE_COLOR;
     return FS_HEAT_HAZE;
@@ -9481,7 +9492,7 @@ int MikuPan_InitShaders()
     for (int i = 0; i < FS_COUNT; ++i)
     {
         const bool loaded = LoadGxpFile(kFsNames[i], &g_fs_progs[i]);
-        if (i < FS_FINDER_BLUR_PREFILTER)
+        if (i < FS_FINDER_BLUR_PREFILTER || i == FS_HEAT_GHOST)
             ok &= loaded ? 1 : 0;
         const SceGxmProgram *p = g_fs_progs[i].program;
         FsParams &fp = g_fs_params[i];

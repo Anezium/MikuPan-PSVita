@@ -38,7 +38,7 @@ postprocess_band_f postprocess_f postprocess_fast_f postprocess_negative_f
 shadow_recv_f shadow_recv_v shadow_sil_f shadow_sil_v sprite_alpha_f
 sprite_cutout_f sprite_f sprite_fast_f sprite_v untex_f untex_v""".split()
 # The v1.1.x updater accepts exactly the original EU paths, including 60 GXPs.
-EMBEDDED_SHADERS = """mesh_0x2_skin_par_v mesh_0x2_skin_v mesh_0xA_skin_par_v mesh_0xA_skin_v
+EMBEDDED_SHADERS = """heat_ghost_f mesh_0x2_skin_par_v mesh_0x2_skin_v mesh_0xA_skin_par_v mesh_0xA_skin_v
 mesh_cutout_spot3du_f mesh_cutout_spot3su_f mesh_opaque_spot3du_f mesh_opaque_spot3su_f
 movie_yuv_f postprocess_grade_f""".split()
 FONTS = ["C059-Roman.ttf", "URW Chancery L Medium Italic U.ttf", "LICENSE", "COPYING",

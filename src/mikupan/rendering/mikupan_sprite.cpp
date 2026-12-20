@@ -2836,6 +2836,17 @@ static void MikuPan_SetHeatCopyUniforms(int mode)
 #endif
     // Scene/material/CLUT already handle monochrome. Late effects can be coloured.
     MikuPan_SetUniform1iToCurrentShader(0, "uBlackWhiteMode");
+    MikuPan_SetUniform1iToCurrentShader(mode, "uUseScreenPos");
+    // Direct UVs already span the entire physical scene. A retained blur
+    // or enemy capture skips UpdateScreenCopyTexture and can inherit an
+    // unrelated GS page transform. Leave the scratch copy metadata intact.
+    if (mode == 5)
+    {
+        MikuPan_SetUniform2fToCurrentShader(0.0f, 0.0f, "uFramebufferUvOffset");
+        MikuPan_SetUniform2fToCurrentShader(1.0f, 1.0f, "uFramebufferUvScale");
+        MikuPan_SetUniform2fToCurrentShader(1.0f, 1.0f, "uFramebufferContentUvMax");
+        return;
+    }
     MikuPan_SetUniform2fToCurrentShader(g_screen_copy_uv_offset[0],
                                         g_screen_copy_uv_offset[1],
                                         "uFramebufferUvOffset");
@@ -2845,7 +2856,6 @@ static void MikuPan_SetHeatCopyUniforms(int mode)
     MikuPan_SetUniform2fToCurrentShader(g_screen_copy_content_uv_max[0],
                                         g_screen_copy_content_uv_max[1],
                                         "uFramebufferContentUvMax");
-    MikuPan_SetUniform1iToCurrentShader(mode, "uUseScreenPos");
 }
 
 static void MikuPan_RenderScreenCopyTriangles3DInternal(sceGsTex0 *tex, float *buffer,

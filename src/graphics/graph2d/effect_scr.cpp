@@ -672,8 +672,10 @@ void SubBlur(/* t2 10 */ int type, /* t3 11 */ u_char alpha, /* f12 50 */ float 
     {
         float eff_hw, eff_hh;
         MikuPan_GetFullScreenHalfExtent(&eff_hw, &eff_hh);
-        sd.pos_x = -eff_hw - 0.5f - fx;
-        sd.pos_y = -eff_hh - 0.5f - fy;
+        // Native rasterization samples at pixel centres. The full scene
+        // maps edge to edge, including the widescreen margins.
+        sd.pos_x = -eff_hw - fx;
+        sd.pos_y = -eff_hh - fy;
         sd.size_w = hw + eff_hw * 2.0f;
         sd.size_h = hh + eff_hh * 2.0f;
     }
@@ -3146,6 +3148,21 @@ void SetContrast2(/* s0 16 */ EFFECT_CONT *ec)
 
 void SubContrast3(/* t4 12 */ u_char col, /* t5 13 */ u_char alp)
 {
+#ifdef __vita__
+    // PRIM 326 has TME clear. GS ALPHA 0x84 subtracts the destination
+    // from the constant vertex colour.
+    if (mikupan_hidden_game_tick || MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed())
+        return;
+    const float c = col / 128.0f;
+    const float a = MikuPan_ConvertScaleColor(alp);
+    float vertices[6][8] = {
+        {c, c, c, a, -1,  1, 0, 1}, {c, c, c, a, -1, -1, 0, 1}, {c, c, c, a, 1,  1, 0, 1},
+        {c, c, c, a,  1,  1, 0, 1}, {c, c, c, a, -1, -1, 0, 1}, {c, c, c, a, 1, -1, 0, 1},
+    };
+    for (int pass = 0; pass < 2; ++pass)
+        MikuPan_RenderUntexturedTriangles3D(
+            vertices[0], 6, MIKUPAN_DEPTH_ALWAYS, MIKUPAN_GPU_BLEND_SRC_MINUS_DST_ALPHA);
+#else
     /* 0x0(sp) */ SPRITE_DATA sd = {
         .g_GsTex0 = {
             .TBP0 = 0x1a40,
@@ -3215,11 +3232,6 @@ void SubContrast3(/* t4 12 */ u_char col, /* t5 13 */ u_char alp)
         sd.size_h = eff_hh * 2.0f;
     }
 
-#ifdef __vita__
-    EffectScrFeedback(sd, de.alpha, false);
-    sd.pos_z = 0xffffcef;
-    EffectScrFeedback(sd, de.alpha, false);
-#else
     SetTexDirectS2(0x320, &sd, &de, 1);
     sd.pos_z = 0xffffcef;
     SetTexDirectS2(0x310, &sd, &de, 1);

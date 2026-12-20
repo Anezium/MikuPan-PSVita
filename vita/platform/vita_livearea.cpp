@@ -25,30 +25,32 @@ namespace VitaLiveArea
 namespace
 {
 constexpr char kSource[] = "app0:/sce_sys/livearea/contents";
-constexpr char kReceipt[] = MIKUPAN_VITA_DATA_ROOT "/config/livearea-pzeroeu01.sha256";
+constexpr char kReceipt[] = MIKUPAN_VITA_DATA_ROOT "/config/livearea-pzeroeu01.status";
 constexpr std::string_view kArt = MIKUPAN_LIVEAREA_CONTENTS;
-constexpr std::string_view kRevision = MIKUPAN_LIVEAREA_RECEIPT;
-static_assert(kRevision.size() == 64 && kArt.size() == 3 * 64);
+constexpr std::string_view kApplied = "ad0 " MIKUPAN_LIVEAREA_RECEIPT;
+constexpr std::string_view kNeedsVpk = "vpk " MIKUPAN_LIVEAREA_RECEIPT;
+static_assert(kApplied.size() == 68 && kNeedsVpk.size() == kApplied.size() && kArt.size() == 3 * 64);
 constexpr char kTitle[] = "PZEROEU01";
 
-bool Current()
+bool AlreadyHandled()
 {
-    char bytes[65];
+    char bytes[kApplied.size() + 1];
     auto *file = std::fopen(kReceipt, "rb");
     if (!file) return false;
     const auto size = std::fread(bytes, 1, sizeof(bytes), file);
-    const bool match = !std::ferror(file) && std::string_view(bytes, size) == kRevision;
+    const std::string_view value(bytes, size);
+    const bool match = !std::ferror(file) && (value == kApplied || value == kNeedsVpk);
     std::fclose(file);
     return match;
 }
 
-void Remember()
+void Remember(std::string_view value)
 {
     auto *file = std::fopen(kReceipt, "wb");
     if (file)
     {
-        const auto size = std::fwrite(kRevision.data(), 1, kRevision.size(), file);
-        if (std::fclose(file) == 0 && size == kRevision.size()) return;
+        const auto size = std::fwrite(value.data(), 1, value.size(), file);
+        if (std::fclose(file) == 0 && size == value.size()) return;
     }
     // A missing or incomplete receipt causes one more attempt on a future
     // launch. It must never prevent the game from starting.
@@ -128,36 +130,6 @@ int Submit(const Stage &stage)
     return sceLiveAreaReplaceAllForTitleSync(stage.path, kTitle, nullptr);
 }
 
-int Update(const Stage &stage)
-{
-    const int result = Submit(stage);
-#ifdef MIKUPAN_LIVEAREA_GATE_REV
-    // An older a1 install can reject the ad0 layout even when both PNGs
-    // are valid. Keep its central launch gate and replace both images.
-    if (static_cast<unsigned>(result) == 0x80101000u)
-    {
-        // Out of range is not specific to layout changes. Never send an
-        // a1 gate to a borderless or unknown installation. The EU packages
-        // using a1 shipped with content-rev 1, ad0 starts at revision 2.
-        SceUInt64 installed = 0;
-        if (sceLiveAreaGetRevision(&installed) != 0 || installed != 1)
-            return result;
-        constexpr char gate[] =
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-            "<livearea style=\"a1\" format-ver=\"01.00\" content-rev=\"" MIKUPAN_LIVEAREA_GATE_REV "\">\n"
-            "  <livearea-background>\n    <image>bg.png</image>\n  </livearea-background>\n"
-            "  <gate><startup-image>startup.png</startup-image></gate>\n"
-            "</livearea>\n";
-        if (Write(stage, "template.xml", gate, sizeof(gate) - 1))
-        {
-            MikuPan_DiagLog("[LiveArea] retaining original launch gate");
-            return Submit(stage);
-        }
-    }
-#endif
-    return result;
-}
-
 void Apply()
 {
     Stage stage;
@@ -181,12 +153,24 @@ void Apply()
         MikuPan_DiagLog("[LiveArea] service unavailable");
         return;
     }
-    const int result = Update(stage);
+    // Only submit the complete borderless page. Reusing the old Start
+    // button would stretch the logo inside a silver frame.
+    const int result = Submit(stage);
+    SceUInt64 installed = 0;
+    const bool needsVpk = static_cast<unsigned>(result) == 0x80101000u &&
+                          sceLiveAreaGetRevision(&installed) == 0 && installed == 1;
     if (ownModule) sceSysmoduleUnloadModule(SCE_SYSMODULE_LIVEAREA);
     if (result == 0)
     {
         MikuPan_DiagLog("[LiveArea] updated content");
-        Remember();
+        Remember(kApplied);
+    }
+    else if (needsVpk)
+    {
+        // Only cache this specific refusal for the current artwork. A VPK
+        // installed over the existing bubble registers the layout directly.
+        MikuPan_DiagLog("[LiveArea] old layout retained, install the EU VPK with VitaShell for the borderless logo");
+        Remember(kNeedsVpk);
     }
     else
         MikuPan_DiagLog("[LiveArea] refresh deferred 0x%08x", unsigned(result));
@@ -195,7 +179,7 @@ void Apply()
 
 void Refresh()
 {
-    if (Current()) return;
+    if (AlreadyHandled()) return;
     try
     {
         Apply();

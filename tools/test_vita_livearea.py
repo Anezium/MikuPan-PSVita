@@ -34,9 +34,11 @@ namespace fs = std::filesystem;
 static bool loaded, denyStage;
 static SceUInt64 installed = 1;
 static int revisionResult, queries;
-static int loads, unloads, submits, loading, firstResult, secondResult, syncResult;
+static int loads, unloads, submits, loading, firstResult, syncResult;
 static constexpr int rejected = int(0x80101000u);
-const fs::path receipt = "game/config/livearea-pzeroeu01.sha256";
+const fs::path receipt = "game/config/livearea-pzeroeu01.status";
+constexpr auto applied = "ad0 " MIKUPAN_LIVEAREA_RECEIPT;
+constexpr auto needsVpk = "vpk " MIKUPAN_LIVEAREA_RECEIPT;
 const fs::path source = "app0:/sce_sys/livearea/contents";
 const fs::path occupied = "game/.livearea-00000001";
 
@@ -73,18 +75,11 @@ extern "C" int sceLiveAreaReplaceAllForTitleSync(const char *path, const char *t
     assert(read(stage / "bg.png") == "bg.png");
     assert(read(stage / "startup.png") == "startup.png");
     const auto xml = read(stage / "template.xml");
-    if (++submits == 1)
-    {
-        assert(xml == read(source / "template.xml"));
-        return firstResult;
-    }
-    assert(submits == 2 && firstResult == rejected);
-    assert(xml.find("style=\"a1\"") != std::string::npos);
-    assert(xml.find("<image>bg.png</image>") != std::string::npos);
-    assert(xml.find("<gate><startup-image>startup.png</startup-image></gate>") != std::string::npos);
-    assert(xml.find("content-rev=\"2\"") != std::string::npos);
-    assert(xml.find("<frame ") == std::string::npos);
-    return secondResult;
+    assert(++submits == 1);
+    assert(xml == read(source / "template.xml"));
+    assert(xml.find("style=\"ad0\"") != std::string::npos);
+    assert(xml.find("<gate") == std::string::npos);
+    return firstResult;
 }
 void run(int expected)
 {
@@ -102,7 +97,7 @@ int main()
     std::ofstream(occupied / "bg.png") << "preserve";
     fs::create_directories(source);
     run(0);
-    std::ofstream(source / "template.xml") << "approved";
+    std::ofstream(source / "template.xml") << R"(<livearea style="ad0"/>)";
     std::ofstream(source / "bg.png") << "bg.png";
     std::ofstream(source / "startup.png") << "stale";
     run(0);
@@ -129,20 +124,24 @@ int main()
     run(1);
     assert(!fs::exists(receipt) && queries == 2);
     revisionResult = 0;
-    secondResult = -2;
-    run(2);
-    assert(!fs::exists(receipt) && unloads == 5);
-    secondResult = 0;
-    run(2);
-    assert(read(receipt) == MIKUPAN_LIVEAREA_RECEIPT && unloads == 6);
-    assert(read(source / "template.xml") == "approved");
+    run(1);
+    assert(read(receipt) == needsVpk && unloads == 5 && queries == 3);
+    const auto loadCount = loads;
     run(0);
-    std::ofstream(receipt) << "previous-art";
+    assert(loads == loadCount && queries == 3);
+    assert(read(source / "template.xml") == R"(<livearea style="ad0"/>)");
+    std::ofstream(receipt) << "vpk " << std::string(64, '0');
     loaded = true;
     firstResult = 0;
     run(1);
-    assert(read(receipt) == MIKUPAN_LIVEAREA_RECEIPT && unloads == 6 && loads == 7);
+    assert(read(receipt) == applied && unloads == 5 && loads == loadCount);
     run(0);
+    std::ofstream(receipt) << MIKUPAN_LIVEAREA_RECEIPT;
+    run(1);
+    assert(read(receipt) == applied);
+    std::ofstream(receipt) << "bad " MIKUPAN_LIVEAREA_RECEIPT;
+    run(1);
+    assert(read(receipt) == applied);
     std::ofstream(receipt, std::ios::app) << "x";
     run(1);
     fs::remove(receipt);
@@ -172,18 +171,18 @@ def main():
             '#define MIKUPAN_VITA_DATA_ROOT "game"\n', encoding="utf-8")
         harness = tmp / "test.cpp"
         harness.write_text(HARNESS, encoding="utf-8")
-        art = "".join(hashlib.sha256(f).hexdigest() for f in (b"approved", b"bg.png", b"startup.png"))
+        art = "".join(hashlib.sha256(f).hexdigest() for f in (b'<livearea style="ad0"/>', b"bg.png", b"startup.png"))
         revision = hashlib.sha256(art.encode("ascii")).hexdigest()
         binary = tmp / "test"
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++20", "-O1", "-Wall", "-Wextra",
                         "-DMIKUPAN_NAMESPACE=EngineEU", "-DMIKUPAN_REFRESH_LIVEAREA",
-                        "-DMIKUPAN_LIVEAREA_COMPAT_IMPORT", '-DMIKUPAN_LIVEAREA_GATE_REV="2"',
+                        "-DMIKUPAN_LIVEAREA_COMPAT_IMPORT",
                         f'-DMIKUPAN_LIVEAREA_CONTENTS="{art}"', f'-DMIKUPAN_LIVEAREA_RECEIPT="{revision}"',
                         "-I", tmp, "-I", SOURCE, "-I", PLATFORM, harness, PLATFORM / "vita_livearea.cpp",
                         SOURCE / "mikupan/rendering/mikupan_font_identity.cpp",
                         SOURCE / "mikupan/bake/mikupan_tim2.cpp", "-o", binary], check=True)
         subprocess.run([binary], check=True, cwd=tmp)
-        print("LiveArea art validation, staging, layout fallback, cleanup and retry passed")
+        print("LiveArea borderless-only submission, legacy refusal, receipts, cleanup and retry passed")
 
 
 if __name__ == "__main__":

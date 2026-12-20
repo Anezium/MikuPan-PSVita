@@ -3,6 +3,16 @@ if(NOT VITA_TITLEID STREQUAL "PZEROEU01")
     return()
 endif()
 set(_contents "${_livearea}/livearea/contents")
+# Only opt the EU borderless artwork into automatic refresh.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_contents}/template.xml")
+file(READ "${_contents}/template.xml" _template)
+if(NOT _template MATCHES "<livearea +style=\"ad0\"" OR
+   NOT _template MATCHES "<image>bg\\.png</image>" OR
+   NOT _template MATCHES "<target>psla:eboot</target>" OR
+   NOT _template MATCHES ">startup\\.png</image>" OR
+   _template MATCHES "<gate[ >]")
+    return()
+endif()
 set(_revision "")
 foreach(_name IN ITEMS template.xml bg.png startup.png)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_contents}/${_name}")
@@ -15,18 +25,6 @@ set_property(SOURCE platform/main_vita.cpp platform/vita_livearea.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS MIKUPAN_REFRESH_LIVEAREA=1)
 set_property(SOURCE platform/vita_livearea.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     MIKUPAN_LIVEAREA_CONTENTS="${_revision}" MIKUPAN_LIVEAREA_RECEIPT="${_receipt}")
-
-# The EU launch frame cannot replace the original a1 layout on some installs.
-# Only prepare the alternative gate for the known two-image ad0 layout.
-file(READ "${_contents}/template.xml" _template)
-if(_template MATCHES "<livearea +style=\"ad0\"" AND
-   _template MATCHES "<image>bg\\.png</image>" AND
-   _template MATCHES "<frame +id=\"frame1\"" AND
-   _template MATCHES ">startup\\.png</image>" AND
-   _template MATCHES "content-rev=\"([0-9]+)\"")
-    set_property(SOURCE platform/vita_livearea.cpp APPEND PROPERTY COMPILE_DEFINITIONS
-        MIKUPAN_LIVEAREA_GATE_REV="${CMAKE_MATCH_1}")
-endif()
 
 # Older VitaSDK installations lack this one import. Generate it locally from
 # the VitaSDK 3.60 definition, without modifying the toolchain.

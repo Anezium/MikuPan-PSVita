@@ -4,6 +4,10 @@
 #include "cglm/call/mat4.h"
 #include "graphics/graph3d/sglib.h"
 #include <math.h>
+#include <limits.h>
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+#include <arm_neon.h>
+#endif
 
 #define POW2(x) ((x) * (x))
 #define HALF_PI 1.57079637050628662109e0f
@@ -115,10 +119,34 @@ void sceVu0CameraMatrix(sceVu0FMATRIX m, sceVu0FVECTOR p, sceVu0FVECTOR zd,
 
 void sceVu0MulMatrix(sceVu0FMATRIX m0, sceVu0FMATRIX m1, sceVu0FMATRIX m2)
 {
+#if defined(__vita__) && defined(__arm__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+    // Read both matrices before writing m0, which can overlap either input.
+    // Compute (A * B)^T = B^T * A^T so the lane forms of VMUL/VMLA
+    // preserve cglm's B * A operand order and four-term accumulation.
+    const auto a = vld4q_f32(m1[0]);
+    const auto b = vld4q_f32(m2[0]);
+    const auto row = [&](float32x4_t r) {
+        const auto xy = vget_low_f32(r);
+        const auto zw = vget_high_f32(r);
+        float32x4_t acc = vmulq_lane_f32(b.val[0], xy, 0);
+        acc = vmlaq_lane_f32(acc, b.val[1], xy, 1);
+        acc = vmlaq_lane_f32(acc, b.val[2], zw, 0);
+        return vmlaq_lane_f32(acc, b.val[3], zw, 1);
+    };
+    // Pair rows before interleaving the columns. This keeps all four
+    // results in caller-saved registers on the Vita toolchain.
+    const auto even = vzipq_f32(row(a.val[0]), row(a.val[2]));
+    const auto odd = vzipq_f32(row(a.val[1]), row(a.val[3]));
+    const float32x4x2_t lo = {{even.val[0], odd.val[0]}};
+    const float32x4x2_t hi = {{even.val[1], odd.val[1]}};
+    vst2q_f32(m0[0], lo);
+    vst2q_f32(m0[2], hi);
+#else
     mat4 out = {0};
     glmc_mat4_mul(m1, m2, out);
 
     glm_mat4_copy(out, m0);
+#endif
 }
 
 void sceVu0InversMatrix(sceVu0FMATRIX m0, sceVu0FMATRIX m1)
@@ -259,7 +287,24 @@ void sceVu0TransMatrix(sceVu0FMATRIX m0, sceVu0FMATRIX m1, sceVu0FVECTOR tv)
     glm_vec3_add(tv, m0[3], m0[3]);
 }
 
-#define FLT_TO_FIX4(_val) ((int)((_val) * 16.0f))
+// A vertex crossing the eye plane can project far outside the integer
+// range before it is clipped. Match the Vita's saturating VCVT in both
+// projection entry points, including truncation and its zero result for NaN.
+static inline void StoreProjected(sceVu0IVECTOR dst, const float *src, int mode)
+{
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+    const float32x4_t v = vld1q_f32(src);
+    vst1q_s32(dst, mode == 0 ? vcvtq_n_s32_f32(v, 4) : vcvtq_s32_f32(v));
+#else
+    for (int j = 0; j < 4; ++j)
+    {
+        const float v = mode == 0 ? src[j] * 16.0f : src[j];
+        dst[j] = isnan(v) ? 0 : v >= 2147483648.0f ? INT_MAX :
+                 v <= -2147483648.0f ? INT_MIN : (int)v;
+    }
+#endif
+}
+
 void sceVu0RotTransPersN(sceVu0IVECTOR *v0, sceVu0FMATRIX m0, sceVu0FVECTOR *v1, int n, int mode)
 {
     int i;
@@ -278,20 +323,7 @@ void sceVu0RotTransPersN(sceVu0IVECTOR *v0, sceVu0FMATRIX m0, sceVu0FVECTOR *v1,
         tmp[1] *= 1.0f / tmp[3];
         tmp[2] *= 1.0f / tmp[3];
 
-        if (mode == 0)
-        {
-            v0[i][0] = FLT_TO_FIX4(tmp[0]);
-            v0[i][1] = FLT_TO_FIX4(tmp[1]);
-            v0[i][2] = FLT_TO_FIX4(tmp[2]);
-            v0[i][3] = FLT_TO_FIX4(tmp[3]);
-        }
-        else
-        {
-            v0[i][0] = (int)(tmp[0]);
-            v0[i][1] = (int)(tmp[1]);
-            v0[i][2] = (int)(tmp[2]);
-            v0[i][3] = (int)(tmp[3]);
-        }
+        StoreProjected(v0[i], tmp, mode);
     }
 }
 
@@ -333,20 +365,7 @@ void sceVu0RotTransPers(sceVu0IVECTOR v0, sceVu0FMATRIX m0, sceVu0FVECTOR v1, in
     tmp[1] *= 1.0f / tmp[3];
     tmp[2] *= 1.0f / tmp[3];
 
-    if (mode == 0)
-    {
-        v0[0] = FLT_TO_FIX4(tmp[0]);
-        v0[1] = FLT_TO_FIX4(tmp[1]);
-        v0[2] = FLT_TO_FIX4(tmp[2]);
-        v0[3] = FLT_TO_FIX4(tmp[3]);
-    }
-    else
-    {
-        v0[0] = (int)(tmp[0]);
-        v0[1] = (int)(tmp[1]);
-        v0[2] = (int)(tmp[2]);
-        v0[3] = (int)(tmp[3]);
-    }
+    StoreProjected(v0, tmp, mode);
 }
 
 void sceVu0RotTransPersF(sceVu0FVECTOR v0, sceVu0FMATRIX m0, sceVu0FVECTOR v1, int mode)

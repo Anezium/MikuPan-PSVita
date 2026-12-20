@@ -1,11 +1,16 @@
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "common.h"
 #include "typedefs.h"
 #include "gra3d.h"
 
 #include "cglm/call/mat4.h"
+#include "cglm/mat4.h"
 #include "enums.h"
 
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+#include <arm_neon.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,6 +30,9 @@
 #include "graphics/graph3d/mirror.h"
 #include "graphics/graph3d/object.h"
 #include "graphics/graph3d/sgcam.h"
+#ifdef __vita__
+#include "graphics/graph3d/sg_skinpool.h"
+#endif
 #include "graphics/graph3d/sgdma.h"/// Normally not included for matching
 #include "graphics/graph3d/sglib.h"
 #include "graphics/graph3d/sglight.h"
@@ -40,6 +48,9 @@
 #include "graphics/motion/mime.h"
 #include "graphics/motion/motion.h"
 #include "graphics/scene/scene.h"
+#ifdef __vita__
+#include "ingame/event/ev_load.h"
+#endif
 #include "ingame/ig_glob.h"
 #include "ingame/map/door_ctl.h"
 #include "ingame/map/furn_ctl.h"
@@ -54,6 +65,7 @@
 #include "mikupan/gameplay/mikupan_title_scene.h"
 #include "mikupan/ui/mikupan_ui.h"
 #include "mikupan/ui/mikupan_ui_cheats.h"
+#include "mikupan/ui/mikupan_ui_debug.h"
 #include "os/system.h"
 
 #define SCR_WIDTH 640
@@ -106,6 +118,15 @@ static SPOT_WRK mir_reflect_spot;
 static SgSourceChainTag tag_buffer[2][6144];
 static SgLIGHT lights[16];
 static SgLIGHT slights[16];
+
+static inline int Gra3dHiddenVisualTick(void)
+{
+#ifdef __vita__
+    return mikupan_hidden_game_tick && !LoadUncoverPending();
+#else
+    return 0;
+#endif
+}
 
 static float *GetCurrentCameraZDir(void)
 {
@@ -321,8 +342,7 @@ void ChoudoPreRender(FURN_WRK* furn) {
                 SgSetInfiniteLights(camera.zd, lights, lights[0].num);
                 SgSetPointLights(plights, plights[0].num);
                 SgSetSpotLights(slights, slights[0].num);
-                SgClearPreRender((void *)hs, -1);
-                SgPreRender((void *)hs, -1);
+                SgResetPreRender((void *)hs);
                 SgPreRenderDbgOff();
             }
         }
@@ -420,13 +440,11 @@ void SetPreRender(void *buf, void *light_buf)
         SgReadLights(buf, light_buf, room_ambient_light, lights, 3, plights, 16, slights, 16);
     }
 
-    if (lights[0].num != 0 || plights[0].num != 0 || slights[0].num != 0)
-    {
-        SgSetAmbient(room_ambient_light);
-        SgSetInfiniteLights(camera.zd, lights, lights[0].num);
-        SgSetPointLights(plights, plights[0].num);
-        SgSetSpotLights(slights, slights[0].num);
-    }
+    // Empty groups must also replace the previous room's lights.
+    SgSetAmbient(room_ambient_light);
+    SgSetInfiniteLights(camera.zd, lights, lights[0].num);
+    SgSetPointLights(plights, plights[0].num);
+    SgSetSpotLights(slights, slights[0].num);
 
     SgPreRender(buf, -1);
 
@@ -452,21 +470,19 @@ void ScenePrerender()
 
     disp_room = room_wrk.disp_no[0];
 
-    tmpModelp = room_addr_tbl[disp_room].near_sgd;
+    tmpModelp = disp_room < 64 ? room_addr_tbl[disp_room].near_sgd : NULL;
 
-    if (disp_room != 0xff && tmpModelp != NULL)
+    if (tmpModelp != NULL)
     {
 
-        SgClearPreRender(tmpModelp, -1);
-        SgPreRender(tmpModelp, -1);
+        SgResetPreRender(tmpModelp);
 
         tmpModelp = room_addr_tbl[disp_room].ss_sgd;
 
         if (tmpModelp != NULL)
         {
 
-            SgClearPreRender(tmpModelp, -1);
-            SgPreRender(tmpModelp, -1);
+            SgResetPreRender(tmpModelp);
         }
     }
 
@@ -491,8 +507,7 @@ void ScenePrerender()
         if (tmpModelp != NULL && furn_wrk[i].room_id == disp_room)
         {
 
-            SgClearPreRender(tmpModelp, -1);
-            SgPreRender(tmpModelp, -1);
+            SgResetPreRender(tmpModelp);
         }
     }
 
@@ -503,22 +518,20 @@ void ScenePrerender()
         return;
     }
 
-    if (disp_room != 0xff || room_addr_tbl[disp_room].near_sgd == NULL)
+    if (room_addr_tbl[disp_room].near_sgd != NULL || room_addr_tbl[disp_room].lit_data != NULL)
     {
         SgReadLights(room_addr_tbl[disp_room].near_sgd, room_addr_tbl[disp_room].lit_data, ambient, ilights, 3, plights, 16, slights, 16);
         SgSetAmbient(ambient);
         SgSetInfiniteLights(camera.zd, ilights, ilights[0].num);
         SgSetPointLights(plights, plights[0].num);
         SgSetSpotLights(slights, slights[0].num);
-        SgClearPreRender(room_addr_tbl[disp_room].near_sgd, -1);
-        SgPreRender(room_addr_tbl[disp_room].near_sgd, -1);
+        SgResetPreRender(room_addr_tbl[disp_room].near_sgd);
 
         tmpModelp = room_addr_tbl[disp_room].ss_sgd;
 
         if (tmpModelp != NULL)
         {
-            SgClearPreRender(tmpModelp, -1);
-            SgPreRender(tmpModelp, -1);
+            SgResetPreRender(tmpModelp);
         }
 
         for (i = 0; i < 60; i++)
@@ -536,8 +549,7 @@ void ScenePrerender()
 
                 if (tmpModelp != NULL && furn_wrk[i].room_id == disp_room)
                 {
-                    SgClearPreRender(tmpModelp, -1);
-                    SgPreRender(tmpModelp, -1);
+                    SgResetPreRender(tmpModelp);
                 }
             }
         }
@@ -592,6 +604,9 @@ void CancelBlackWhiteMode()
 
 void SetEnvironment()
 {
+#ifdef __vita__
+    return;
+#else
     qword *base;
 
     base = getObjWrk() + 1;
@@ -643,10 +658,14 @@ void SetEnvironment()
     base[10][0] = SCE_GS_SET_DTHE(0);
 
     AppendDmaBufferFromEndAddress(base + 11);
+#endif
 }
 
 void SetEnvironment2()
 {
+#ifdef __vita__
+    return;
+#else
     qword *base;
 
     base = getObjWrk() + 1;
@@ -698,6 +717,7 @@ void SetEnvironment2()
     base[10][0] = SCE_GS_SET_DTHE(0);
 
     AppendDmaBufferFromEndAddress(base + 11);
+#endif
 }
 
 void ClearFrame()
@@ -756,22 +776,24 @@ void SetLWS(SgCOORDUNIT *cp, SgCAMERA *camera)
     if (cp->parent == 0)
     {
         sceVu0CopyMatrix(cp->lwmtx, cp->matrix);
-        sceVu0MulMatrix(cp->workm, camera->ws, cp->lwmtx);
-        //sceVu0CopyMatrix(cp->workm, cp->lwmtx);
-        cp->flg = 1;
     }
     else
     {
-        SetLWS(GetCoordPParent(cp), camera);
-        sceVu0MulMatrix(cp->lwmtx, GetCoordPParent(cp)->lwmtx, cp->matrix);
-        sceVu0MulMatrix(cp->workm, camera->ws, cp->lwmtx);
-        //sceVu0CopyMatrix(cp->workm, cp->lwmtx);
-
-        cp->flg = 1;
+        SgCOORDUNIT *parent = GetCoordPParent(cp);
+        SetLWS(parent, camera);
+        sceVu0MulMatrix(cp->lwmtx, parent->lwmtx, cp->matrix);
     }
+
+#ifndef __vita__
+    // Vita skinning and culling use lwmtx directly. Keep the workm field
+    // in the on-disc coordinate layout, but skip the legacy GS projection.
+    sceVu0MulMatrix(cp->workm, camera->ws, cp->lwmtx);
+#endif
+    cp->flg = 1;
 }
 
-void CalcCoordinate(SgCOORDUNIT *cp, int blocks)
+template<bool reuse_siblings>
+static void CalcCoordinateImpl(SgCOORDUNIT *cp, int blocks)
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_COORD_CALC);
     int i;
@@ -784,8 +806,95 @@ void CalcCoordinate(SgCOORDUNIT *cp, int blocks)
     for (i = 0; i < blocks; i++)
     {
         SetLWS(&cp[i], &camera);
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+        // The first sibling resolved its parent, even for forward links.
+        // Equal local matrices under that same parent give bit-identical
+        // world matrices. No data survives this sequence of siblings.
+        if (reuse_siblings && i + 1 < blocks && !cp[i + 1].flg && cp[i].parent == cp[i + 1].parent)
+        {
+            const int parent = cp[i].parent;
+            const auto local = vld1q_u8_x4((const uint8_t *)cp[i].matrix);
+            const auto world = vld1q_u8_x4((const uint8_t *)cp[i].lwmtx);
+            do
+            {
+                const auto next = vld1q_u8_x4((const uint8_t *)cp[i + 1].matrix);
+                uint8x16_t diff = veorq_u8(local.val[0], next.val[0]);
+                for (int j = 1; j < 4; ++j)
+                    diff = vorrq_u8(diff, veorq_u8(local.val[j], next.val[j]));
+                const auto bits = vreinterpret_u32_u8(vorr_u8(vget_low_u8(diff), vget_high_u8(diff)));
+                if (vget_lane_u32(vpmax_u32(bits, bits), 0))
+                    break;
+                ++i;
+                vst1q_u8_x4((uint8_t *)cp[i].lwmtx, world);
+                cp[i].flg = 1;
+            } while (i + 1 < blocks && !cp[i + 1].flg && cp[i + 1].parent == parent);
+        }
+#endif
     }
 }
+
+void CalcCoordinate(SgCOORDUNIT *cp, int blocks)
+{
+    CalcCoordinateImpl<false>(cp, blocks);
+}
+
+// Only full pose passes. A sibling shares the resolved parent address and
+// all 64 local bytes. Cloth and attachments still get independent outputs.
+static inline void CalcCharacterCoordinate(SgCOORDUNIT *cp, int blocks)
+{
+    CalcCoordinateImpl<true>(cp, blocks);
+}
+
+static inline void CalcFurnitureCoordinate(SgCOORDUNIT *cp, int blocks)
+{
+#ifdef __vita__
+    if (blocks == 0)
+    {
+        return;
+    }
+
+    if (blocks == 1 && cp[0].parent == 0)
+    {
+        sceVu0CopyMatrix(cp[0].lwmtx, cp[0].matrix);
+        cp[0].flg = 1;
+        return;
+    }
+#endif
+
+    CalcCoordinate(cp, blocks);
+}
+
+#ifdef __vita__
+/* Input pass for motPlayerActCtrl(): it only reads the root position (event
+ * look-at), the bone-5 chain (neck target and the inverse kinematics parents)
+ * and the bone-13 frame (neck direction). SetLWS resolves each bone from its
+ * own parent chain, so propagating just those chains is bit-identical to the
+ * full pass for every bone the action control can read. */
+static void CalcPlayerActInputCoordinate(SgCOORDUNIT *cp, int blocks)
+{
+    int i;
+
+    for (i = 0; i < blocks; i++)
+    {
+        cp[i].flg = 0;
+    }
+
+    if (blocks > 0)
+    {
+        SetLWS(&cp[0], &camera);
+    }
+
+    if (blocks > 5)
+    {
+        SetLWS(&cp[5], &camera);
+    }
+
+    if (blocks > 13)
+    {
+        SetLWS(&cp[13], &camera);
+    }
+}
+#endif
 
 void CopyCoordinate(SgCOORDUNIT *dcp, SgCOORDUNIT *scp, int blocks)
 {
@@ -850,7 +959,7 @@ void InitializeRoom(RMDL_ADDR *room_tbl)
         room_tbl->sh_sgd = NULL;
     }
 
-    SgMapUnit(room_tbl->near_sgd);
+    SgMapUnit(room_tbl->near_sgd, true);
     SgMapUnit(room_tbl->far_sgd);
     SgMapUnit(room_tbl->lit_data);
 
@@ -865,7 +974,7 @@ void InitializeRoom(RMDL_ADDR *room_tbl)
 
     if (room_tbl->ss_sgd != NULL)
     {
-        SgMapUnit(room_tbl->ss_sgd);
+        SgMapUnit(room_tbl->ss_sgd, true);
         SetPreRender(room_tbl->ss_sgd, room_tbl->lit_data);
     }
 
@@ -948,12 +1057,13 @@ int64_t PlayerAccessoryInit(int64_t addr)
         {
             pgirlacs[i] = &tmpp[4];
 
-            SgMapUnit(&tmpp[4]);
+            SgMapUnit(&tmpp[4], true);
 
             tmpp += tmpp[0] / 4 + 4;
         }
         else
         {
+            ShadowForgetPlayerCaster();
             pgirlshadow = &tmpp[4];
 
             SgMapUnit(&tmpp[4]);
@@ -973,6 +1083,7 @@ int64_t PlayerAccessoryInit(int64_t addr)
 
 int64_t SGDLoadInit(u_int *addr, int size)
 {
+    ShadowForgetPlayerCaster();
     pgirlshadow = addr;
 
     SgMapUnit(addr);
@@ -1196,7 +1307,8 @@ void TransMyLight(LIGHT_PACK *dest_pack, LIGHT_PACK *light_pack, sceVu0FVECTOR p
             sceVu0SubVector(subvec, light_pack->point[i].pos, pos);
             sceVu0MulVector(mulvec, subvec, subvec);
 
-            len = light_pack->point[i].power / SgSqrtf(mulvec[0] + mulvec[1] + mulvec[2]);
+            const float distance = SgSqrtf(mulvec[0] + mulvec[1] + mulvec[2]);
+            len = distance > 0.0f ? light_pack->point[i].power / distance : 0.0f;
 
             sceVu0ScaleVector(difbuf[stocks], light_pack->point[i].diffuse, len * 6.0f);
             Vu0CopyVector(dirbuf[stocks],  subvec);
@@ -1215,7 +1327,8 @@ void TransMyLight(LIGHT_PACK *dest_pack, LIGHT_PACK *light_pack, sceVu0FVECTOR p
         sceVu0SubVector(subvec, light_pack->spot[i].pos, pos);
         sceVu0MulVector(mulvec, subvec, subvec);
 
-        len = light_pack->spot[i].power / SgSqrtf(mulvec[0] + mulvec[1] + mulvec[2]);
+        const float distance = SgSqrtf(mulvec[0] + mulvec[1] + mulvec[2]);
+        len = distance > 0.0f ? light_pack->spot[i].power / distance : 0.0f;
 
         sceVu0ScaleVector(difbuf[stocks], light_pack->spot[i].diffuse, len * 0.25f);
         Vu0CopyVector(dirbuf[stocks], light_pack->spot[i].direction);
@@ -1262,8 +1375,10 @@ void TransMyLight(LIGHT_PACK *dest_pack, LIGHT_PACK *light_pack, sceVu0FVECTOR p
         source_num = nbuf[3];
 
         total = lenbuf[2] + lenbuf[3];
-        ad = lenbuf[2] / total;
-        as = lenbuf[3] / total;
+        // A pair of dark lights has no blend ratio. Keep the third
+        // direction instead of feeding NaNs to the character normalizer.
+        ad = total != 0.0f ? lenbuf[2] / total : 1.0f;
+        as = total != 0.0f ? lenbuf[3] / total : 0.0f;
 
         sceVu0ScaleVector(ld, difbuf[dest_num], ad);
         sceVu0ScaleVector(ls, difbuf[source_num], as);
@@ -1296,7 +1411,7 @@ void CalcReflectLight()
     float intens;
     float len;
 
-    if (mir_reflect_flg != 0)
+    if (mir_reflect_flg != 0 || mirror_points < 4 || room_wrk.mylight[0].spot_num <= 0)
     {
         return;
     }
@@ -1367,7 +1482,7 @@ void SetMyLightObj(LIGHT_PACK *trans_pack, LIGHT_PACK *light_pack, float *cam_zd
     int old_spot_num = light_pack->spot_num;
     int old_point_num = light_pack->point_num;
 
-    if (old_spot_num < 3)
+    if (old_spot_num >= 0 && old_spot_num < 3)
     {
         AppendReflectLight(light_pack);
     }
@@ -1375,7 +1490,7 @@ void SetMyLightObj(LIGHT_PACK *trans_pack, LIGHT_PACK *light_pack, float *cam_zd
     TransMyLight(trans_pack, light_pack, pos);
     SetMyLight(trans_pack, cam_zd);
 
-    if (old_spot_num < 3)
+    if (old_spot_num >= 0 && old_spot_num < 3)
     {
         DeleteReflectLight(light_pack);
     }
@@ -1389,7 +1504,7 @@ void SetMyLightRoom(LIGHT_PACK *light_pack, float *eyevec)
 {
     int old_spot_num;
 
-    old_spot_num = light_pack->spot_num < 3;
+    old_spot_num = light_pack->spot_num >= 0 && light_pack->spot_num < 3;
 
     if (old_spot_num != 0)
     {
@@ -1411,6 +1526,9 @@ void SceneSortUnit()
 
     CalcReflectLight();
     DrawRoom(mir_room_workno);
+#ifdef __vita__
+    MikuPan_SgFinishAsyncWeightedSkin();
+#endif
     DrawFurniture(room_wrk.disp_no[mir_room_workno]);
     DrawGirl(1);
     SetMyLight(room_wrk.mylight, GetCurrentCameraZDir());
@@ -1423,6 +1541,9 @@ static void SceneSortRoomBackgroundUnit()
 
     CalcReflectLight();
     DrawRoom(mir_room_workno);
+#ifdef __vita__
+    MikuPan_SgFinishAsyncWeightedSkin();
+#endif
     DrawFurniture(room_wrk.disp_no[mir_room_workno]);
 
     SetMyLight(room_wrk.mylight, GetCurrentCameraZDir());
@@ -1432,6 +1553,7 @@ static void Gra3dDrawMirrorRooms(SgCAMERA *render_camera, void (*render_func)())
 {
     int disp_room;
     int draw_source_token;
+    const int saved_slot = mir_room_workno;
 
     if (render_camera == NULL || render_func == NULL)
     {
@@ -1450,21 +1572,32 @@ static void Gra3dDrawMirrorRooms(SgCAMERA *render_camera, void (*render_func)())
         disp3d_mirror != 0
     )
     {
-        SetWScissorBox(disp_room);
-
-        if (disp_room != R008_KAIROU || !(plyr_wrk.move_box.pos[1] > -300.0f))
+        if (Gra3dHiddenVisualTick())
         {
-            mir_room_workno = 0;
-            draw_source_token = MikuPan_DrawSourcePush(MIKUPAN_DRAW_SOURCE_MIRROR_PASS, disp_room, 0);
-            MirrorDraw(render_camera, room_addr_tbl[disp_room].near_sgd, render_func);
-            MikuPan_DrawSourcePop(draw_source_token);
-
-            map_wrk.mirror_flg = 1;
-
-            CalcReflectLight();
+            if (disp_room != R008_KAIROU || !(plyr_wrk.move_box.pos[1] > -300.0f))
+            {
+                map_wrk.mirror_flg = 1;
+            }
         }
+        else
+        {
+            SetWScissorBox(disp_room);
 
-        ReSetWScissorBox();
+            if (disp_room != R008_KAIROU || !(plyr_wrk.move_box.pos[1] > -300.0f))
+            {
+                mir_room_workno = 0;
+                draw_source_token = MikuPan_DrawSourcePush(MIKUPAN_DRAW_SOURCE_MIRROR_PASS, disp_room, 0);
+                MirrorDraw(render_camera, room_addr_tbl[disp_room].near_sgd, render_func);
+                mir_room_workno = saved_slot;
+                MikuPan_DrawSourcePop(draw_source_token);
+
+                map_wrk.mirror_flg = 1;
+
+                CalcReflectLight();
+            }
+
+            ReSetWScissorBox();
+        }
     }
 
     disp_room = room_wrk.disp_no[1];
@@ -1477,13 +1610,22 @@ static void Gra3dDrawMirrorRooms(SgCAMERA *render_camera, void (*render_func)())
         disp3d_mirror != 0
     )
     {
-        draw_source_token = MikuPan_DrawSourcePush(MIKUPAN_DRAW_SOURCE_MIRROR_PASS, disp_room, 1);
-        MirrorDraw(render_camera, room_addr_tbl[disp_room].near_sgd, render_func);
-        MikuPan_DrawSourcePop(draw_source_token);
+        if (Gra3dHiddenVisualTick())
+        {
+            map_wrk.mirror_flg = 1;
+        }
+        else
+        {
+            draw_source_token = MikuPan_DrawSourcePush(MIKUPAN_DRAW_SOURCE_MIRROR_PASS, disp_room, 1);
+            mir_room_workno = 1;
+            MirrorDraw(render_camera, room_addr_tbl[disp_room].near_sgd, render_func);
+            mir_room_workno = saved_slot;
+            MikuPan_DrawSourcePop(draw_source_token);
 
-        map_wrk.mirror_flg = 1;
+            map_wrk.mirror_flg = 1;
 
-        CalcReflectLight();
+            CalcReflectLight();
+        }
     }
 }
 
@@ -1577,10 +1719,25 @@ void AppendSearchModel(void *sgd_top, int room_no)
     {
         if (search_num2 < 15)
         {
-            ssearch_models2[search_num] = (u_int *)sgd_top;
-            search_num2++;
+            ssearch_models2[search_num2++] = (u_int *)sgd_top;
         }
     }
+}
+
+static inline void SortRoomModel(void *model)
+{
+#ifdef __vita__
+    // On a hidden gameplay tick no preset mesh or material consumes the
+    // intermediate transforms. The debug overlay still draws before culling.
+    const bool batch = !SgShouldPrepareMesh() && !MikuPan_IsBoundingBoxRendering();
+    if (batch)
+        MikuPan_SetRoomTransformBatch(true);
+#endif
+    SgSortUnitP(model, -1);
+#ifdef __vita__
+    if (batch)
+        MikuPan_SetRoomTransformBatch(false);
+#endif
 }
 
 void DrawOneRoom(int no)
@@ -1592,13 +1749,12 @@ void DrawOneRoom(int no)
     int draw_source_token;
 
     disp_room = room_wrk.disp_no[no];
-    mdl_addr = room_addr_tbl[disp_room].near_sgd;
-
     if (disp_room == 0xff)
     {
         return;
     }
 
+    mdl_addr = room_addr_tbl[disp_room].near_sgd;
     hs = (HeaderSection *)mdl_addr;
 
     if (hs == NULL || hs->VersionID != 0x1050)
@@ -1615,9 +1771,17 @@ void DrawOneRoom(int no)
 
     Vu0CopyVector(room_wrk.mylight[no].ambient, room_ambient_light);
 
+    if (Gra3dHiddenVisualTick())
+    {
+        /* Keep block-0 texture animation & TRI2 streaming advancing at 60 Hz;
+         * SgSortUnitP skips blocks 1..N when !SgShouldPrepareMesh(). */
+        SgSortUnitP(mdl_addr, -1);
+        return;
+    }
+
     SetMyLightRoom(&room_wrk.mylight[no], GetCurrentCameraZDir());
     draw_source_token = MikuPan_DrawSourcePush(MIKUPAN_DRAW_SOURCE_ROOM_NEAR, disp_room, no);
-    SgSortUnitP(mdl_addr, -1);
+    SortRoomModel(mdl_addr);
     AppendSearchModel(mdl_addr, disp_room);
     MikuPan_DrawSourcePop(draw_source_token);
 
@@ -1626,7 +1790,7 @@ void DrawOneRoom(int no)
     if (mdl_addr != NULL)
     {
         draw_source_token = MikuPan_DrawSourcePush(MIKUPAN_DRAW_SOURCE_ROOM_SS, disp_room, no);
-        SgSortUnitP(mdl_addr, -1);
+        SortRoomModel(mdl_addr);
         AppendSearchModel(mdl_addr, disp_room);
         MikuPan_DrawSourcePop(draw_source_token);
     }
@@ -1692,7 +1856,8 @@ int CalcShadowDirecion(ShadowHandle *shandle)
 
     num = shandle->smodel_num < 0 ? 0 : shandle->smodel_num;
 
-    center[1] = shandle->bbox[0][1] * 0.7f + shandle->bbox[8][3] * 0.3f;
+    // Corners 0 and 5 span the base. Corner 7 is opposite 0 in all three axes.
+    center[1] = shandle->bbox[0][1] * 0.7f + shandle->bbox[7][1] * 0.3f;
     center[3] = 1.0f;
 
     sceVu0ApplyMatrix(center,cp[num].lwmtx, center);
@@ -1783,6 +1948,27 @@ void DrawRoomShadow()
     HeaderSection *hs;
     u_int **pprim;
 
+#ifdef __vita__
+    /*
+     * Opt-in Vita dynamic shadows. Every room caster below costs one mid-frame
+     * scene split (a full 960x544 colour+depth store and reload) plus a
+     * receiver re-draw of every room mesh the projector touches, and the walk
+     * itself is what burns ~0.4 ms of CPU here even with its draws gated off.
+     * With shadows off, or in a player-only mode, none of it is needed: the
+     * caller sets the environment on both sides of this call, so no global
+     * state is left behind by returning here.
+     */
+    if (!MikuPan_IsShadowEnabled() || !MikuPan_ShadowRoomCastersEnabled())
+    {
+        return;
+    }
+#endif
+
+    if (Gra3dHiddenVisualTick())
+    {
+        return;
+    }
+
     if (disp3d_room_shadow == 0)
     {
         return;
@@ -1818,7 +2004,7 @@ void DrawRoomShadow()
     // *((HeaderSection *)room_addr_tbl[disp_room].near_sgd)->coordp;
     *cp = *GetCoordP(((HeaderSection *)room_addr_tbl[disp_room].near_sgd));
 
-    CalcCoordinate(cp, hs->blocks - 1);
+    CalcCoordinateImpl<true>(cp, hs->blocks - 1);
 
     shandle.search_model = (void **)ssearch_models;
     shandle.source_model = room_addr_tbl[disp_room].ss_sgd;
@@ -1854,6 +2040,46 @@ void DrawRoomShadow()
     MikuPan_DrawSourcePop(draw_source_token);
 }
 
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+struct FurnitureBasis
+{
+    float angles[3];
+    bool valid;
+    sceVu0FVECTOR vectors[3];
+};
+static FurnitureBasis furniture_basis[sizeof(furn_wrk) / sizeof(furn_wrk[0])];
+#endif
+
+static void SetFurnitureBasis(sceVu0FMATRIX matrix, int slot)
+{
+    const float *angles = furn_wrk[slot].rotate;
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+    // Slots only select a cache entry. The model may be shared or its
+    // storage recycled, so always write the basis and the current position.
+    FurnitureBasis &entry = furniture_basis[slot];
+    if (entry.valid && memcmp(entry.angles, angles, sizeof(entry.angles)) == 0)
+    {
+        vst1q_u8_x3((uint8_t *)matrix, vld1q_u8_x3((const uint8_t *)entry.vectors));
+        return;
+    }
+#endif
+    sceVu0RotMatrixX(matrix, runit_mtx, PI);
+    float grot = angles[1] + PI;
+    if (PI < grot)
+    {
+        grot = grot - PI2;
+    }
+
+    sceVu0RotMatrixZ(matrix, matrix, angles[2]);
+    sceVu0RotMatrixX(matrix, matrix, angles[0]);
+    sceVu0RotMatrixY(matrix, matrix, grot);
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+    memcpy(entry.angles, angles, sizeof(entry.angles));
+    vst1q_u8_x3((uint8_t *)entry.vectors, vld1q_u8_x3((const uint8_t *)matrix));
+    entry.valid = true;
+#endif
+}
+
 void DrawFurniture(int disp_room)
 {
     int i;
@@ -1862,8 +2088,7 @@ void DrawFurniture(int disp_room)
     int now_room;
     SgCOORDUNIT *cp;
     u_int *tmpModelp;
-    float grot;
-    static int old_frame_counter;
+    static int old_frame_counter[sizeof(furn_wrk) / sizeof(furn_wrk[0])];
     u_char acs_flg;
     int draw_source_token;
 
@@ -1871,6 +2096,18 @@ void DrawFurniture(int disp_room)
     {
         return;
     }
+
+    const int hidden_visual = Gra3dHiddenVisualTick();
+
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+    // gra3dInitFirst sets the common matrix before any models are drawn.
+    static sceVu0FMATRIX unit;
+    if (memcmp(unit, runit_mtx, sizeof(unit)) != 0)
+    {
+        memcpy(unit, runit_mtx, sizeof(unit));
+        memset(furniture_basis, 0, sizeof(furniture_basis));
+    }
+#endif
 
     now_room = room_wrk.disp_no[0];
 
@@ -1910,38 +2147,38 @@ void DrawFurniture(int disp_room)
             hs = (HeaderSection *)tmpModelp;
             cp = GetCoordP(hs);
 
-            acs_flg = furn_dat[furn_wrk[j].id].acs_flg;
+            // Door work items share this list but have no furniture record.
+            acs_flg = disp_chodo >= 1000 ? 0 : furn_dat[furn_wrk[j].id].acs_flg;
 
             if (((int64_t)cp->matrix % 16) == 0) // pointer alignment check
             {
                 if (__builtin_abs((int64_t)cp - (int64_t)tmpModelp) <= 512)
                 {
-                    sceVu0RotMatrixX(cp->matrix, runit_mtx, PI);
-                    grot = furn_wrk[j].rotate[1] + PI;
-                    if (PI < grot)
-                    {
-                        grot = grot - PI2;
-                    }
-
-                    sceVu0RotMatrixZ(cp->matrix, cp->matrix, furn_wrk[j].rotate[2]);
-                    sceVu0RotMatrixX(cp->matrix, cp->matrix, furn_wrk[j].rotate[0]);
-                    sceVu0RotMatrixY(cp->matrix, cp->matrix, grot);
+                    SetFurnitureBasis(cp->matrix, j);
                     Vu0CopyVector(cp->matrix[3], furn_wrk[j].pos);
                     cp->matrix[3][3] = 1.0f;
 
-                    if ((hs->kind & 1) == 0)
+                    if (!hidden_visual)
                     {
-                        SetSpeFurnLight(furn_wrk + j);
-                    }
-                    else
-                    {
-                        SetMyLightRoom(&furn_wrk[j].mylight, GetCurrentCameraZDir());
+                        if ((hs->kind & 1) == 0)
+                        {
+                            SetSpeFurnLight(furn_wrk + j);
+                        }
+                        else
+                        {
+                            SetMyLightRoom(&furn_wrk[j].mylight, GetCurrentCameraZDir());
+                        }
                     }
 
-                    if (disp_chodo >= 1000 || (acs_flg & 0xf0) == 0)
+                    if ((acs_flg & 0xf0) == 0)
                     {
-                        CalcCoordinate(cp, hs->blocks - 1);
-                        SgSortUnitKind(tmpModelp, -1);
+                        /* No accessory state machine feeds off these bones:
+                         * the coordinate propagation only serves the sort. */
+                        if (!hidden_visual)
+                        {
+                            CalcFurnitureCoordinate(cp, hs->blocks - 1);
+                            SgSortUnitKind(tmpModelp, -1);
+                        }
                     }
                     else
                     {
@@ -1971,7 +2208,7 @@ void DrawFurniture(int disp_room)
 
                             if (!flg)
                             {
-                                if (disp_frame_counter != old_frame_counter)
+                                if (disp_frame_counter != old_frame_counter[j])
                                 {
                                     HeaderSection *ghs;
 
@@ -1992,7 +2229,7 @@ void DrawFurniture(int disp_room)
                                     sceVu0ApplyMatrix(rope_ctrl[i].top, cp[rope_ctrl[i].p_num - 1].lwmtx, ofs);
                                 }
 
-                                if (rope_ctrl[i].move_mode != 0x4)
+                                if (rope_ctrl[i].move_mode != 0x4 && !hidden_visual)
                                 {
                                     SgSortUnit(tmpModelp, -1);
                                 }
@@ -2000,7 +2237,7 @@ void DrawFurniture(int disp_room)
                         }
                         else if (acs_flg & 0xa0)
                         {
-                            if (acs_flg & 0x20 && disp_frame_counter != old_frame_counter)
+                            if (acs_flg & 0x20 && disp_frame_counter != old_frame_counter[j])
                             {
                                 for (i = 0; i < 10; i++)
                                 {
@@ -2012,11 +2249,11 @@ void DrawFurniture(int disp_room)
                                 }
                             }
 
-                            CalcCoordinate(cp, hs->blocks - 1);
+                            CalcFurnitureCoordinate(cp, hs->blocks - 1);
 
                             if ((acs_flg & 0x80) != 0)
                             {
-                                if (disp_frame_counter != old_frame_counter)
+                                if (disp_frame_counter != old_frame_counter[j])
                                 {
                                     for (i = 0; i < 20; i++)
                                     {
@@ -2027,18 +2264,19 @@ void DrawFurniture(int disp_room)
                                         }
                                     }
                                 }
-                                else
+                                else if (!hidden_visual)
                                 {
                                     SgSortUnitKind(tmpModelp, -1);
                                 }
                             }
-                            else
+                            else if (!hidden_visual)
                             {
                                 SgSortUnitKind(tmpModelp, -1);
                             }
                         }
                     }
 
+                    old_frame_counter[j] = disp_frame_counter;
                     if (now_room == furn_wrk[j].room_id && write_coord > 0 && GetModelKind(tmpModelp) != 0)
                     {
                         AppendSearchModel(tmpModelp, furn_wrk[j].room_id);
@@ -2048,8 +2286,6 @@ void DrawFurniture(int disp_room)
             MikuPan_DrawSourcePop(draw_source_token);
         }
     }
-
-    old_frame_counter = disp_frame_counter;
 }
 
 void DrawFurnitureForced(int disp_room)
@@ -2107,8 +2343,10 @@ void FogSelection(int disp_room)
 
     if (!bak_cam_door_or && now_cam_door_or)
     {
-        fog_lock = 1;
-        locked_fog_room_no = GetRoomIdBeyondDoor2();
+        const unsigned destination = GetRoomIdBeyondDoor2();
+        fog_lock = destination < 64;
+        if (fog_lock)
+            locked_fog_room_no = destination;
     }
 
     if (fog_lock != 0 && !now_cam_door_or && !plyr_wrk_mode_or)
@@ -2126,6 +2364,10 @@ void FogSelection(int disp_room)
         disp_room = 48;
     }
 
+    bak_cam_door_or = now_cam_door_or;
+    if ((unsigned)disp_room >= 64)
+        return; // Keep the last applied fog until a room is available.
+
     if (plyr_wrk.mode == 1 || MikuPan_FirstPersonUseFinderFog())
     {
         SgSetFog(
@@ -2140,8 +2382,6 @@ void FogSelection(int disp_room)
             fog_param[disp_room][2], fog_param[disp_room][3],
             fog_rgb[disp_room][0], fog_rgb[disp_room][1], fog_rgb[disp_room][2]);
     }
-
-    bak_cam_door_or = now_cam_door_or;
 }
 
 static int Gra3dRoomBackgroundLightCount(SgLIGHT *light, int max_lights)
@@ -2402,6 +2642,539 @@ void gra3dDrawRoomBackgroundLocal(SgCAMERA *render_camera, int flags, const sceV
     Gra3dDrawRoomBackground(render_camera, flags, room_world_pos);
 }
 
+
+static void Gra3dEnemySetRootMatrix(int j, SgCOORDUNIT *cp, float scale)
+{
+    float grot;
+    sceVu0FVECTOR vec;
+    sceVu0FMATRIX m;
+
+    if (ene_child_ctrl[j].flg != 0)
+    {
+        int k = ene_child_ctrl[j].bone_id;
+        HeaderSection *hs2 = (HeaderSection *)pgirlbase;
+        SgCOORDUNIT *cp2 = GetCoordP(hs2);
+
+        sceVu0UnitMatrix(m);
+
+        m[0][0] = 25.0f / scale;
+        m[1][1] = 25.0f / scale;
+        m[2][2] = 25.0f / scale;
+
+        sceVu0UnitMatrix(cp->matrix);
+        sceVu0Normalize(cp->matrix[0], cp2[k].lwmtx[0]);
+        sceVu0Normalize(cp->matrix[1], cp2[k].lwmtx[1]);
+        sceVu0Normalize(cp->matrix[2], cp2[k].lwmtx[2]);
+        sceVu0MulMatrix(cp->matrix, cp->matrix, m);
+        sceVu0CopyVector(cp->matrix[3], cp2[k].lwmtx[3]);
+
+        LocalRotMatrixZ(cp->matrix, cp->matrix, -PI_HALF);
+        LocalRotMatrixY(cp->matrix, cp->matrix, ene_child_ctrl[j].ry);
+        sceVu0Normalize(vec, cp->matrix[2]);
+        sceVu0ScaleVector(vec, vec, ene_child_ctrl[j].r);
+        sceVu0TransMatrix(cp->matrix, cp->matrix, vec);
+    }
+    else
+    {
+        sceVu0UnitMatrix(cp->matrix);
+
+        cp->matrix[0][0] = 25.0f / scale;
+        cp->matrix[1][1] = 25.0f / scale;
+        cp->matrix[2][2] = 25.0f / scale;
+
+        sceVu0RotMatrixX(cp->matrix, cp->matrix, PI);
+
+        grot = ene_wrk[j].move_box.rot[1];
+        if (PI < grot)
+        {
+            grot -= PI2;
+        }
+
+        sceVu0RotMatrixY(cp->matrix, cp->matrix, grot);
+
+        Vu0CopyVector(cp->matrix[3], ene_wrk[j].move_box.pos);
+        cp->matrix[3][3] = 1.0f;
+    }
+}
+
+static void Gra3dEnemyBuildBox(sceVu0FVECTOR *ebox, float scale)
+{
+    int i;
+
+    for (i = 0; i < 8; i++)
+    {
+        sceVu0ScaleVector(ebox[i], enebox[i], scale * 40.0f);
+        ebox[i][3] = 1.0f;
+    }
+}
+
+/* GetMdlNeckPos() keeps its input vector in a function-static object. The
+ * worker must not write that shared object, so keep the same constant table
+ * and arithmetic in a local vector here. Every original call assigns x before
+ * use, hence the static object carries no state from one call to the next. */
+static void Gra3dGetMdlNeckPosLocal(sceVu0FVECTOR pos, ANI_CTRL *ani_ctrl, u_short mdl_no)
+{
+    u_short id = manmdl_dat[mdl_no].neck_id;
+    sceVu0FVECTOR p = {0.0f, 0.0f, 0.0f, 1.0f};
+    HeaderSection *hs = (HeaderSection *)ani_ctrl->base_p;
+
+    switch (mdl_no)
+    {
+    case 58: p[0] = 2.25f; break;
+    case 10: p[0] = 7.5f;  break;
+    case 27: p[0] = 6.5f;  break;
+    case 20: p[0] = 9.5f;  break;
+    case 18: p[0] = 4.0f;  break;
+    case 11: p[0] = 8.0f;  break;
+    case 12: p[0] = 8.0f;  break;
+    case 24: p[0] = 8.0f;  break;
+    case 23: p[0] = 6.0f;  break;
+    case 14: p[0] = 5.5f;  break;
+    case 16: p[0] = 8.5f;  break;
+    case 33: p[0] = 8.0f;  break;
+    case 22: p[0] = 3.0f;  break;
+    default: p[0] = 5.0f;  break;
+    }
+
+    p[0] /= manmdl_dat[mdl_no].scale;
+    sceVu0ApplyMatrix(pos, GetCoordP(hs)[id].lwmtx, p);
+}
+
+static void Gra3dEnemyCalcMpos(ANI_CTRL *ani_ctrl, u_int mdl_no, MPOS *mpos)
+{
+    Gra3dGetMdlNeckPosLocal(mpos->p0, ani_ctrl, (u_short)mdl_no);
+    GetMdlWaistPos(mpos->p1, ani_ctrl, (u_short)mdl_no);
+    GetMdlShldPos(mpos->p2, ani_ctrl, 0);
+    GetMdlShldPos(mpos->p3, ani_ctrl, 1);
+    GetMdlLegPos(mpos->p4, ani_ctrl, (u_short)mdl_no);
+}
+
+#ifdef __vita__
+/* Enemy preparation is split into a tiny Core-0 animation-command phase and
+ * a deterministic worker phase. motSetCoord() stays on Core 0 because its ANI
+ * command path can enqueue sound/effect/door/quake state. The worker phase
+ * touches only enemy-owned ANI_CTRL/model/cloth packets plus this job. */
+struct Gra3dEnemyPrepItem
+{
+    ANI_CTRL *ani_ctrl;
+    u_int *model;
+    u_int mdl_no;
+    u_char active;
+    u_char has_model;
+    u_char draw_enabled;
+    u_char need_morph;
+    u_char morph_done;
+    u_char coord_done;
+    u_char visible;
+    u_char cloth_done;
+    MPOS mpos;
+};
+
+struct Gra3dEnemyPrepJob
+{
+    int frame;
+    Gra3dEnemyPrepItem item[4];
+    sceVu0FMATRIX world_clip_view;
+    sceVu0FMATRIX world_screen;
+    sceVu0FVECTOR clip_window;
+    sceVu0FVECTOR fog;
+    int clip_check;
+};
+
+static Gra3dEnemyPrepJob g_enemy_prep_job;
+static int g_enemy_prep_pending;
+static int g_enemy_prep_ready_frame = -1;
+static int g_enemy_motion_core_frame[4] = {-1, -1, -1, -1};
+static u_char g_enemy_motion_end[4];
+static int g_enemy_old_frame_counter[4] = {-1, -1, -1, -1};
+
+static inline void Gra3dApplyVectorLocal(sceVu0FVECTOR out, sceVu0FMATRIX m, sceVu0FVECTOR in)
+{
+    sceVu0FVECTOR r;
+
+    r[0] = (m[0][0] * in[0]) + (m[1][0] * in[1]) + (m[2][0] * in[2])
+         + (m[3][0] * 1.0f);
+    r[1] = (m[0][1] * in[0]) + (m[1][1] * in[1]) + (m[2][1] * in[2])
+         + (m[3][1] * 1.0f);
+    r[2] = (m[0][2] * in[0]) + (m[1][2] * in[1]) + (m[2][2] * in[2])
+         + (m[3][2] * 1.0f);
+    r[3] = (m[0][3] * in[0]) + (m[1][3] * in[1]) + (m[2][3] * in[2])
+         + (m[3][3] * 1.0f);
+
+    out[0] = r[0];
+    out[1] = r[1];
+    out[2] = r[2];
+    out[3] = r[3];
+}
+
+static int Gra3dBoundClipLocal(sceVu0FMATRIX clip,
+                               sceVu0FVECTOR in,
+                               sceVu0FVECTOR projected, int divide)
+{
+    int ret = 0;
+    sceVu0FVECTOR v0;
+
+    glm_mat4_mulv(clip, in, v0);
+
+    if (v0[0] > +fabsf(v0[3]))
+        ret |= 1 << 0;
+    if (v0[0] < -fabsf(v0[3]))
+        ret |= 1 << 1;
+    if (v0[1] > +fabsf(v0[3]))
+        ret |= 1 << 2;
+    if (v0[1] < -fabsf(v0[3]))
+        ret |= 1 << 3;
+    if (v0[2] > +fabsf(v0[3]))
+        ret |= 1 << 4;
+    if (v0[2] < -fabsf(v0[3]))
+        ret |= 1 << 5;
+
+    if (divide)
+    {
+        const float r = 1.0f / v0[3];
+        v0[0] = v0[0] * r;
+        v0[1] = v0[1] * r;
+        v0[2] = v0[2] * r;
+    }
+
+    projected[0] = v0[0];
+    projected[1] = v0[1];
+    projected[2] = v0[2];
+    projected[3] = v0[3];
+    return ret;
+}
+
+/* CheckModelBoundingBox() without its PS2 scratchpad/work_matrix writes.
+ * Camera, clip-window and fog inputs are Core-0 snapshots; every output
+ * is worker-local. The arithmetic order mirrors BoundClipQ(), BoundClip() and
+ * Vu0ApplyVectorInline(). */
+static int Gra3dCheckModelBoundingBoxLocal(const Gra3dEnemyPrepJob *job,
+                                           sceVu0FMATRIX lwmtx,
+                                           sceVu0FVECTOR *bbox)
+{
+    int i;
+    int clip1 = 0x3f;
+    sceVu0FMATRIX clip;
+    sceVu0FMATRIX screen;
+    sceVu0FVECTOR tmpvec[8];
+
+    glm_mat4_mul((float (*)[4])job->world_clip_view, lwmtx, clip);
+
+    for (i = 0; i < 8; i++)
+    {
+        clip1 &= Gra3dBoundClipLocal(clip, bbox[i], tmpvec[i], job->clip_check);
+    }
+
+    if (clip1 != 0)
+    {
+        return 0;
+    }
+
+    if (job->clip_check != 0)
+    {
+        int xmax_flg = 1;
+        int xmin_flg = 1;
+        int ymin_flg = 1;
+        int ymax_flg = 1;
+
+        for (i = 0; i < 8; i++)
+        {
+            if (job->clip_window[0] < tmpvec[i][0])
+            {
+                xmin_flg = 0;
+            }
+
+            if (tmpvec[i][0] < job->clip_window[1])
+            {
+                xmax_flg = 0;
+            }
+
+            if (job->clip_window[2] < tmpvec[i][1])
+            {
+                ymin_flg = 0;
+            }
+
+            if (tmpvec[i][1] < job->clip_window[3])
+            {
+                ymax_flg = 0;
+            }
+        }
+
+        if (xmin_flg | xmax_flg | ymin_flg | ymax_flg)
+        {
+            return 0;
+        }
+    }
+
+    glm_mat4_mul((float (*)[4])job->world_screen, lwmtx, screen);
+
+    for (i = 0; i < 8; i++)
+    {
+        Gra3dApplyVectorLocal(tmpvec[i], screen, bbox[i]);
+    }
+
+    for (i = 0; i < 8; i++)
+    {
+        if (40.0f - job->fog[2] < job->fog[3] / tmpvec[i][3])
+        {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+
+static void Gra3dEnemyPrepWeightedSkin(ANI_CTRL *ani_ctrl, u_int *model,
+                                       SgCOORDUNIT *cp, int frame)
+{
+    if (model != NULL)
+    {
+        MikuPan_SgPrepAsyncEnemyWeightedSkin(model, cp, frame);
+    }
+
+    if (ani_ctrl == NULL || ani_ctrl->mpk_p == NULL)
+    {
+        return;
+    }
+
+    // Avoid repeatedly walking the pack. Keep common packs on the stack.
+    u_int *local[32];
+    const u_int obj_num = ani_ctrl->mpk_p[0];
+    u_int **resolved = obj_num <= 32 ? local : (u_int **)calloc(obj_num, sizeof(*local));
+    if (!resolved)
+        return; // Optional prep only. Unprepared models use synchronous skinning.
+
+    for (u_int i = 1; i < obj_num; ++i)
+    {
+        u_int *sub_obj = (u_int *)GetFileInPak(ani_ctrl->mpk_p, i);
+        resolved[i] = sub_obj;
+        if (!sub_obj || sub_obj == model)
+            continue;
+#if MIKUPAN_VITA_HARDWARE
+        // The worker borrows the base coordinate array. A larger proxy
+        // cannot prove that its entire snapshot fits in that array.
+        if (!model || ((HeaderSection *)sub_obj)->blocks > ((HeaderSection *)model)->blocks)
+            continue;
+#endif
+
+        bool duplicate = false;
+        for (u_int k = 1; k < i && !duplicate; ++k)
+            duplicate = sub_obj == resolved[k];
+        if (!duplicate)
+            MikuPan_SgPrepAsyncEnemyWeightedSkin(sub_obj, cp, frame);
+    }
+    if (resolved != local)
+        free(resolved);
+}
+
+static void Gra3dEnemyPrepWorker(void *ctx)
+{
+    Gra3dEnemyPrepJob *job = (Gra3dEnemyPrepJob *)ctx;
+    int j;
+
+    for (j = 0; j < 4; j++)
+    {
+        Gra3dEnemyPrepItem *item = &job->item[j];
+        ANI_CTRL *ani_ctrl = item->ani_ctrl;
+
+        if (!item->active)
+        {
+            continue;
+        }
+
+        if (item->need_morph)
+        {
+            mimSetVertex(ani_ctrl);
+            item->morph_done = 1;
+        }
+
+        if (!item->has_model)
+        {
+            continue;
+        }
+
+        HeaderSection *hs = (HeaderSection *)item->model;
+        SgCOORDUNIT *cp = GetCoordP(hs);
+        MANMDL_DAT *mdat = &manmdl_dat[item->mdl_no];
+        sceVu0FVECTOR ebox[8];
+
+        Gra3dEnemySetRootMatrix(j, cp, mdat->scale);
+        CalcCharacterCoordinate(cp, hs->blocks - 1);
+        Gra3dEnemyCalcMpos(ani_ctrl, item->mdl_no, &item->mpos);
+        item->coord_done = 1;
+
+        Gra3dEnemyBuildBox(ebox, mdat->scale);
+        item->visible = Gra3dCheckModelBoundingBoxLocal(
+            job, cp[manmdl_dat[item->mdl_no].waist_id].lwmtx, ebox) != 0;
+
+        if (item->visible && item->draw_enabled)
+        {
+            acsClothCtrl(ani_ctrl, ani_ctrl->mpk_p, item->mdl_no, 0);
+            item->cloth_done = 1;
+            Gra3dEnemyPrepWeightedSkin(ani_ctrl, item->model, cp, job->frame);
+        }
+    }
+}
+
+static void Gra3dEnemyPrepFinish(void)
+{
+    if (!g_enemy_prep_pending)
+    {
+        return;
+    }
+
+    MikuPanSkinPool::Wait();
+    g_enemy_prep_pending = 0;
+    g_enemy_prep_ready_frame = g_enemy_prep_job.frame;
+}
+
+static int Gra3dEnemyPrepReady(int j)
+{
+    return g_enemy_prep_ready_frame == disp_frame_counter &&
+           g_enemy_prep_job.item[j].active &&
+           g_enemy_prep_job.item[j].coord_done;
+}
+
+static void Gra3dEnemyPublishMpos(int j)
+{
+    const MPOS *mpos = &g_enemy_prep_job.item[j].mpos;
+
+    memcpy(ene_wrk[j].mpos.p0, mpos->p0, sizeof(sceVu0FVECTOR));
+    memcpy(ene_wrk[j].mpos.p1, mpos->p1, sizeof(sceVu0FVECTOR));
+    memcpy(ene_wrk[j].mpos.p2, mpos->p2, sizeof(sceVu0FVECTOR));
+    memcpy(ene_wrk[j].mpos.p3, mpos->p3, sizeof(sceVu0FVECTOR));
+    memcpy(ene_wrk[j].mpos.p4, mpos->p4, sizeof(sceVu0FVECTOR));
+}
+
+static void Gra3dEnemyPrepSubmit(void)
+{
+    int j;
+    int count = 0;
+    ANI_CTRL *motion_ctrl[4] = {0};
+    u_int motion_mdl[4] = {0};
+
+    if (Gra3dHiddenVisualTick() ||
+        (ingame_wrk.stts & (INGAME_STTS_UPDATE_PAUSE | INGAME_STTS_GAMEPLAY_LOCK)) != 0 ||
+        MikuPan_IsBoundingBoxRendering() ||
+        !MikuPanSkinPool::Start())
+    {
+        return;
+    }
+
+    for (j = 0; j < 4; j++)
+    {
+        if (ene_display[j] == 0 || ene_wrk[j].dat == NULL)
+        {
+            continue;
+        }
+
+        motion_ctrl[j] = motGetAniMdl(j);
+        if (motion_ctrl[j] == NULL)
+        {
+            continue;
+        }
+
+        motion_mdl[j] = ene_wrk[j].dat->mdl_no;
+        count++;
+    }
+
+    /* mimCalcVertex() writes into the model packet itself. When two active
+     * enemies share one base model, moving all preparation before all draws
+     * would reorder those writes relative to the first enemy's render. Keep
+     * that rare case entirely on the original in-order path. */
+    for (int a = 0; a < 4; a++)
+    {
+        if (motion_ctrl[a] == NULL || motion_ctrl[a]->base_p == NULL)
+        {
+            continue;
+        }
+
+        const auto *actor = motion_ctrl[a];
+        const auto *base = (const HeaderSection *)actor->base_p;
+        if (actor->base_p == pgirlbase ||
+            (pgirlbase && base->coordp == ((HeaderSection *)pgirlbase)->coordp) ||
+            (actor->mpk_p && actor->mpk_p == ani_mdl[0].mpk_p))
+        {
+            return;
+        }
+
+        for (int b = a + 1; b < 4; b++)
+        {
+            const auto *other = motion_ctrl[b];
+            if (other && (other->base_p == actor->base_p ||
+                          (other->base_p && ((HeaderSection *)other->base_p)->coordp == base->coordp) ||
+                          (actor->mpk_p && other->mpk_p == actor->mpk_p)))
+            {
+                return;
+            }
+        }
+    }
+
+    if (count == 0)
+    {
+        return;
+    }
+
+    /* Submit() can only reject a busy worker after ctx has been written.
+     * The previous frame is normally already joined, so this is a no-cost
+     * fast-path check rather than a serialization point. */
+    MikuPanSkinPool::Wait();
+
+    memset(&g_enemy_prep_job, 0, sizeof(g_enemy_prep_job));
+    g_enemy_prep_job.frame = disp_frame_counter;
+    MikuPan_SgResetAsyncEnemyWeightedSkin();
+
+    {
+        MikuPan_VitaSectionScope vita_sect_ene_mot(MIKUPAN_VITA_SECT_ENE_MOT);
+
+        for (j = 0; j < 4; j++)
+        {
+            ANI_CTRL *ani_ctrl = motion_ctrl[j];
+            u_int mdl_no = motion_mdl[j];
+
+            if (ani_ctrl == NULL)
+            {
+                continue;
+            }
+
+            if (disp_frame_counter != g_enemy_old_frame_counter[j])
+            {
+                ani_ctrl->mot.reso = ene_wrk[j].ani_reso;
+
+                g_enemy_motion_end[j] = motSetCoord(ani_ctrl, j) != 0;
+                g_enemy_motion_core_frame[j] = disp_frame_counter;
+                g_enemy_prep_job.item[j].need_morph = 1;
+            }
+
+            g_enemy_prep_job.item[j].ani_ctrl = ani_ctrl;
+            g_enemy_prep_job.item[j].model = (u_int *)ani_ctrl->base_p;
+            g_enemy_prep_job.item[j].mdl_no = mdl_no;
+            g_enemy_prep_job.item[j].active = 1;
+            g_enemy_prep_job.item[j].has_model = ani_ctrl->base_p != NULL;
+            g_enemy_prep_job.item[j].draw_enabled =
+                disp3d_enemy != 0 &&
+                (j == EWRK_AUTO || !MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GHOST));
+        }
+    }
+
+    memcpy(g_enemy_prep_job.world_clip_view, MikuPan_GetWorldClipView(),
+           sizeof(g_enemy_prep_job.world_clip_view));
+    memcpy(g_enemy_prep_job.world_screen, SgWSMtx,
+           sizeof(g_enemy_prep_job.world_screen));
+    memcpy(g_enemy_prep_job.clip_window, clip_value,
+           sizeof(g_enemy_prep_job.clip_window));
+    memcpy(g_enemy_prep_job.fog, fog_value,
+           sizeof(g_enemy_prep_job.fog));
+    g_enemy_prep_job.clip_check = clip_value_check;
+
+    if (MikuPanSkinPool::Submit(Gra3dEnemyPrepWorker, &g_enemy_prep_job))
+    {
+        g_enemy_prep_pending = 1;
+    }
+}
+#endif
+
 void gra3dDraw()
 {
     int i;
@@ -2435,6 +3208,27 @@ void gra3dDraw()
     SetEnvironment();
     CalcGirlCoord();
 
+#ifdef __vita__
+    if (!Gra3dHiddenVisualTick() && disp3d_girl != 0 && pgirlbase != NULL &&
+        !MikuPan_IsTofuModeEnabled())
+    {
+        const int hide_player = ((plyr_wrk.sta & 0x10) != 0) ||
+                                MikuPan_FirstPersonShouldHidePlayerModel();
+        const int room0 = room_wrk.disp_no[0];
+        const int room1 = room_wrk.disp_no[1];
+        const int has_mirror =
+            disp3d_mirror != 0 &&
+            ((room0 != 0xff && room_addr_tbl[room0].near_sgd != NULL &&
+              (((HeaderSection *)room_addr_tbl[room0].near_sgd)->kind & 2)) ||
+             (room1 != 0xff && room_addr_tbl[room1].near_sgd != NULL &&
+              (((HeaderSection *)room_addr_tbl[room1].near_sgd)->kind & 2)));
+        if (!hide_player || has_mirror)
+        {
+            MikuPan_SgBeginAsyncWeightedSkin(pgirlbase);
+        }
+    }
+#endif
+
     disp_room = room_wrk.disp_no[0];
 
     if (disp_room != 0xff && room_addr_tbl[disp_room].near_sgd != NULL)
@@ -2467,6 +3261,9 @@ void gra3dDraw()
         MikuPan_VitaSectionScope vita_sect_mesh_3d(MIKUPAN_VITA_SECT_MESH_3D);
         MikuPan_VitaSectionScope vita_sect_room_3d(MIKUPAN_VITA_SECT_ROOM_3D);
         DrawRoom(-1);
+#ifdef __vita__
+        MikuPan_SgFinishAsyncWeightedSkin();
+#endif
         DrawFurniture(-1);
     }
     CheckDMATrans();
@@ -2480,12 +3277,18 @@ void gra3dDraw()
 
     PlyrAcsAlphaCtrl();
     SetEnvironment();
+#ifdef __vita__
+    Gra3dEnemyPrepSubmit();
+#endif
     {
         MikuPan_VitaSectionScope vita_sect_mesh_3d(MIKUPAN_VITA_SECT_MESH_3D);
         {
             MikuPan_VitaSectionScope vita_sect_chara_3d(MIKUPAN_VITA_SECT_CHARA_3D);
             DrawGirl(0);
         }
+#ifdef __vita__
+        Gra3dEnemyPrepFinish();
+#endif
         {
             MikuPan_VitaSectionScope vita_sect_shadow_3d(MIKUPAN_VITA_SECT_SHADOW_3D);
             DrawRoomShadow();
@@ -2518,9 +3321,15 @@ void gra3dDraw()
     }
 
     CheckDMATrans();
-    MikuPan_RenderFlashlightDust();
-    MikuPan_RenderMapEventHitboxes();
-    MikuPan_RenderCameraDebug();
+    if (!Gra3dHiddenVisualTick())
+    {
+        MikuPan_RenderFlashlightDust();
+        MikuPan_RenderMapEventHitboxes();
+        MikuPan_RenderCameraDebug();
+    }
+#ifdef __vita__
+    MikuPan_SgFinishAsyncWeightedSkin();
+#endif
     MikuPan_DrawSourcePop(draw_source_token);
 }
 
@@ -2546,14 +3355,25 @@ int CheckModelBoundingBox(sceVu0FMATRIX lwmtx, sceVu0FVECTOR *bbox)
     _SetMulMatrix(*(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), lwmtx);
     //_SetMulMatrix(SgCMVtx, lwmtx);
 
-    MikuPan_SetModelTransformMatrix(lwmtx);
-    DrawBoundingBox(bbox);
-
-    /// Enabling makes it so the model is always drawn
-    //return 1;
+#ifdef __vita__
+    // Keep culled bounds visible to the debugger. The game still computes
+    // the skeleton and the VU clip matrices regardless of visibility.
+    const bool draw_bounds = MikuPan_IsBoundingBoxRendering();
+    if (draw_bounds)
+#endif
+    {
+        MikuPan_SetModelTransformMatrix(lwmtx);
+        DrawBoundingBox(bbox);
+    }
 
     if (clip_value_check != 0)
     {
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+        if (ClipBoxValueNeon(ed, bbox, tmpvec))
+        {
+            return 0;
+        }
+#else
         clip1 = 0x3f;
 
         for (i = 0; i < 8; i++)
@@ -2565,6 +3385,7 @@ int CheckModelBoundingBox(sceVu0FMATRIX lwmtx, sceVu0FVECTOR *bbox)
         {
             return 0;
         }
+#endif
 
         ymax_flg = 1;
         ymin_flg = 1;
@@ -2631,6 +3452,10 @@ int CheckModelBoundingBox(sceVu0FMATRIX lwmtx, sceVu0FVECTOR *bbox)
     {
         if (fog_max - fog_value[2] < fog_value[3] / tmpvec[i][3])
         {
+#ifdef __vita__
+            if (!draw_bounds)
+                MikuPan_SetModelTransformMatrix(lwmtx);
+#endif
             return 1;
         }
     }
@@ -2684,14 +3509,37 @@ void CalcGirlCoord()
     Vu0CopyVector(cp->matrix[3], plyr_wrk.move_box.pos);
 
     cp->matrix[3][3] = 1.0f;
+
+#ifdef __vita__
+    /* motPlayerActCtrl() writes bones 1/13 only while neither pause nor the
+     * gameplay lock bit is set. With writes, a partial input pass feeds it and
+     * the full pass below rebuilds every bone; without writes the single full
+     * pass here is already the final pose and the second pass is a bit-exact
+     * recompute that can be dropped. */
+    if ((ingame_wrk.stts & (INGAME_STTS_UPDATE_PAUSE | INGAME_STTS_GAMEPLAY_LOCK)) == 0)
+    {
+        CalcPlayerActInputCoordinate(cp, hs->blocks - 1);
+    }
+    else
+    {
+        CalcCharacterCoordinate(cp, hs->blocks - 1);
+    }
+#else
     CalcCoordinate(cp, hs->blocks - 1);
+#endif
 
     if (motPlayerActCtrl(cp) != 0)
     {
         plyr_wrk.sta |= 0x20;
     }
 
-    CalcCoordinate(cp, hs->blocks - 1);
+#ifdef __vita__
+    if ((ingame_wrk.stts & (INGAME_STTS_UPDATE_PAUSE | INGAME_STTS_GAMEPLAY_LOCK)) == 0)
+#endif
+    {
+        CalcCharacterCoordinate(cp, hs->blocks - 1);
+    }
+
     GetMdlWaistPos(plyr_wrk.bwp, ani_mdl, plyr_mdl_no);
     GetPlyrAcsLightPos(plyr_wrk.spot_pos, ani_mdl);
 }
@@ -2947,27 +3795,32 @@ void DrawGirl(int in_mirror)
     hs = (HeaderSection *)pgirlbase;
     cp = GetCoordP(hs);
 
-    Vu0SubVector(goffset, plyr_wrk.bwp, plyr_wrk.move_box.pos);
-    sceVu0UnitMatrix(transmtx);
+    const bool hidden_visual = Gra3dHiddenVisualTick();
+    if (!hidden_visual)
+    {
+        Vu0SubVector(goffset, plyr_wrk.bwp, plyr_wrk.move_box.pos);
+        sceVu0UnitMatrix(transmtx);
 
-    transmtx[3][0] = goffset[0];
-    transmtx[3][1] = 0.0f;
-    transmtx[3][2] = goffset[2];
+        transmtx[3][0] = goffset[0];
+        transmtx[3][1] = 0.0f;
+        transmtx[3][2] = goffset[2];
 
-    _SetMulMatrix(transmtx, cp->matrix);
+        _SetMulMatrix(transmtx, cp->matrix);
 
-    Vu0ApplyVectorInline(tgirlbox[0], girlbox[0]);
-    Vu0ApplyVectorInline(tgirlbox[1], girlbox[1]);
-    Vu0ApplyVectorInline(tgirlbox[2], girlbox[2]);
-    Vu0ApplyVectorInline(tgirlbox[3], girlbox[3]);
-    Vu0ApplyVectorInline(tgirlbox[4], girlbox[4]);
-    Vu0ApplyVectorInline(tgirlbox[5], girlbox[5]);
-    Vu0ApplyVectorInline(tgirlbox[6], girlbox[6]);
-    Vu0ApplyVectorInline(tgirlbox[7], girlbox[7]);
+        Vu0ApplyVectorInline(tgirlbox[0], girlbox[0]);
+        Vu0ApplyVectorInline(tgirlbox[1], girlbox[1]);
+        Vu0ApplyVectorInline(tgirlbox[2], girlbox[2]);
+        Vu0ApplyVectorInline(tgirlbox[3], girlbox[3]);
+        Vu0ApplyVectorInline(tgirlbox[4], girlbox[4]);
+        Vu0ApplyVectorInline(tgirlbox[5], girlbox[5]);
+        Vu0ApplyVectorInline(tgirlbox[6], girlbox[6]);
+        Vu0ApplyVectorInline(tgirlbox[7], girlbox[7]);
 
-    sceVu0UnitMatrix(transmtx);
+        sceVu0UnitMatrix(transmtx);
+    }
 
     if ((!hide_player_model || in_mirror != 0)
+        && !hidden_visual
         && CheckModelBoundingBox(transmtx, tgirlbox) != 0)
     {
         SetMyLightObj(&girls_light, &plyr_wrk.mylight, GetCurrentCameraZDir(), plyr_wrk.bwp);
@@ -3011,7 +3864,7 @@ void DrawGirl(int in_mirror)
 
     MikuPan_PerfRecordDrawGirl(in_mirror, perf_drawgirl_rendered, hide_player_model, perf_drawgirl_tofu);
 
-    if (disp3d_girl == 0 || disp3d_girl_shadow == 0 || hide_player_model || in_mirror != 0
+    if (disp3d_girl == 0 || disp3d_girl_shadow == 0 || !pgirlshadow || hide_player_model || in_mirror != 0
         || (plyr_wrk.sta & 0x1 && map_wrk.mirror_flg != 0x0))
     {
         MikuPan_DrawSourcePop(draw_source_token);
@@ -3070,13 +3923,16 @@ void DrawGirl(int in_mirror)
         tmpvec[3] = 1.0f;
 
         sceVu0ApplyMatrix(tmpvec, tmpmat, tmpvec);
-        sceVu0ScaleVector(tmpvec2, room_wrk.mylight[0].spot[0].direction, -1.0f);
+        if (room_wrk.mylight[0].spot_num > 0)
+        {
+            sceVu0ScaleVector(tmpvec2, room_wrk.mylight[0].spot[0].direction, -1.0f);
 
-        _NormalizeVector(tmpvec2, tmpvec2);
+            _NormalizeVector(tmpvec2, tmpvec2);
 
-        sceVu0ScaleVector(tmpvec, tmpvec, 0.8f);
-        sceVu0ScaleVector(tmpvec2, tmpvec2, 0.2f);
-        sceVu0AddVector(tmpvec, tmpvec, tmpvec2);
+            sceVu0ScaleVector(tmpvec, tmpvec, 0.8f);
+            sceVu0ScaleVector(tmpvec2, tmpvec2, 0.2f);
+            sceVu0AddVector(tmpvec, tmpvec, tmpvec2);
+        }
 
         _NormalizeVector(tmpvec, tmpvec); // wrong number of args, intially had 3x tmpvec
         tmpvec[1] = -1.0f;
@@ -3091,7 +3947,12 @@ void DrawGirl(int in_mirror)
     shandle.camera = nowcamera;
 
     shadow_source_token = MikuPan_DrawSourcePush(MIKUPAN_DRAW_SOURCE_PLAYER_SHADOW, 0, 0);
-    DrawShadow(&shandle, SetEnvironment);
+    // Both ticks update the pose for the next visible tick's pre-pass.
+    ShadowRememberPlayerCaster(pgirlshadow, girlbox, shandle.direction, shandle.color);
+    if (!hidden_visual)
+    {
+        DrawShadowPlayer(&shandle, SetEnvironment);
+    }
     MikuPan_DrawSourcePop(shadow_source_token);
 
     nowcamera = shandle.camera;
@@ -3107,24 +3968,26 @@ int DrawEnemy(int no)
     int j;
     u_int *tmpModelp;
     SgCOORDUNIT *cp;
-    float grot;
     float scale;
     u_int mdl_no;
     sceVu0FVECTOR ebox[8];
     MANMDL_DAT *mdat;
     ANI_CTRL *ani_ctrl;
     sceVu0FVECTOR offset;
-    static int old_frame_counter[4];
-    HeaderSection *hs2;
-    SgCOORDUNIT *cp2;
-    sceVu0FVECTOR vec;
-    sceVu0FMATRIX m;
     HeaderSection *hs;
     int draw_source_token;
+    int visible;
+#ifdef __vita__
+    int prep_ready;
+    int prep_morph_done;
+    int core_motion_done;
+#else
+    static int g_enemy_old_frame_counter[4] = {-1, -1, -1, -1};
+#endif
 
     j = no;
 
-    if (ene_display[j] == 0)
+    if (ene_display[j] == 0 || ene_wrk[j].dat == NULL)
     {
         return 0;
     }
@@ -3132,12 +3995,27 @@ int DrawEnemy(int no)
     mdl_no = ene_wrk[j].dat->mdl_no;
 
     ani_ctrl = motGetAniMdl(j);
+    if (ani_ctrl == NULL)
+    {
+        return 0;
+    }
 
     tmpModelp = ani_ctrl->base_p;
 
+#ifdef __vita__
+    const auto &prepared = g_enemy_prep_job.item[j];
+    const bool same_actor = prepared.ani_ctrl == ani_ctrl && prepared.model == tmpModelp &&
+                            prepared.mdl_no == mdl_no;
+    prep_ready = same_actor && Gra3dEnemyPrepReady(j);
+    prep_morph_done = same_actor && g_enemy_prep_ready_frame == disp_frame_counter &&
+                      g_enemy_prep_job.item[j].active &&
+                      g_enemy_prep_job.item[j].morph_done;
+    core_motion_done = same_actor && g_enemy_motion_core_frame[j] == disp_frame_counter;
+#endif
+
     if (
-        disp_frame_counter != old_frame_counter[j] && 
-        (ingame_wrk.stts & INGAME_STTS_UPDATE_PAUSE) == 0 && 
+        disp_frame_counter != g_enemy_old_frame_counter[j] &&
+        (ingame_wrk.stts & INGAME_STTS_UPDATE_PAUSE) == 0 &&
         (ingame_wrk.stts & INGAME_STTS_GAMEPLAY_LOCK) == 0
     )
     {
@@ -3150,12 +4028,26 @@ int DrawEnemy(int no)
             motEneTexAnm(ani_ctrl, mdl_no);
         }
 
-        if (motSetCoord(ani_ctrl, j) != 0)
+#ifdef __vita__
+        if (!core_motion_done)
+        {
+#endif
+            if (motSetCoord(ani_ctrl, j) != 0)
+            {
+                ene_wrk[j].sta |= 0x40000000;
+            }
+#ifdef __vita__
+        }
+        else if (g_enemy_motion_end[j])
         {
             ene_wrk[j].sta |= 0x40000000;
         }
 
-        mimSetVertex(ani_ctrl);
+        if (!prep_morph_done)
+#endif
+        {
+            mimSetVertex(ani_ctrl);
+        }
     }
 
     if (tmpModelp == 0)
@@ -3171,70 +4063,35 @@ int DrawEnemy(int no)
     cp = GetCoordP(hs);
     scale = mdat->scale;
 
-    if (ene_child_ctrl[j].flg != 0)
+#ifdef __vita__
+    if (!prep_ready)
+#endif
     {
-        int k = ene_child_ctrl[j].bone_id;
-
-        sceVu0UnitMatrix(m);
-
-        m[0][0] = 25.0f / scale;
-        m[1][1] = 25.0f / scale;
-        m[2][2] = 25.0f / scale;
-
-        hs2 = ((HeaderSection *)pgirlbase);
-        cp2 = GetCoordP(hs2);
-
-        sceVu0UnitMatrix(cp->matrix);
-        sceVu0Normalize(cp->matrix[0], cp2[k].lwmtx[0]);
-        sceVu0Normalize(cp->matrix[1], cp2[k].lwmtx[1]);
-        sceVu0Normalize(cp->matrix[2], cp2[k].lwmtx[2]);
-        sceVu0MulMatrix(cp->matrix, cp->matrix, m);
-        sceVu0CopyVector(cp->matrix[3], cp2[k].lwmtx[3]);
-
-        LocalRotMatrixZ(cp->matrix, cp->matrix, -PI_HALF);
-        LocalRotMatrixY(cp->matrix, cp->matrix, ene_child_ctrl[j].ry);
-        sceVu0Normalize(vec, cp->matrix[2]);
-        sceVu0ScaleVector(vec, vec, ene_child_ctrl[j].r);
-        sceVu0TransMatrix(cp->matrix, cp->matrix, vec);
-    }
-    else
-    {
-        sceVu0UnitMatrix(cp->matrix);
-
-        cp->matrix[0][0] = 25.0f / scale;
-        cp->matrix[1][1] = 25.0f / scale;
-        cp->matrix[2][2] = 25.0f / scale;
-
-        sceVu0RotMatrixX(cp->matrix, cp->matrix, PI);
-
-        grot = ene_wrk[j].move_box.rot[1];
-        if (PI < grot)
-        {
-            grot -= PI2;
-        }
-
-        sceVu0RotMatrixY(cp->matrix, cp->matrix, grot);
-
-        Vu0CopyVector(cp->matrix[3], ene_wrk[j].move_box.pos);
-        cp->matrix[3][3] = 1.0f;
-    }
-
-    for (i = 0; i < 8; i++)
-    {
-        sceVu0ScaleVector(ebox[i], enebox[i], mdat->scale * 40.0f);
-        ebox[i][3] = 1.0f;
+        Gra3dEnemySetRootMatrix(j, cp, scale);
+        Gra3dEnemyBuildBox(ebox, mdat->scale);
     }
 
     {
         MikuPan_VitaSectionScope vita_sect_ene_mot(MIKUPAN_VITA_SECT_ENE_MOT);
 
-        CalcCoordinate(cp, hs->blocks - 1);
+#ifdef __vita__
+        if (prep_ready)
+        {
+            /* Publish at the original point in DrawEnemy: effect and IG1 code
+             * must not observe next-frame positions earlier than before. */
+            Gra3dEnemyPublishMpos(j);
+        }
+        else
+#endif
+        {
+            CalcCharacterCoordinate(cp, hs->blocks - 1);
 
-        GetMdlNeckPos(ene_wrk[j].mpos.p0, ani_ctrl, mdl_no);
-        GetMdlWaistPos(ene_wrk[j].mpos.p1, ani_ctrl, mdl_no);
-        GetMdlShldPos(ene_wrk[j].mpos.p2,ani_ctrl, 0);
-        GetMdlShldPos(ene_wrk[j].mpos.p3,ani_ctrl, 1);
-        GetMdlLegPos(ene_wrk[j].mpos.p4,ani_ctrl,mdl_no);
+            GetMdlNeckPos(ene_wrk[j].mpos.p0, ani_ctrl, mdl_no);
+            GetMdlWaistPos(ene_wrk[j].mpos.p1, ani_ctrl, mdl_no);
+            GetMdlShldPos(ene_wrk[j].mpos.p2,ani_ctrl, 0);
+            GetMdlShldPos(ene_wrk[j].mpos.p3,ani_ctrl, 1);
+            GetMdlLegPos(ene_wrk[j].mpos.p4,ani_ctrl,mdl_no);
+        }
     }
 
     if (mdl_no == 0x25)
@@ -3248,31 +4105,60 @@ int DrawEnemy(int no)
     offset[2] = 0;
     offset[3] = 0;
 
-    if (CheckModelBoundingBox(cp[manmdl_dat[mdl_no].waist_id].lwmtx, ebox))
+#ifdef __vita__
+    visible = prep_ready ? g_enemy_prep_job.item[j].visible :
+                           CheckModelBoundingBox(cp[manmdl_dat[mdl_no].waist_id].lwmtx, ebox);
+#else
+    visible = CheckModelBoundingBox(cp[manmdl_dat[mdl_no].waist_id].lwmtx, ebox);
+#endif
+
+    if (visible)
     {
         MikuPan_VitaSectionScope vita_sect_ene_drw(MIKUPAN_VITA_SECT_ENE_DRW);
 
-        SetMyLightObj(&enemy_light, &ene_wrk[j].mylight, GetCurrentCameraZDir(), ene_wrk[j].mpos.p0);
+        const int hidden_visual = Gra3dHiddenVisualTick();
 
-        if(disp3d_enemy != 0)
+        if (!hidden_visual)
+        {
+            SetMyLightObj(&enemy_light, &ene_wrk[j].mylight, GetCurrentCameraZDir(), ene_wrk[j].mpos.p0);
+        }
+
+        if (disp3d_enemy != 0
+#ifdef __vita__
+            && (no == EWRK_AUTO || !MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GHOST))
+#endif
+        )
         {
             ManmdlSetAlpha(tmpModelp, ene_wrk[j].tr_rate);
-            ManTexflush();
-            SgSortUnitKind(tmpModelp,-1);
-            acsClothCtrl(ani_ctrl,ani_ctrl->mpk_p,mdl_no, 0);
 
-            if (motCheckTrRateMdl(mdl_no) != 0)
+            if (!hidden_visual)
             {
-                DrawEneSubObj(ani_ctrl->mpk_p, ene_wrk[j].tr_rate, ene_wrk[j].tr_rate2);
+                ManTexflush();
+                SgSortUnitKind(tmpModelp,-1);
             }
-            else
+
+#ifdef __vita__
+            if (!prep_ready || !g_enemy_prep_job.item[j].cloth_done)
+#endif
             {
-                DrawEneSubObj(ani_ctrl->mpk_p, ene_wrk[j].tr_rate, ene_wrk[j].tr_rate);
+                acsClothCtrl(ani_ctrl,ani_ctrl->mpk_p,mdl_no, 0);
+            }
+
+            if (!hidden_visual)
+            {
+                if (motCheckTrRateMdl(mdl_no) != 0)
+                {
+                    DrawEneSubObj(ani_ctrl->mpk_p, ene_wrk[j].tr_rate, ene_wrk[j].tr_rate2);
+                }
+                else
+                {
+                    DrawEneSubObj(ani_ctrl->mpk_p, ene_wrk[j].tr_rate, ene_wrk[j].tr_rate);
+                }
             }
         }
     }
 
-    old_frame_counter[j] = disp_frame_counter;
+    g_enemy_old_frame_counter[j] = disp_frame_counter;
 
     MikuPan_DrawSourcePop(draw_source_token);
     return 1;
@@ -3288,6 +4174,10 @@ int DrawFlyMove(int work_no)
     int draw_source_token;
 
 
+#ifdef __vita__
+    if (MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_GHOST))
+        return 0;
+#endif
     if (fly_display[work_no] == 0)
     {
         return 0;
@@ -3320,6 +4210,13 @@ int DrawFlyMove(int work_no)
     Vu0CopyVector(cp->matrix[3], fly_wrk[work_no].move_box.pos);
 
     cp->matrix[3][3] = 1.0f;
+
+    if (Gra3dHiddenVisualTick())
+    {
+        MikuPan_DrawSourcePop(draw_source_token);
+        return 1;
+    }
+
     CalcCoordinate(cp, hs->blocks - 1);
     ManmdlSetAlpha(tmpModelp, ene_wrk[fly_wrk[work_no].ene].tr_rate);
     SetMyLightObj(&enemy_light, &ene_wrk[fly_wrk[work_no].ene].mylight, GetCurrentCameraZDir(), ene_wrk[fly_wrk[work_no].ene].mpos.p0);

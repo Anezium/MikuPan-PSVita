@@ -5,11 +5,15 @@
  * (EngineUS / EngineEU), which this translation unit defines identically
  * to the engine library, so the declarations below match the ABI exactly. */
 #include "mikupan/mikupan_region.h"
+#include "mikupan/mikupan_basictypes.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
+#include "mikupan/mikupan_config.h"
 #include "typedefs.h"
 #include "enums.h"
 #include "main/glob.h"
 #include "main/gamemain.h"
 #include "mikupan/ui/mikupan_ui_cheats.h"
+#include "mikupan/gameplay/mikupan_vita_qa.h"
 #include "outgame/btl_mode/btl_mode.h"
 
 #include <math.h>
@@ -81,10 +85,23 @@ typedef struct
     int warp_battle;         /* -1=off, 0..19=Battle Mode stage            */
     int warp_delay_frames;   /* frames to wait once the game is stable     */
     int give_camera;         /* grant Camera Obscura + film after landing */
+#ifdef MIKUPAN_VITA_QA
+    int qa_diary;            /* first diary, for document pagination tests */
+#endif
     int log_state;           /* emit periodic [AUTOTEST] state lines      */
     int log_interval_frames; /* state log period                           */
     int dq_selftest;         /* deterministic depth-query self test        */
     int trace_done_after_frames; /* running frames before a trace checkpoint */
+    /* 3D Resolution (renderer.vita_render_res). -1 leaves the stored
+     * setting alone. Every change goes through the live resize path,
+     * exactly like the Options row, so a sweep measures the real cost
+     * of each preset including the resize frames. */
+    int render_res;          /* 0 native .. 3 compact, -1 off            */
+    int render_res_sweep;    /* cycle all four presets                   */
+    int render_res_sweep_frames; /* running frames per preset            */
+    int gpu_skin;            /* -1 leave default, 0 CPU, 1 GPU           */
+    int vita_shadows;        /* -1 leave default, 0 off .. 2 sharp       */
+    int light_pool;          /* -1 leave default, 0..2 worker threads    */
 } AutotestConfig;
 
 static AutotestConfig g_autotest_cfg;
@@ -104,8 +121,15 @@ static int g_autotest_dq_vis = AUTOTEST_DQ_PENDING;
 static int g_autotest_dq_occ = AUTOTEST_DQ_PENDING;
 static int g_autotest_dq_frames = 0;
 static int g_autotest_dq_logged = 0;
+/* 3D Resolution sweep state: the preset currently applied and how many
+ * running frames it has had. */
+static int g_autotest_render_res = -1;
+static int g_autotest_render_res_frames = 0;
+static int g_autotest_overrides_applied = 0;
 
 MIKUPAN_NAMESPACE_BEGIN
+
+void MikuPan_SetShadowMode(int mode);
 
 /* Declared in mikupan/rendering/mikupan_gpu.h. Repeated here because that
  * header pulls in the SDL3 GPU types, which the Vita platform layer does
@@ -191,6 +215,50 @@ static void AutotestParseLine(const char *key, const char *value)
     {
         cfg->trace_done_after_frames = number > 0 ? number : 0;
     }
+    else if (strcmp(key, "render_res") == 0)
+    {
+        if (number < 0 || number >= MIKUPAN_VITA_RENDER_RES_COUNT)
+        {
+            MikuPan_DiagLog("[AUTOTEST] render_res=%d out of range, using native", number);
+            number = MIKUPAN_VITA_RENDER_RES_NATIVE;
+        }
+        cfg->render_res = number;
+    }
+    else if (strcmp(key, "render_res_sweep") == 0)
+    {
+        cfg->render_res_sweep = (number != 0);
+    }
+    else if (strcmp(key, "render_res_sweep_frames") == 0)
+    {
+        cfg->render_res_sweep_frames = number > 0 ? number : 0;
+    }
+    else if (strcmp(key, "gpu_skin") == 0)
+    {
+        cfg->gpu_skin = number != 0 ? 1 : 0;
+    }
+    else if (strcmp(key, "vita_shadows") == 0)
+    {
+        if (number < 0 || number > 2)
+            number = 0;
+        cfg->vita_shadows = number;
+    }
+    else if (strcmp(key, "light_pool") == 0)
+    {
+        if (number < 0) number = 0;
+        if (number > 2) number = 2;
+        cfg->light_pool = number;
+    }
+#ifdef MIKUPAN_VITA_QA
+    // Explicit opt-in for repeatable controller replays. Never written to ini.
+    else if (strcmp(key, "qa_diary") == 0)
+        cfg->qa_diary = strcmp(value, "1") == 0;
+    else if (strcmp(key, "qa_one_shot") == 0)
+        MikuPanQA::assists.one_shot = strcmp(value, "1") == 0;
+    else if (strcmp(key, "qa_protect_hp") == 0)
+        MikuPanQA::assists.protect_hp = strcmp(value, "1") == 0;
+    else if (strcmp(key, "qa_keep_film") == 0)
+        MikuPanQA::assists.keep_film = strcmp(value, "1") == 0;
+#endif
     else
     {
         MikuPan_DiagLog("[AUTOTEST] unknown key '%s' ignored", key);
@@ -277,6 +345,19 @@ static void AutotestLogState(void)
         (int) plyr_wrk.move_box.pos[1],
         (int) plyr_wrk.move_box.pos[2],
         plyr_wrk.mode == PMODE_FINDER ? 1 : 0);
+#ifdef MIKUPAN_VITA_QA
+    const auto& aids = MikuPanQA::assists;
+    const unsigned film = plyr_wrk.film_no;
+    MikuPan_DiagLogDeferred(
+        "[QA] frame=%d one_shot=%d protect_hp=%d keep_film=%d "
+        "boosted=%u blocked=%u spared=%u hp=%u film=%u left=%u "
+        "enemy_hp=%u,%u,%u,%u",
+        g_autotest_frames, aids.one_shot, aids.protect_hp, aids.keep_film,
+        MikuPanQA::boosted_hits, MikuPanQA::blocked_hits, MikuPanQA::spared_frames,
+        (unsigned) plyr_wrk.hp, film, film >= 1 && film <= 4 ? (unsigned) poss_item[film] : 0u,
+        (unsigned) ene_wrk[0].hp, (unsigned) ene_wrk[1].hp,
+        (unsigned) ene_wrk[2].hp, (unsigned) ene_wrk[3].hp);
+#endif
 }
 
 /* Deterministic Camera Obscura hardware depth-query self test.
@@ -330,6 +411,74 @@ static void AutotestDepthQueryProbe(void)
     g_autotest_dq_occ = MikuPan_GPUDepthQueryPointVisibleWorldScreenQueued(
         AUTOTEST_DQ_KIND, AUTOTEST_DQ_OBJECT_ID, AUTOTEST_DQ_POINT_OCC,
         occ, 0.0f, 0.0f);
+#endif
+}
+
+/* Applies the 3D Resolution request of this frame. The renderer reads
+ * renderer.vita_render_res at the top of the next frame, which is where
+ * the GXM scene target can be released without tearing a render pass. */
+static void AutotestApplyRenderRes(void)
+{
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    const AutotestConfig *cfg = &g_autotest_cfg;
+    if (!g_autotest_overrides_applied)
+    {
+        g_autotest_overrides_applied = 1;
+        if (cfg->gpu_skin >= 0)
+        {
+            MikuPan_VitaRequestGpuSkinning(cfg->gpu_skin);
+            MikuPan_DiagLogDeferred("[AUTOTEST] gpu_skin=%d frame=%d",
+                                    cfg->gpu_skin, g_autotest_frames);
+        }
+        if (cfg->vita_shadows >= 0)
+        {
+            mikupan_configuration.renderer.vita_shadows = cfg->vita_shadows;
+            MikuPan_SetShadowMode(cfg->vita_shadows);
+            MikuPan_DiagLogDeferred("[AUTOTEST] vita_shadows=%d frame=%d",
+                                    cfg->vita_shadows, g_autotest_frames);
+        }
+        if (cfg->light_pool >= 0)
+        {
+            MikuPan_SetSgLightPoolWorkers(cfg->light_pool);
+            MikuPan_DiagLogDeferred("[AUTOTEST] light_pool=%d frame=%d",
+                                    cfg->light_pool, g_autotest_frames);
+        }
+    }
+    if (cfg->render_res_sweep != 0)
+    {
+        const int hold = cfg->render_res_sweep_frames > 0
+                             ? cfg->render_res_sweep_frames
+                             : 600;
+        if (g_autotest_render_res < 0)
+        {
+            g_autotest_render_res = 0;
+            g_autotest_render_res_frames = 0;
+        }
+        else if (++g_autotest_render_res_frames >= hold)
+        {
+            g_autotest_render_res_frames = 0;
+            g_autotest_render_res =
+                (g_autotest_render_res + 1) % MIKUPAN_VITA_RENDER_RES_COUNT;
+        }
+    }
+    else if (cfg->render_res >= 0)
+    {
+        g_autotest_render_res = cfg->render_res;
+    }
+    else
+    {
+        return;
+    }
+
+    const int wanted = MikuPan_VitaRenderResClamp(g_autotest_render_res);
+    if (mikupan_configuration.renderer.vita_render_res != wanted)
+    {
+        mikupan_configuration.renderer.vita_render_res = wanted;
+        MikuPan_DiagLogDeferred(
+            "[AUTOTEST] render_res=%d scene=%dx%d frame=%d", wanted,
+            MikuPan_VitaRenderResWidth(wanted),
+            MikuPan_VitaRenderResHeight(wanted), g_autotest_frames);
+    }
 #endif
 }
 
@@ -428,6 +577,14 @@ static void AutotestFrameUpdate(void)
             {
                 AutotestGiveCamera();
             }
+#ifdef MIKUPAN_VITA_QA
+            // Only on a test warp. Do not write to the player's memory card.
+            if (g_autotest_cfg.qa_diary && poss_file[0][0] < 2)
+            {
+                poss_file[0][0] = 2;
+                MikuPan_DiagLogDeferred("[AUTOTEST] granted diary 0 for page checks");
+            }
+#endif
             MikuPan_DiagLogDeferred("[AUTOTEST] warp complete msn=%d room=%u frame=%d",
                             g_autotest_cfg.warp_mission,
                             (unsigned) map_wrk.now_room,
@@ -465,6 +622,9 @@ MIKUPAN_NAMESPACE_END
 
 void MikuPan_AutotestInit(void)
 {
+#ifdef MIKUPAN_VITA_QA
+    MIKUPAN_NAMESPACE::MikuPanQA::assists = {};
+#endif
     g_autotest_active = 0;
     g_autotest_state = AUTOTEST_WAIT_READY;
     g_autotest_delay_counter = 0;
@@ -477,8 +637,15 @@ void MikuPan_AutotestInit(void)
     g_autotest_dq_occ = AUTOTEST_DQ_PENDING;
     g_autotest_dq_frames = 0;
     g_autotest_dq_logged = 0;
+    g_autotest_render_res = -1;
+    g_autotest_render_res_frames = 0;
+    g_autotest_overrides_applied = 0;
     memset(&g_autotest_cfg, 0, sizeof(g_autotest_cfg));
     g_autotest_cfg.warp_battle = -1;
+    g_autotest_cfg.render_res = -1;
+    g_autotest_cfg.gpu_skin = -1;
+    g_autotest_cfg.vita_shadows = -1;
+    g_autotest_cfg.light_pool = -1;
     g_autotest_cfg.log_interval_frames = 60;
 
     FILE *file = fopen(kAutotestCfgPath, "rb");
@@ -540,11 +707,15 @@ void MikuPan_AutotestInit(void)
 
     MikuPan_DiagLog(
         "[AUTOTEST] config loaded: warp=%d msn=%d room=%d delay=%d "
-        "give_camera=%d log_state=%d interval=%d dq_selftest=%d",
+        "give_camera=%d log_state=%d interval=%d dq_selftest=%d "
+        "render_res=%d sweep=%d gpu_skin=%d vita_shadows=%d light_pool=%d",
         g_autotest_cfg.warp, g_autotest_cfg.warp_mission,
         g_autotest_cfg.warp_room, g_autotest_cfg.warp_delay_frames,
         g_autotest_cfg.give_camera, g_autotest_cfg.log_state,
-        g_autotest_cfg.log_interval_frames, g_autotest_cfg.dq_selftest);
+        g_autotest_cfg.log_interval_frames, g_autotest_cfg.dq_selftest,
+        g_autotest_cfg.render_res, g_autotest_cfg.render_res_sweep,
+        g_autotest_cfg.gpu_skin, g_autotest_cfg.vita_shadows,
+        g_autotest_cfg.light_pool);
 }
 
 int MikuPan_AutotestActive(void)
@@ -564,11 +735,19 @@ int MikuPan_AutotestTakeTraceDone(void)
     return done;
 }
 
+#ifdef __vita__
 int MikuPan_VitaFinderUp(void)
 {
     using namespace MIKUPAN_NAMESPACE;
     return sys_wrk.game_mode == GAME_MODE_INGAME && plyr_wrk.mode == PMODE_FINDER;
 }
+
+float MikuPan_VitaGameplayFovDegrees(void)
+{
+    using namespace MIKUPAN_NAMESPACE;
+    return sys_wrk.game_mode == GAME_MODE_INGAME ? camera.fov * (180.0f / 3.14159265358979323846f) : 0.0f;
+}
+#endif
 
 void MikuPan_AutotestFrame(void)
 {
@@ -579,5 +758,6 @@ void MikuPan_AutotestFrame(void)
 
     g_autotest_frames++;
 
+    MIKUPAN_NAMESPACE::AutotestApplyRenderRes();
     MIKUPAN_NAMESPACE::AutotestFrameUpdate();
 }

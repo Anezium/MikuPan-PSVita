@@ -75,8 +75,24 @@ const u_char floor_exist[5][4] = {
 #define PI 3.1415927f
 #define RAD2DEG(x) ((float)(x)*180.0f/PI)
 
+// Only cache immutable room lists and their area offsets, never hit results.
+// The loader can overwrite a map in place at the same emulated address.
+struct MapRoomLookup
+{
+    int64_t base;
+    u_char mission, room_id, index;
+    int *areas;
+};
+static MapRoomLookup room_lookup[MAP_MOVE_MOT + 1];
+
+static void ResetMapLookups()
+{
+    memset(room_lookup, 0, sizeof(room_lookup));
+}
+
 int MissonMapDataLoad(u_char msn_no)
 {
+    ResetMapLookups();
     return LoadReq(MSN01MAP_OBJ, MAP_DATA_ADDRESS);
 }
 
@@ -107,6 +123,7 @@ void MapDataInit()
 
 void MapMissionChange(u_char new_msn)
 {
+    ResetMapLookups();
     SeBackupInit();
     InitMapStatus(new_msn);
 }
@@ -146,6 +163,9 @@ void MapFloorChange(u_char new_floor)
 
 int64_t GetFloorTopAddr(u_char floor)
 {
+    // Event loads also reacquire this pointer without calling MapFloorChange.
+    if (floor == map_wrk.floor)
+        ResetMapLookups();
     int *addr = (int *)MikuPan_GetHostAddress(MAP_DATA_ADDRESS);
 
     return MikuPan_GetHostAddress(addr[floor] + MAP_DATA_ADDRESS);
@@ -218,6 +238,7 @@ void MapCtrlMain()
 
     DoorCtrlMain();
     FurnCtrlMain();
+    ItemDispCtrl();
     FActWrkMain();
     GetNowOpenEvent();
     GetNowOpenFindAct();
@@ -740,24 +761,32 @@ static u_char GetRoomNumFloor(u_char floor)
     return *(u_char *)addr;
 }
 
+static int *GetRoomAreas(u_char map, u_char index)
+{
+    const auto &entry = room_lookup[map];
+    if (entry.areas && entry.base == map_wrk.dat_adr &&
+        entry.mission == ingame_wrk.msn_no && entry.index == index)
+        return entry.areas;
+
+    int *rooms = (int *)MikuPan_GetHostPointer(((int *)map_wrk.dat_adr)[map] + MAP_DATA_ADDRESS);
+    return (int *)MikuPan_GetHostPointer(rooms[index + 1] + MAP_DATA_ADDRESS);
+}
+
+static int *GetAreaData(u_char map, u_char index, u_char data)
+{
+    return (int *)MikuPan_GetHostPointer(GetRoomAreas(map, index)[data + 1] + MAP_DATA_ADDRESS);
+}
+
+static u_char GetRoomAreaCount(u_char map, u_char index)
+{
+    if (index == 0xff)
+        return 0;
+    return *(u_char *)MikuPan_GetHostPointer(GetRoomAreas(map, index)[0] + MAP_DATA_ADDRESS);
+}
+
 static u_char GetDataNum(u_char map, u_char room)
 {
-    int *addr;
-    u_char data_room;
-
-    data_room = GetDataRoom(map, room);
-
-    if (data_room == 0xff)
-    {
-        return 0;
-    }
-
-    addr = (int *)(map_wrk.dat_adr + map * 4);
-    addr = (int *)MikuPan_GetHostPointer(addr[0] + MAP_DATA_ADDRESS + (data_room * 4));
-    addr = (int *)MikuPan_GetHostPointer(addr[1] + MAP_DATA_ADDRESS);
-    addr = (int *)MikuPan_GetHostPointer(addr[0] + MAP_DATA_ADDRESS);
-
-    return *addr;
+    return GetRoomAreaCount(map, GetDataRoom(map, room));
 }
 
 /* /home/m_nagaura/reikoku/src/ingame/map/map_ctrl.c */
@@ -951,10 +980,18 @@ u_char GetDataRoom(u_char map, u_char room_id)
     u_char i;
     u_char room_num;
 
-    if (map == 10)
+    if (map == MAP_DOOR_DAT)
     {
         return GetDoorDataRoom(room_id);
     }
+
+    if (map > MAP_MOVE_MOT || !map_wrk.dat_adr)
+        return 0xff;
+
+    auto &entry = room_lookup[map];
+    if (entry.base == map_wrk.dat_adr && entry.mission == ingame_wrk.msn_no &&
+        entry.room_id == room_id)
+        return entry.index;
 
     addr0 = (int *)(map_wrk.dat_adr + map * 4);
     addr0 = (int *)MikuPan_GetHostPointer(*addr0 + MAP_DATA_ADDRESS);
@@ -968,13 +1005,16 @@ u_char GetDataRoom(u_char map, u_char room_id)
     {
         if (room_id == *addr1)
         {
-            return i;
+            break;
         }
 
         addr1++;
     }
 
-    return 0xff;
+    entry = {map_wrk.dat_adr, ingame_wrk.msn_no, room_id, (u_char)(i == room_num ? 0xff : i), nullptr};
+    if (entry.index != 0xff && (map == MAP_REQ_EVENT || map == MAP_FIND_DAT || map == MAP_MOVE_MOT))
+        entry.areas = (int *)MikuPan_GetHostPointer(addr0[i + 1] + MAP_DATA_ADDRESS);
+    return entry.index;
 }
 
 static u_char GetDoorDataRoom(u_char room_id)
@@ -1199,7 +1239,7 @@ static void GetPlayerRoom(u_char room)
     addr = (int*)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
 
     plyr_wrk.pr_info.room_old = plyr_wrk.pr_info.room_no;
-    plyr_wrk.pr_info.room_no = *(int *)MikuPan_GetHostPointer(*addr + room + 1 + MAP_DATA_ADDRESS);
+    plyr_wrk.pr_info.room_no = *(const u_char *)MikuPan_GetHostPointer(*addr + room + 1 + MAP_DATA_ADDRESS);
 }
 
 static void GetRoomDispPos(u_char room)
@@ -1329,17 +1369,12 @@ u_char PosInAreaJudge1(u_char map, u_char room, u_char data, u_short pos_x, u_sh
     u_char ofs[13] = { 8, 4, 4, 4, 8, 4, 4, 4, 4, 4, 4, 24, 4 };
     char type;
 
-    if (room == 0xff)
+    if (room == 0xff || map > MAP_MOVE_MOT)
     {
         return 0;
     }
 
-    addr = (int *)map_wrk.dat_adr + map;
-    addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
-    addr = &addr[room] + 1;
-    addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
-    addr = &addr[data] + 1;
-    addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
+    addr = GetAreaData(map, room, data);
 
     sq_num = *(u_char *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS + ofs[map]);
 
@@ -1856,7 +1891,8 @@ static void GetNowOpenEvent()
         return;
     }
 
-    for (i = 0; i < 16; i++)
+    constexpr size_t capacity = sizeof(ev_wrk.pos_req) / sizeof(ev_wrk.pos_req[0]);
+    for (i = 0; i < capacity; i++)
     {
         ev_wrk.pos_req[i] = 0xff;
     }
@@ -1869,11 +1905,19 @@ static void GetNowOpenEvent()
     {
         if (PosInAreaJudge1(MAP_REQ_EVENT, room, i, plyr_wrk.move_box.pos[2], plyr_wrk.move_box.pos[0]) != 0)
         {
-            addr = (int *)MikuPan_GetHostPointer(*(int *)(map_wrk.dat_adr + MAP_REQ_EVENT * 4) + MAP_DATA_ADDRESS);
-            addr = &addr[room] + 1;
-            addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
-            addr = &addr[i] + 1;
-            addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
+            if (cnt >= capacity)
+            {
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+                static bool reported;
+                if (!reported)
+                {
+                    info_log("[MAP] ev_wrk.pos_req full in room %u", (unsigned)plyr_wrk.pr_info.room_no);
+                    reported = true;
+                }
+#endif
+                continue;
+            }
+            addr = GetAreaData(MAP_REQ_EVENT, room, i);
 
             ev_wrk.pos_req[cnt] = *(u_char *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
 
@@ -1894,7 +1938,8 @@ static void GetNowOpenFindAct()
         return;
     }
 
-    for (i = 0; i < 10; i++)
+    constexpr size_t capacity = sizeof(find_wrk.pos_req) / sizeof(find_wrk.pos_req[0]);
+    for (i = 0; i < capacity; i++)
     {
         find_wrk.pos_req[i] = 0xffff;
     }
@@ -1907,11 +1952,19 @@ static void GetNowOpenFindAct()
     {
         if (PosInAreaJudge1(MAP_FIND_DAT, room, i, plyr_wrk.move_box.pos[2], plyr_wrk.move_box.pos[0]))
         {
-            addr = (int *)MikuPan_GetHostPointer(*(int *)(map_wrk.dat_adr + MAP_FIND_DAT * 4) + MAP_DATA_ADDRESS);
-            addr = &addr[room] + 1;
-            addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
-            addr = &addr[i] + 1;
-            addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
+            if (cnt >= capacity)
+            {
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+                static bool reported;
+                if (!reported)
+                {
+                    info_log("[MAP] find_wrk.pos_req full in room %u", (unsigned)plyr_wrk.pr_info.room_no);
+                    reported = true;
+                }
+#endif
+                continue;
+            }
+            addr = GetAreaData(MAP_FIND_DAT, room, i);
 
             find_wrk.pos_req[cnt] = *(u_short *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
 
@@ -1920,45 +1973,36 @@ static void GetNowOpenFindAct()
     }
 }
 
-static void GetNowPlayerMoveMotion()
+static u_char ResolveMoveMotion(sceVu0FVECTOR p, u_char no, u_char *count)
 {
-    room_wrk.mot_num = GetDataNum(MAP_MOVE_MOT, plyr_wrk.pr_info.room_no);
-    plyr_wrk.move_mot = GetPointMoveMotion(plyr_wrk.move_box.pos, plyr_wrk.pr_info.room_no);
-}
+    u_char mot = 0xff;
+    const u_char room = GetDataRoom(MAP_MOVE_MOT, no);
+    const u_char mot_num = GetRoomAreaCount(MAP_MOVE_MOT, room);
+    if (count)
+        *count = mot_num;
 
-u_char GetPointMoveMotion(sceVu0FVECTOR p, u_char no)
-{
-    int *addr;
-    u_char i;
-    u_char room;
-    u_char mot;
-    u_char mot_num;
-
-    mot = 0xff;
-    room = GetDataRoom(MAP_MOVE_MOT, no);
-
-    if (room == 0xff)
-    {
-        return mot;
-    }
-
-    mot_num = GetDataNum(MAP_MOVE_MOT, no);
-
-    for (i = 0; i < mot_num; i++)
+    // Overlapping areas are ordered. The last matching motion wins.
+    for (int i = 0; i < mot_num; i++)
     {
         if (PosInAreaJudge1(MAP_MOVE_MOT, room, i, p[2], p[0]) != 0)
         {
-            addr = (int *)MikuPan_GetHostPointer(*(int *)(map_wrk.dat_adr + MAP_MOVE_MOT * 4) + MAP_DATA_ADDRESS);
-            addr = &addr[room] + 1;
-            addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
-            addr = &addr[i] + 1;
-            addr = (int *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
+            int *addr = GetAreaData(MAP_MOVE_MOT, room, i);
 
             mot = *(u_char *)MikuPan_GetHostPointer(*addr + MAP_DATA_ADDRESS);
         }
     }
 
     return mot;
+}
+
+static void GetNowPlayerMoveMotion()
+{
+    plyr_wrk.move_mot = ResolveMoveMotion(plyr_wrk.move_box.pos, plyr_wrk.pr_info.room_no, &room_wrk.mot_num);
+}
+
+u_char GetPointMoveMotion(sceVu0FVECTOR p, u_char no)
+{
+    return ResolveMoveMotion(p, no, nullptr);
 }
 
 u_char MapCameraCdivideAB(u_short data_no, u_short *xmin, u_short *xmax, u_short *ymin, u_short *ymax, u_char cam_type)

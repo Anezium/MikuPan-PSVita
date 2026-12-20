@@ -88,8 +88,19 @@ typedef enum
 
 /* ── Section timing ─────────────────────────────────────────────────── */
 
+#ifdef __vita__
+// Keep the desktop scopes free even in builds without link-time optimization.
+// Vita's coarse sections and optional draw timers are independent.
+static inline Uint64 MikuPan_PerfBegin(void) { return 0; }
+static inline void MikuPan_PerfEnd(MikuPan_PerfSection sect, Uint64 t0)
+{
+    (void)sect;
+    (void)t0;
+}
+#else
 Uint64 MikuPan_PerfBegin(void);
 void   MikuPan_PerfEnd(MikuPan_PerfSection sect, Uint64 t0);
+#endif
 
 /// Scope helper state. C++ users wrap this in MikuPan_PerfScopeGuard below;
 /// C/GNU users can still use __attribute__((cleanup)).
@@ -214,7 +225,15 @@ void MikuPan_TimedDrawArrays(GLenum mode, GLint first, GLsizei count);
 #define MIKUPAN_VITA_SECT_SV_COPY    23 ///< SetVUVNDataPost(): vertex gather / CPU skin loops
 #define MIKUPAN_VITA_SECT_SV_VBO     24 ///< MikuPan_MeshCache_StreamVbo(): dedupe hash + upload
 #define MIKUPAN_VITA_SECT_EF_ZSORT   25 ///< EffectZSort() inside fx_ig2
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+// Inclusive diagnostics only. Keep the existing "rest" calculation intact.
+#define MIKUPAN_VITA_SECT_SHADOW_PRE 26
+#define MIKUPAN_VITA_SECT_FRAME_INIT 27 ///< GAME begin through PerfResetFrame
+#define MIKUPAN_VITA_SECT_COUNT      28
+void MikuPan_VitaRecordShadowClip(float area, int fail_open, int offscreen);
+#else
 #define MIKUPAN_VITA_SECT_COUNT      26
+#endif
 
 #ifdef __vita__
 void MikuPan_VitaSectionBegin(int section);
@@ -259,15 +278,17 @@ void MikuPan_VitaSectionEndExclusive(int section);
 /// both. room3d, chara3d and shadow3d split mesh3d. fx_ig01 .. finder_hud
 /// split "other", rest is the uncovered remainder, and ene, plyr, pht and
 /// spr2d are inclusive informational timers. game_run is the main thread's
-/// kernel run time inside game= (game minus game_run is time the thread was
-/// not running, e.g. preempted by audio or IOP threads), game_pre its
-/// preemptions per frame, and cpu= its affinity mask / current CPU. g_body,
+/// observed kernel runClocks delta. It can stay unchanged during a running
+/// time slice, so game minus game_run cannot measure stalls. game_pre counts
+/// preemptions per frame, and cpu= gives affinity mask / current CPU. g_body,
 /// g_acs and g_shd split DrawGirl(), e_mot and e_drw split DrawEnemy(); all
 /// five sit inside chara3d. sv_calc, sv_copy and sv_vbo are frame totals of
 /// CalcVertexBuffer, SetVUVNDataPost and MikuPan_MeshCache_StreamVbo over
 /// every mesh, and ef_zs is EffectZSort inside fx_ig2. New fields are
 /// appended so older parsers keep theirs.
-#ifdef __cplusplus
+// The Vita entry point uses a C symbol. Desktop links both regional
+// engines, so keep each implementation in its C++ namespace there.
+#if defined(__cplusplus) && defined(__vita__)
 extern "C"
 #endif
 void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames);
@@ -476,6 +497,11 @@ typedef enum
     MIKUPAN_PERF_SKIN_REJECT_WEIGHTED_POS_LIST_MISS,
     MIKUPAN_PERF_SKIN_REJECT_WEIGHTED_NRM_LIST_MISS,
     MIKUPAN_PERF_SKIN_REJECT_LEGACY_PREPASS,
+    /* The mirror reflection folds the flip into the model matrix, which the
+     * world-space bone palette never sees. */
+    MIKUPAN_PERF_SKIN_REJECT_MIRROR_PASS,
+    /* blocksm exceeds the backend program's bone palette (GXM MAX_BONES). */
+    MIKUPAN_PERF_SKIN_REJECT_BONE_LIMIT,
     MIKUPAN_PERF_SKIN_REJECT_COUNT
 } MikuPan_PerfSkinRejectReason;
 

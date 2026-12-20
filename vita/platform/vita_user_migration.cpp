@@ -1,5 +1,12 @@
 #include "vita_diag.h"
 
+#ifdef MIKUPAN_INSTALL_JAPANESE_TEXT
+#include "mikupan/mikupan_japanese_text.h"
+#include <zlib.h>
+#include <utility>
+#include "private_japanese_text.inc"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -15,6 +22,8 @@
 
 #ifdef __vita__
 #include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
 #endif
 
 namespace
@@ -111,9 +120,36 @@ struct StageDirectory
     explicit StageDirectory(const fs::path &root)
         : name((root / ".migration-XXXXXX").string())
     {
+#ifdef __vita__
+        // newlib's mkdtemp returns ENOSYS on the device. Only adopt a
+        // directory created by this call, never a pre-existing path.
+        const unsigned start = sceKernelGetProcessTimeLow();
+        for (unsigned i = 0; i < 16; ++i)
+        {
+            char suffix[7];
+            std::snprintf(suffix, sizeof(suffix), "%06x", (start + i) & 0xffffffu);
+            name.replace(name.size() - 6, 6, suffix);
+            if (sceIoMkdir(name.c_str(), 0777) == 0)
+                return;
+        }
+        throw std::runtime_error("could not create migration staging directory");
+#else
         if (!mkdtemp(name.data()))
             throw fs::filesystem_error("create migration staging directory", root,
                                        std::error_code(errno, std::generic_category()));
+#endif
+    }
+
+    fs::path NewEntry() const
+    {
+        const auto stage = fs::path(name);
+        std::ofstream marker(stage / kStageMarker, std::ios::binary);
+        marker << stage.filename().string();
+        marker.close();
+        if (!marker.good())
+            throw std::runtime_error("could not mark migration staging directory");
+        SyncDestination();
+        return stage / "entry";
     }
 
     ~StageDirectory()
@@ -182,15 +218,7 @@ struct Migration
     void CopyMove(const fs::path &source, const fs::path &destination)
     {
         StageDirectory stage(root);
-        const auto stage_path = fs::path(stage.name);
-        std::ofstream marker(stage_path / kStageMarker, std::ios::binary);
-        marker << stage_path.filename().string();
-        marker.close();
-        if (!marker.good())
-            throw std::runtime_error("could not mark migration staging directory");
-        SyncDestination();
-
-        const auto staged = stage_path / "entry";
+        const auto staged = stage.NewEntry();
         if (!CopyFile(source, staged) || !VerifyFile(source, staged))
             throw std::runtime_error("copy failed or did not match the source");
 
@@ -329,3 +357,54 @@ void MikuPan_VitaMigrateUserData(const char *old_root, const char *new_root)
         MikuPan_DiagLog("[migration] could not finish: %s", error.what());
     }
 }
+
+#ifdef MIKUPAN_INSTALL_JAPANESE_TEXT
+// Only EU transition builds contain this code. Always prefer a file
+// already installed by the player, a data pack or the legacy migration.
+void MikuPan_VitaInstallJapaneseText(const char *root)
+{
+    namespace jp = MIKUPAN_NAMESPACE::JapaneseText;
+    try
+    {
+        if (!fs::is_directory(EntryStatus(root)))
+            throw std::runtime_error("game data folder unavailable");
+        const auto destination = fs::path(root) / jp::Filename;
+        if (EntryStatus(destination).type() != fs::file_type::not_found)
+            return;
+
+        std::vector<uint8_t> bytes(jp::PackSize);
+        uLongf length = bytes.size();
+        if (uncompress(bytes.data(), &length, kJapaneseSeed + kJapaneseSeedOffset,
+                       sizeof(kJapaneseSeed) - kJapaneseSeedOffset) != Z_OK || length != bytes.size())
+            throw std::runtime_error("could not unpack Japanese text");
+
+        StageDirectory stage(root);
+        const auto staged = stage.NewEntry();
+        std::ofstream output(staged, std::ios::binary);
+        output.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        output.close();
+        if (!output.good())
+            throw std::runtime_error("could not write Japanese text");
+        SyncDestination();
+
+        // Validate the actual readback with the same digest and format check
+        // that the game uses. A partial file must never reach the data path.
+        std::ifstream input(staged, std::ios::binary);
+        input.read(reinterpret_cast<char *>(bytes.data()), bytes.size());
+        if (!input || input.peek() != std::char_traits<char>::eof() || input.bad() ||
+            !jp::Pack{}.Load(std::move(bytes)))
+            throw std::runtime_error("Japanese text readback failed");
+        input.close();
+        if (EntryStatus(destination).type() != fs::file_type::not_found)
+            return;
+        if (!TryRename(staged, destination))
+            throw std::runtime_error("could not install Japanese text");
+        SyncDestination();
+        MikuPan_DiagLog("[migration] installed verified JapaneseText.bin");
+    }
+    catch (const std::exception &error)
+    {
+        MikuPan_DiagLog("[migration] Japanese text installation deferred: %s", error.what());
+    }
+}
+#endif

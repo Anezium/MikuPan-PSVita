@@ -28,10 +28,12 @@
 #include "graphics/motion/mdldat.h"
 #include "graphics/motion/acs_dat.h"
 
+#include "cglm/mat4.h"
 #include "cglm/vec3.h"
 #include "cglm/vec4.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -40,6 +42,26 @@
 
 
 MIKUPAN_NAMESPACE_BEGIN
+
+#if defined(__vita__)
+extern bool mikupan_hidden_game_tick;
+#endif
+
+#if defined(__GNUC__)
+void MikuPan_SgBumpRigidPoseEpoch(void) __attribute__((weak));
+#else
+void MikuPan_SgBumpRigidPoseEpoch(void);
+#endif
+
+static inline void acsBumpRigidPoseEpoch(void)
+{
+#if defined(__GNUC__)
+    if (MikuPan_SgBumpRigidPoseEpoch != NULL)
+#endif
+    {
+        MikuPan_SgBumpRigidPoseEpoch();
+    }
+}
 
 void InitPlyrAcsAlpha()
 {
@@ -65,6 +87,13 @@ void InitPlyrAcsAlpha()
 
 void DispPlyrAcs(u_int *base_p, u_int *mdl_p, ACS_ALPHA *acs_ctrl, u_int bone_id)
 {
+#if defined(__vita__)
+    if (mikupan_hidden_game_tick)
+    {
+        return;
+    }
+#endif
+
     SgCOORDUNIT *cp;
     SgCOORDUNIT *cp2;
     HeaderSection *hs;
@@ -633,7 +662,7 @@ void acsMoveRope(ROPE_CTRL *rope, SgCOORDUNIT *cp, COLLISION_DAT *collision, sce
         sceVu0SubVector(current[id1].p, current[id1].p, force);
     }
 
-    for (i = 0; collision[i].dat != NULL && i < 5; i++)
+    for (i = 0; i < 5 && collision[i].dat != NULL; i++)
     {
         sceVu0CopyMatrix(l2c[i], cp[collision[i].bone_id].lwmtx);
         sceVu0Normalize(l2c[i][0], l2c[i][0]);
@@ -650,7 +679,7 @@ void acsMoveRope(ROPE_CTRL *rope, SgCOORDUNIT *cp, COLLISION_DAT *collision, sce
         sceVu0ApplyMatrix(p, l2w, current[i].p);
         sceVu0ApplyMatrix(v, l2w, current[i].v);
 
-        for (j = 0; collision[j].dat != NULL && j < 5; j++)
+        for (j = 0; j < 5 && collision[j].dat != NULL; j++)
         {
             sceVu0ApplyMatrix(p1, w2c[j], p);
             sceVu0ApplyMatrix(v1, w2c[j], v);
@@ -739,6 +768,7 @@ u_int* acsInitCloth(CLOTH_CTRL *cloth_top, u_int *mpk_p, u_int *top_addr, u_int 
         cloth->w = cloth->cdat->dat->w;
         cloth->h = cloth->cdat->dat->h;
         cloth->reset_flg = 0x3;
+        cloth->pad = 0; // No deferred mesh write after reinitialization.
 
         ph = (PHEAD *)GetFileInPak(mpk_p, cloth->cdat->sgd_id);
         //vtx = (sceVu0FVECTOR *)ph->pUniqList[2];
@@ -942,8 +972,10 @@ u_int* acsInitCloth(CLOTH_CTRL *cloth_top, u_int *mpk_p, u_int *top_addr, u_int 
     return addr;
 }
 
+static void acsWarmCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp,
+                         COLLISION_DAT *collision, float scale, u_int mdl_no);
+
 void acsClothCtrl(ANI_CTRL* ani_ctrl, u_int* mpk_p, u_int mdl_no, u_char scene_flg) {
-    u_int i;
     u_int limit;
     CLOTH_CTRL* cloth;
     SgCOORDUNIT* cp;
@@ -1003,11 +1035,7 @@ void acsClothCtrl(ANI_CTRL* ani_ctrl, u_int* mpk_p, u_int mdl_no, u_char scene_f
 
         if (cloth[no].reset_flg & 1)
         {
-            for (i = 0; i < 60; i++)
-            {
-                acsMoveCloth(vtx, &cloth[no], cp, collision, scale, 1.0f, mdl_no);
-            }
-
+            acsWarmCloth(vtx, &cloth[no], cp, collision, scale, mdl_no);
             cloth[no].reset_flg &= ~1;
         }
         else
@@ -1035,8 +1063,191 @@ static inline float acsClothLen(sceVu0FVECTOR v)
     return sqrtf(fabsf(glm_vec3_dot(v, v)));
 }
 
-void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLISION_DAT *collision, float scale, float collision_scale, u_int mdl_no)
+#if defined(CGLM_NEON_FP)
+// Two consecutive lists can be interleaved when their particle sets
+// are disjoint. Keep every particle's spring order, including repeated
+// endpoints within a list. A panel has at most 121 particles.
+struct ClothPairs {
+    unsigned count[2];
+};
+
+static bool acsIndependentSprings(const SPRING *springs, unsigned count)
 {
+    uint32_t used[4] = {};
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const auto &s = springs[i];
+        if (s.p1 >= 128 || s.p2 >= 128)
+            return false;
+        used[s.p1 / 32] |= 1u << (s.p1 & 31);
+        used[s.p2 / 32] |= 1u << (s.p2 & 31);
+    }
+    for (unsigned i = count; i < 2 * count; ++i)
+    {
+        const auto &s = springs[i];
+        if (s.p1 >= 128 || s.p2 >= 128 ||
+            (used[s.p1 / 32] & (1u << (s.p1 & 31))) ||
+            (used[s.p2 / 32] & (1u << (s.p2 & 31))))
+            return false;
+    }
+    return true;
+}
+
+static ClothPairs acsPairedSprings(const CLOTH_CTRL *cloth)
+{
+    // Match acsInitCloth's layout and verify the actual endpoints once.
+    // Unpaired springs run in their original order after the paired lists.
+    const unsigned count = cloth->spring_num;
+    const auto type = cloth->cdat->dat->type;
+    unsigned first, second = 0;
+    if (type == 1 || type == 2)
+    {
+        // Front and back, followed by links between the two sheets.
+        const unsigned links = cloth->p_num / 2;
+        if (links > count)
+            return {};
+        first = (count - links) / 2;
+        second = links / 2;
+    }
+    else
+    {
+        // Pair whole columns. Pair rows only if all columns were consumed.
+        first = (cloth->w / 2) * (cloth->h - 1);
+        if (cloth->w % 2 == 0)
+            second = (cloth->h / 2) * (cloth->w - 1);
+    }
+    if (!first || first > count / 2 || !acsIndependentSprings(cloth->spring, first))
+        return {};
+    if (second > count / 2 - first || !acsIndependentSprings(cloth->spring + 2 * first, second))
+        second = 0;
+    return {{first, second}};
+}
+
+static void acsRelaxSprings(C_PARTICLE *current, const SPRING *spring, unsigned count, ClothPairs pairs)
+{
+    struct Edge {
+        float *a, *b;
+        float32x4_t origin, delta;
+        float rest;
+    };
+    const auto load = [&](const SPRING &s) {
+        auto a = current[s.p1].p;
+        auto b = current[s.p2].p;
+        auto origin = vld1q_f32(a);
+        return Edge{a, b, origin, vsubq_f32(origin, vld1q_f32(b)), s.ldef};
+    };
+    const auto distance = [](const Edge &p) {
+        // Keep the scalar dot, square root and division. Extract y into a
+        // low lane to avoid a round trip through core registers on Cortex-A9.
+        const auto d = p.delta;
+        const float y = vgetq_lane_f32(vextq_f32(d, d, 1), 0);
+        sceVu0FVECTOR xyz = {vgetq_lane_f32(d, 0), y, vget_lane_f32(vget_high_f32(d), 0), 0.0f};
+        return acsClothLen(xyz);
+    };
+    const auto force = [](const Edge &p, float len) {
+        const float factor = (len != 0.0f && !isnan(len)) ? ((p.rest - len) * 0.5f) / len : 0.0f;
+        return vmulq_f32(p.delta, vdupq_n_f32(factor));
+    };
+    const auto apply = [](const Edge &p, float32x4_t f) {
+        vst1q_f32(p.a, vaddq_f32(p.origin, f));
+        // The two endpoints of a degenerate spring can be the same.
+        vst1q_f32(p.b, vsubq_f32(vld1q_f32(p.b), f));
+    };
+
+    for (unsigned split : pairs.count)
+    {
+        for (unsigned i = 0; i < split; ++i)
+        {
+            const auto a = load(spring[i]), b = load(spring[split + i]);
+            const float la = distance(a), lb = distance(b);
+            const auto fa = force(a, la), fb = force(b, lb);
+            apply(a, fa);
+            apply(b, fb);
+        }
+        spring += 2 * split;
+        count -= 2 * split;
+    }
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const auto a = load(spring[i]);
+        apply(a, force(a, distance(a)));
+    }
+}
+#endif
+
+typedef struct {
+    sceVu0FVECTOR delta;
+    float distance;
+} ACS_SPHERE_CONTACT;
+
+typedef struct {
+    sceVu0FVECTOR normal;
+    sceVu0FVECTOR p0;
+    sceVu0FVECTOR p1;
+    float distance;
+} ACS_TUBE_CONTACT;
+
+static bool acsFindSphereContact(SPHERE *sphere, float *current, ACS_SPHERE_CONTACT *contact);
+static u_char acsResolveSphereContact(SPHERE *sphere, float *current, float *relative_v, float Ke,
+                                      ACS_SPHERE_CONTACT *contact);
+static bool acsFindTubeContact(TUBE *tube, float *current, ACS_TUBE_CONTACT *contact);
+static u_char acsResolveTubeContact(TUBE *tube, float *current, float *relative_v, float Ke,
+                                    ACS_TUBE_CONTACT *contact);
+
+static inline void acsCopyVector(sceVu0FVECTOR v0, sceVu0FVECTOR v1)
+{
+    glm_vec4_copy(v1, v0);
+}
+
+static inline void acsCopyMatrix(sceVu0FMATRIX m0, sceVu0FMATRIX m1)
+{
+    glm_mat4_copy(m1, m0);
+}
+
+static inline void acsAddVector(sceVu0FVECTOR v0, sceVu0FVECTOR v1, sceVu0FVECTOR v2)
+{
+    glm_vec4_add(v1, v2, v0);
+}
+
+static inline void acsSubVector(sceVu0FVECTOR v0, sceVu0FVECTOR v1, sceVu0FVECTOR v2)
+{
+    glm_vec4_sub(v1, v2, v0);
+}
+
+static inline void acsScaleVector(sceVu0FVECTOR v0, sceVu0FVECTOR v1, float scale)
+{
+    glm_vec4_scale(v1, scale, v0);
+}
+
+static inline float acsInnerProduct(sceVu0FVECTOR v0, sceVu0FVECTOR v1)
+{
+    return glm_vec3_dot(v0, v1);
+}
+
+static inline void acsNormalize(sceVu0FVECTOR v0, sceVu0FVECTOR v1)
+{
+    glm_vec3_normalize_to(v1, v0);
+    v0[3] = 0.0f;
+}
+
+static inline float acsSqrtf(float len)
+{
+    return sqrtf(fabsf(len));
+}
+
+static inline void acsApplyMatrix(sceVu0FVECTOR v0, sceVu0FMATRIX m, sceVu0FVECTOR v1)
+{
+    glm_mat4_mulv(m, v1, v0);
+}
+
+// Only the initial 60 steps share a pose. Specialize the regular single
+// step separately so a later frame always reads the new pose and vertices.
+template <unsigned Steps>
+static void acsMoveClothSteps(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp,
+                              COLLISION_DAT *collision, float scale, float collision_scale, u_int mdl_no)
+{
+    constexpr bool warmup = Steps > 1;
+    constexpr char wristPin = 2;
     u_int i;
     u_int j;
     u_int k;
@@ -1047,7 +1258,7 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
     sceVu0FMATRIX l2w;
     sceVu0FMATRIX w2l;
     sceVu0FMATRIX l2w_rist;
-    char Restrict[121] = {0};
+    char Restrict[128] = {0};
     sceVu0FVECTOR ldef;
     sceVu0FVECTOR d;
     sceVu0FVECTOR force;
@@ -1069,11 +1280,50 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
 
     dat = cloth->cdat->dat;
 
-    sceVu0CopyMatrix(l2w, cp[cloth->cdat->bone_id].lwmtx);
+#if defined(__vita__)
+    // A teleport resets from the *previous* local mesh. The simulation
+    // already owns the previous world positions. Keep its bone transform
+    // and pin flags in the unused force vectors of this panel, so neither
+    // a worker change nor a second hidden tick loses the deferred pose.
+    constexpr unsigned chunk = sizeof(sceVu0FVECTOR);
+    const unsigned chunks = (cloth->p_num + chunk - 1) / chunk;
+    const bool shared_wrist = dat->type == 1 && cloth->cdat->rist_vtx &&
+        (uintptr_t)cloth->cdat->rist_vtx < (uintptr_t)(vtx + cloth->p_num) &&
+        (uintptr_t)vtx < (uintptr_t)cloth->cdat->rist_vtx + 4 * sizeof(*vtx);
+    const bool write_mesh = !mikupan_hidden_game_tick || shared_wrist ||
+                            cloth->p_num < 4 + chunks;
+    if (cloth->pad && cloth->p_num >= 4 + chunks)
+    {
+        if (cloth->reset_flg & 6)
+        {
+            sceVu0FMATRIX previous;
+            for (i = 0; i < 4; ++i)
+                acsCopyVector(previous[i], current[i].f);
+            motSetInvMatrix(w2l, previous);
+            for (i = 0; i < cloth->p_num; ++i)
+            {
+                const char *pins = (const char *)current[4 + i / chunk].f;
+                if (pins[i % chunk] != 1)
+                    acsApplyMatrix(vtx[i], w2l, current[i].p);
+            }
+            acsBumpRigidPoseEpoch();
+        }
+        if (write_mesh)
+        {
+            for (i = 0; i < 4 + chunks; ++i)
+                memset(current[i].f, 0, sizeof(current[i].f));
+            cloth->pad = 0;
+        }
+    }
+#else
+    const bool write_mesh = true;
+#endif
+
+    acsCopyMatrix(l2w, cp[cloth->cdat->bone_id].lwmtx);
 
     if (dat->type == 1)
     {
-        sceVu0CopyMatrix(l2w_rist, cp[cloth->cdat->bone_id2].lwmtx);
+        acsCopyMatrix(l2w_rist, cp[cloth->cdat->bone_id2].lwmtx);
     }
 
     gravity[0] = 0.0f;
@@ -1081,14 +1331,17 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
     gravity[2] = 0.0f;
     gravity[3] = 0.0f;
 
-    motSetInvMatrix(w2l, l2w);
+    if (write_mesh)
+    {
+        motSetInvMatrix(w2l, l2w);
+    }
 
     if (cloth->reset_flg & 0x4 || cloth->reset_flg & 0x2)
     {
         for (i = 0; i < cloth->p_num; i++)
         {
-            sceVu0ApplyMatrix(current[i].p, l2w, vtx[i]);
-            sceVu0CopyVector(current[i].old, current[i].p);
+            acsApplyMatrix(current[i].p, l2w, vtx[i]);
+            acsCopyVector(current[i].old, current[i].p);
 
             current[i].v[0] = 0.0f;
             current[i].v[1] = 0.0f;
@@ -1100,8 +1353,8 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
         {
             for (i = 0; i < cloth->spring_num; i++)
             {
-                sceVu0SubVector(ldef, cloth->particle[cloth->spring[i].p1 & 0xff].p, cloth->particle[cloth->spring[i].p2 & 0xff].p);
-                r0 = SgSqrtf(sceVu0InnerProduct(ldef, ldef));
+                acsSubVector(ldef, cloth->particle[cloth->spring[i].p1 & 0xff].p, cloth->particle[cloth->spring[i].p2 & 0xff].p);
+                r0 = acsSqrtf(acsInnerProduct(ldef, ldef));
                 cloth->spring[i].ldef = r0;
             }
         }
@@ -1109,7 +1362,10 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
         cloth->reset_flg &= 0xf9;
     }
 
-    for (k = 0; k < 2; k++)
+#if defined(CGLM_NEON_FP)
+    const auto pairs = warmup ? acsPairedSprings(cloth) : ClothPairs{};
+#endif
+    for (k = 0; k < Steps * 2; k++)
     {
         for (i = 0; i < cloth->p_num; i++)
         {
@@ -1117,72 +1373,113 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
             glm_vec4_add(current[i].p, current[i].v, current[i].p);
         }
 
-        for (i = 0; i <  cloth->spring_num; i++)
+#if defined(CGLM_NEON_FP)
+        if constexpr (warmup)
         {
-            id0 = spring[i].p1;
-            id1 = spring[i].p2;
-            glm_vec4_sub(current[id0].p, current[id1].p, d);
-            r0 = acsClothLen(d);
-            dr = spring[i].ldef;
-
-            float multiplier = 0.0f;
-
-            if (r0 != 0.0f && !isnan(r0))
-            {
-                multiplier = ((dr - r0) * 0.5f) / r0;
-            }
-
-            glm_vec4_scale(d, multiplier, force);
-            glm_vec4_add(current[id0].p, force, current[id0].p);
-            glm_vec4_sub(current[id1].p, force, current[id1].p);
-
+            acsRelaxSprings(current, spring, cloth->spring_num, pairs);
         }
-
-        if (k == 1 && cloth->cdat->flg != 0)
+        else
         {
-            for (i = 0; collision[i].dat != NULL && i < 5; i++)
+            acsRelaxSprings(current, spring, cloth->spring_num, ClothPairs{});
+        }
+#else
+        {
+            for (i = 0; i < cloth->spring_num; i++)
             {
-                sceVu0CopyMatrix(c2w[i], cp[collision[i].bone_id].lwmtx);
-                sceVu0Normalize(c2w[i][0], c2w[i][0]);
-                sceVu0Normalize(c2w[i][1], c2w[i][1]);
-                sceVu0Normalize(c2w[i][2], c2w[i][2]);
-                sceVu0ScaleVector(c2w[i][0], c2w[i][0], collision_scale);
-                sceVu0ScaleVector(c2w[i][1], c2w[i][1], collision_scale);
-                sceVu0ScaleVector(c2w[i][2], c2w[i][2], collision_scale);
-                motSetInvMatrix(w2c[i], c2w[i]);
+                id0 = spring[i].p1;
+                id1 = spring[i].p2;
+                glm_vec4_sub(current[id0].p, current[id1].p, d);
+                r0 = acsClothLen(d);
+                dr = spring[i].ldef;
+
+                float multiplier = 0.0f;
+
+                if (r0 != 0.0f && !isnan(r0))
+                {
+                    multiplier = ((dr - r0) * 0.5f) / r0;
+                }
+
+                glm_vec4_scale(d, multiplier, force);
+                glm_vec4_add(current[id0].p, force, current[id0].p);
+                glm_vec4_sub(current[id1].p, force, current[id1].p);
+            }
+        }
+#endif
+
+        // Test contact every second substep. The collision pose is constant
+        // until this call returns, even though particle positions change.
+        const bool second = warmup ? (k & 1) != 0 : k == 1;
+        if (second && cloth->cdat->flg != 0)
+        {
+            if (!warmup || k == 1)
+            {
+                for (i = 0; i < 5 && collision[i].dat != NULL; i++)
+                {
+                    acsCopyMatrix(c2w[i], cp[collision[i].bone_id].lwmtx);
+                    acsNormalize(c2w[i][0], c2w[i][0]);
+                    acsNormalize(c2w[i][1], c2w[i][1]);
+                    acsNormalize(c2w[i][2], c2w[i][2]);
+                    if (collision_scale != 1.0f)
+                    {
+                        acsScaleVector(c2w[i][0], c2w[i][0], collision_scale);
+                        acsScaleVector(c2w[i][1], c2w[i][1], collision_scale);
+                        acsScaleVector(c2w[i][2], c2w[i][2], collision_scale);
+                    }
+                    motSetInvMatrix(w2c[i], c2w[i]);
+                }
             }
 
             for (i = 0; i < cloth->p_num; i++)
             {
-                sceVu0CopyVector(p, current[i].p);
-                sceVu0CopyVector(v, current[i].v);
+                acsCopyVector(p, current[i].p);
+                acsCopyVector(v, current[i].v);
 
-                for (j = 0; collision[j].dat != NULL && j < 5; j++)
+                for (j = 0; j < 5 && collision[j].dat != NULL; j++)
                 {
                     u_char hit;
 
-                    sceVu0ApplyMatrix(p1, w2c[j], p);
-                    sceVu0ApplyMatrix(v1, w2c[j], v);
-
+                    acsApplyMatrix(p1, w2c[j], p);
 
                     if (collision[j].type == 0)
                     {
-                        hit = acsCheckCollisionSphere((SPHERE *)collision[j].dat, p1, v1, dat->Ke);
+                        ACS_SPHERE_CONTACT contact;
+                        hit = 0;
+                        if (acsFindSphereContact((SPHERE *)collision[j].dat, p1, &contact))
+                        {
+                            acsApplyMatrix(v1, w2c[j], v);
+                            hit = acsResolveSphereContact((SPHERE *)collision[j].dat, p1, v1, dat->Ke, &contact);
+                        }
                     }
                     else
                     {
-                        hit = acsCheckCollisionTube((TUBE *)collision[j].dat, p1, v1, dat->Ke);
+                        ACS_TUBE_CONTACT contact;
+                        hit = 0;
+                        if (acsFindTubeContact((TUBE *)collision[j].dat, p1, &contact))
+                        {
+                            acsApplyMatrix(v1, w2c[j], v);
+                            hit = acsResolveTubeContact((TUBE *)collision[j].dat, p1, v1, dat->Ke, &contact);
+                        }
                     }
 
                     if (hit != 0)
                     {
-                        sceVu0ApplyMatrix(current[i].p, c2w[j], p1);
+                        acsApplyMatrix(current[i].p, c2w[j], p1);
                     }
                 }
             }
         }
 
-        if (dat->type == 0)
+        // The first substep saved each world-space pin in old. Restore it
+        // after springs and contact, at the same point as the first pinning.
+        if (warmup && k != 0)
+        {
+            for (i = 0; i < cloth->p_num; i++)
+            {
+                if (Restrict[i])
+                    glm_vec4_copy(current[i].old, current[i].p);
+            }
+        }
+        else if (dat->type == 0)
         {
             u_short id0;
             u_short id1;
@@ -1193,8 +1490,8 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
                 id1 = cloth->h - 2;
                 for (i = 0; i < cloth->w; i++)
                 {
-                    sceVu0ApplyMatrix(current[(i * cloth->h) + id0].p, l2w, vtx[(i * cloth->h) + id0]);
-                    sceVu0ApplyMatrix(current[(i * cloth->h) + id1].p, l2w, vtx[(i * cloth->h) + id1]);
+                    acsApplyMatrix(current[(i * cloth->h) + id0].p, l2w, vtx[(i * cloth->h) + id0]);
+                    acsApplyMatrix(current[(i * cloth->h) + id1].p, l2w, vtx[(i * cloth->h) + id1]);
                     Restrict[(i * cloth->h) + id0] = 1;
                     Restrict[(i * cloth->h) + id1] = 1;
                 }
@@ -1204,7 +1501,7 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
                 id0 =  cloth->h - 1;
                 for (i = 0; i < cloth->w; i++)
                 {
-                    sceVu0ApplyMatrix(current[(i * cloth->h) + id0].p, l2w, vtx[(i * cloth->h) + id0]);
+                    acsApplyMatrix(current[(i * cloth->h) + id0].p, l2w, vtx[(i * cloth->h) + id0]);
                     Restrict[(i * cloth->h) + id0] = 1;
                 }
             }
@@ -1224,13 +1521,15 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
                 {
                     if (cloth->cdat->rist_vtx != NULL)
                     {
-                        sceVu0ApplyMatrix(current[id].p, l2w_rist, cloth->cdat->rist_vtx[cnt]);
+                        acsApplyMatrix(current[id].p, l2w_rist, cloth->cdat->rist_vtx[cnt]);
+                        if constexpr (warmup)
+                            Restrict[id] = wristPin;
                         cnt++;
                     }
                 }
                 else
                 {
-                    sceVu0ApplyMatrix(current[id].p, l2w, vtx[id]);
+                    acsApplyMatrix(current[id].p, l2w, vtx[id]);
                     Restrict[id] = 1;
                 }
             }
@@ -1242,7 +1541,7 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
             for (i = 0; i < cloth->w * 2; i++)
             {
                 id = i * cloth->h + (cloth->h - 1);
-                sceVu0ApplyMatrix(current[id].p, l2w, vtx[id]);
+                acsApplyMatrix(current[id].p, l2w, vtx[id]);
                 Restrict[id] = 1;
             }
         }
@@ -1253,7 +1552,7 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
             id = cloth->h - 1;
             for (i = 0; i < cloth->w; i++)
             {
-                sceVu0ApplyMatrix(current[(i * cloth->h) + id].p, l2w, vtx[(i * cloth->h) + id]);
+                acsApplyMatrix(current[(i * cloth->h) + id].p, l2w, vtx[(i * cloth->h) + id]);
                 Restrict[(i * cloth->h) + id] = 1;
             }
         }
@@ -1262,164 +1561,289 @@ void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLIS
         {
             glm_vec4_sub(current[i].p, current[i].old, current[i].v);
             glm_vec4_scale(current[i].v, dat->Kd, current[i].v);
+            if constexpr (warmup)
+                glm_vec4_copy(current[i].p, current[i].old);
         }
 
+        if constexpr (!warmup)
+        {
+            for (i = 0; i < cloth->p_num; i++)
+                acsCopyVector(current[i].old, current[i].p);
+        }
+    }
+
+    if (write_mesh)
+    {
+        // Ordinary pins keep their input vertices. Wrist pins use rist_vtx,
+        // so they must be written back along with the free particles.
         for (i = 0; i < cloth->p_num; i++)
         {
-            sceVu0CopyVector(current[i].old, current[i].p);
+            if (!Restrict[i] || (warmup && Restrict[i] == wristPin))
+            {
+                acsApplyMatrix(vtx[i], w2l, current[i].p);
+            }
         }
+        acsBumpRigidPoseEpoch();
+    }
+#if defined(__vita__)
+    else
+    {
+        for (i = 0; i < 4; ++i)
+            acsCopyVector(current[i].f, l2w[i]);
+        for (i = 0; i < chunks; ++i)
+            memcpy(current[4 + i].f, Restrict + i * chunk, chunk);
+        cloth->pad = 1;
+    }
+#endif
+}
+
+void acsMoveCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp, COLLISION_DAT *collision, float scale, float collision_scale, u_int mdl_no)
+{
+    acsMoveClothSteps<1>(vtx, cloth, cp, collision, scale, collision_scale, mdl_no);
+}
+
+// The packet normally owns the particles and springs, separate from the
+// mesh, pose and static descriptors. If a buffer is shared, intermediate
+// mesh writes or pose reads could feed the next step. Keep the old loop.
+#if defined(__GNUC__)
+__attribute__((noinline)) // Keep the checks off the ordinary frame's stack.
+#endif
+static bool acsCanBatchCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp,
+                             COLLISION_DAT *collision)
+{
+    struct Span {
+        const void *ptr;
+        size_t size;
+
+        bool overlaps(Span other) const
+        {
+            const auto a = reinterpret_cast<uintptr_t>(ptr);
+            const auto b = reinterpret_cast<uintptr_t>(other.ptr);
+            return a <= b ? b - a < size : a - b < other.size;
+        }
+    };
+    const Span writes[] = {
+        {vtx, cloth->p_num * sizeof(*vtx)},
+        {cloth->particle, cloth->p_num * sizeof(*cloth->particle)},
+        {cloth->spring, cloth->spring_num * sizeof(*cloth->spring)},
+        {cloth, sizeof(*cloth)},
+    };
+    for (const Span &a : writes)
+    {
+        for (const Span *b = writes; b < &a; ++b)
+            if (a.overlaps(*b))
+                return false;
     }
 
-    for (i = 0; i < cloth->p_num; i++)
+    const auto changes = [&](const void *ptr, size_t size) {
+        for (const Span &a : writes)
+            if (a.overlaps({ptr, size}))
+                return true;
+        return false;
+    };
+    const auto poseChanges = [&](u_int bone) {
+        return changes(cp[bone].lwmtx, sizeof(sceVu0FMATRIX));
+    };
+    CLOTH_DAT *cd = cloth->cdat;
+    if (changes(cd, sizeof(*cd)) || changes(cd->dat, sizeof(*cd->dat)) || poseChanges(cd->bone_id))
+        return false;
+    if (cd->dat->type == 1)
     {
-        if (Restrict[i] == 0)
+        if (poseChanges(cd->bone_id2) || (cd->rist_vtx && changes(cd->rist_vtx, 4 * sizeof(*cd->rist_vtx))))
+            return false;
+    }
+    if (cd->flg)
+    {
+        for (u_int i = 0; i < 5; i++)
         {
-            sceVu0ApplyMatrix(vtx[i], w2l, current[i].p);
+            if (changes(&collision[i], sizeof(*collision)))
+                return false;
+            if (!collision[i].dat)
+                break;
+            if (poseChanges(collision[i].bone_id) ||
+                changes(collision[i].dat, collision[i].type == 0 ? sizeof(SPHERE) : sizeof(TUBE)))
+                return false;
         }
     }
+    return true;
+}
+
+static void acsWarmCloth(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT *cp,
+                         COLLISION_DAT *collision, float scale, u_int mdl_no)
+{
+    constexpr unsigned steps = 60;
+    if (acsCanBatchCloth(vtx, cloth, cp, collision))
+    {
+        acsMoveClothSteps<steps>(vtx, cloth, cp, collision, scale, 1.0f, mdl_no);
+        return;
+    }
+    for (u_int i = 0; i < steps; i++)
+        acsMoveCloth(vtx, cloth, cp, collision, scale, 1.0f, mdl_no);
+}
+
+static bool acsFindSphereContact(SPHERE *sphere, float *current, ACS_SPHERE_CONTACT *contact)
+{
+    contact->delta[0] = current[0] - sphere->center[0];
+    contact->delta[1] = current[1] - sphere->center[1];
+    contact->delta[2] = current[2] - sphere->center[2];
+    contact->delta[3] = 0.0f;
+    contact->distance = acsSqrtf(acsInnerProduct(contact->delta, contact->delta));
+
+    return contact->distance < sphere->r;
+}
+
+static u_char acsResolveSphereContact(SPHERE *sphere, float *current, float *relative_v, float Ke,
+                                      ACS_SPHERE_CONTACT *contact)
+{
+    const float r1 = sphere->r;
+    const float r2 = contact->distance;
+    sceVu0FVECTOR v = {0.0f, 0.0f, 0.0f, 0.0f};
+    sceVu0FVECTOR v1 = {0.0f, 0.0f, 0.0f, 0.0f};
+
+    acsNormalize(v, contact->delta);
+    acsScaleVector(v, v, r1 - r2);
+
+    if (Ke > 0.00001f)
+    {
+        acsCopyVector(v1, relative_v);
+        acsScaleVector(v1, v1, -Ke);
+        acsAddVector(v, v, v1);
+    }
+
+    acsAddVector(current, current, v);
+
+    return 1;
 }
 
 u_char acsCheckCollisionSphere(SPHERE *sphere, float *current, float *relative_v, float Ke)
 {
-    float r1;
-    float r2;
-    sceVu0FVECTOR tmp = {0.0f, 0.0f, 0.0f, 0.0f};
-    sceVu0FVECTOR v = {0.0f, 0.0f, 0.0f, 0.0f};
-    sceVu0FVECTOR v1 = {0.0f, 0.0f, 0.0f, 0.0f};
+    ACS_SPHERE_CONTACT contact;
 
-    r1 = sphere->r;
-
-    tmp[0] = current[0] - sphere->center[0];
-    tmp[1] = current[1] - sphere->center[1];
-    tmp[2] = current[2] - sphere->center[2];
-
-    r2 = SgSqrtf(sceVu0InnerProduct(tmp, tmp));
-
-    if (r2 < r1)
+    if (!acsFindSphereContact(sphere, current, &contact))
     {
-        sceVu0Normalize(v, tmp);
-        sceVu0ScaleVector(v, v, r1 - r2);
-
-        if (Ke > 0.00001f)
-        {
-            sceVu0CopyVector(v1, relative_v);
-            sceVu0ScaleVector(v1, v1, -Ke);
-            sceVu0AddVector(v, v, v1);
-        }
-
-        sceVu0AddVector(current, current, v);
-
-        return 1;
+        return 0;
     }
 
-    return 0;
+    return acsResolveSphereContact(sphere, current, relative_v, Ke, &contact);
 }
 
-u_char acsCheckCollisionTube(TUBE *tube, float *current, float *relative_v, float Ke)
+static bool acsFindTubeContact(TUBE *tube, float *current, ACS_TUBE_CONTACT *contact)
 {
     sceVu0FVECTOR dir0;
     sceVu0FVECTOR dir1;
     sceVu0FVECTOR v0;
-    sceVu0FVECTOR v1;
     sceVu0FVECTOR v2;
     sceVu0FVECTOR n;
-    sceVu0FVECTOR PL;
     sceVu0FVECTOR AP;
     sceVu0FVECTOR PA;
     sceVu0FVECTOR P1P0;
-    sceVu0FVECTOR normal;
-    sceVu0FVECTOR p0;
-    sceVu0FVECTOR p1;
     float dist;
     float inner;
 
-    p0[0] = tube->p0[0];
-    p0[1] = tube->p0[1];
-    p0[2] = tube->p0[2];
-    p0[3] = 1.0f;
+    contact->p0[0] = tube->p0[0];
+    contact->p0[1] = tube->p0[1];
+    contact->p0[2] = tube->p0[2];
+    contact->p0[3] = 1.0f;
 
-    p1[0] = tube->p1[0];
-    p1[1] = tube->p1[1];
-    p1[2] = tube->p1[2];
-    p1[3] = 1.0f;
+    contact->p1[0] = tube->p1[0];
+    contact->p1[1] = tube->p1[1];
+    contact->p1[2] = tube->p1[2];
+    contact->p1[3] = 1.0f;
 
-    sceVu0SubVector(v0, p0, p1);
-    sceVu0SubVector(dir0, current, p0);
+    acsSubVector(v0, contact->p0, contact->p1);
+    acsSubVector(dir0, current, contact->p0);
 
-    if (sceVu0InnerProduct(dir0, v0) > 0.0f)
+    if (acsInnerProduct(dir0, v0) > 0.0f)
+    {
+        return false;
+    }
+
+    acsSubVector(dir1, current, contact->p1);
+    acsScaleVector(v0, v0, -1.0f);
+
+    if (acsInnerProduct(dir1, v0) > 0.0f)
+    {
+        return false;
+    }
+
+    acsSubVector(PA, current, contact->p0);
+    acsSubVector(P1P0, contact->p1, contact->p0);
+    acsNormalize(n, P1P0);
+    inner = acsInnerProduct(P1P0, P1P0);
+    dist = acsInnerProduct(n, PA) / acsSqrtf(inner);
+    acsScaleVector(v2, P1P0, dist);
+    acsScaleVector(AP, PA, -1.0f);
+    acsAddVector(contact->normal, v2, AP);
+    inner = acsInnerProduct(contact->normal, contact->normal);
+    dist = acsSqrtf(inner);
+    contact->distance = dist;
+
+    return dist < tube->r;
+}
+
+static u_char acsResolveTubeContact(TUBE *tube, float *current, float *relative_v, float Ke,
+                                    ACS_TUBE_CONTACT *contact)
+{
+    sceVu0FVECTOR n;
+    sceVu0FVECTOR v;
+    float ydif;
+    float rdif;
+    u_int axis;
+    const float dist = contact->distance;
+
+    axis = tube->axis;
+    rdif = tube->r - dist;
+
+    if (current[axis] > (contact->p1[axis] + contact->p0[axis]) * 0.5f)
+    {
+        ydif = contact->p1[axis] - current[axis];
+    }
+    else
+    {
+        ydif = contact->p0[axis] - current[axis];
+    }
+
+    if (rdif < __builtin_fabsf(ydif)) {
+        acsNormalize(n, contact->normal);
+        acsScaleVector(n, n, -rdif);
+        acsAddVector(current, current, n);
+    }
+    else
+    {
+        if (current[axis] > (contact->p1[axis] + contact->p0[axis]) * 0.5f)
+        {
+            current[axis] = contact->p1[axis];
+        }
+        else
+        {
+            current[axis] = contact->p0[axis];
+        }
+    }
+
+    acsScaleVector(v, relative_v, -Ke);
+    acsAddVector(current, current, v);
+
+    return 1;
+}
+
+u_char acsCheckCollisionTube(TUBE *tube, float *current, float *relative_v, float Ke)
+{
+    ACS_TUBE_CONTACT contact;
+
+    if (!acsFindTubeContact(tube, current, &contact))
     {
         return 0;
     }
 
-    sceVu0SubVector(dir1, current, p1);
-    sceVu0ScaleVector(v0, v0, -1.0f);
-
-    if (sceVu0InnerProduct(dir1, v0) > 0.0f)
-    {
-        return 0;
-    }
-
-    sceVu0SubVector(PA, current, p0);
-    sceVu0SubVector(P1P0, p1, p0);
-    sceVu0Normalize(n, P1P0);
-    inner = sceVu0InnerProduct(P1P0, P1P0);
-    dist = sceVu0InnerProduct(n, PA) / SgSqrtf(inner);
-    sceVu0ScaleVector(v2, P1P0, dist);
-    sceVu0ScaleVector(AP, PA, -1.0f);
-    sceVu0AddVector(normal, v2, AP);
-    inner = sceVu0InnerProduct(normal, normal);
-    dist = SgSqrtf(inner);
-
-    if (dist < tube->r)
-    {
-        sceVu0FVECTOR n;
-        sceVu0FVECTOR v;
-        float ydif;
-        float rdif;
-        u_int axis;
-
-        axis = tube->axis;
-        rdif = tube->r - dist;
-
-        if (current[axis] > (p1[axis] + p0[axis]) * 0.5f)
-        {
-            ydif = p1[axis] - current[axis];
-        }
-        else
-        {
-            ydif = p0[axis] - current[axis];
-        }
-
-        if (rdif < __builtin_fabsf(ydif)) {
-            sceVu0Normalize(n, normal);
-            sceVu0ScaleVector(n, n, -rdif);
-            sceVu0AddVector(current, current, n);
-        }
-        else
-        {
-            if (current[axis] > (p1[axis] + p0[axis]) * 0.5f)
-            {
-                current[axis] = p1[axis];
-            }
-            else
-            {
-                current[axis] = p0[axis];
-            }
-        }
-
-        sceVu0ScaleVector(v, relative_v, -Ke);
-        sceVu0AddVector(current, current, v);
-
-        return 1;
-    }
-
-    return 0;
+    return acsResolveTubeContact(tube, current, relative_v, Ke, &contact);
 }
 
 void SetLWS2(SgCOORDUNIT *cp, SgCAMERA *camera)
 {
     sceVu0CopyMatrix(cp->lwmtx, cp->matrix);
+#ifndef __vita__
     sceVu0MulMatrix(cp->workm, camera->ws, cp->lwmtx);
+#endif
 
     cp->flg = 1;
 }

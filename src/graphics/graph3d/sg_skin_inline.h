@@ -60,45 +60,57 @@ static inline float32x4_t SgSkinNeonRot(float32x4_t c0, float32x4_t c1, float32x
     r = vmlaq_lane_f32(r, c2, hi, 0);
     return r;
 }
-#endif
 
-/* calc_skinned_data() with the two bone matrices passed in. */
-static inline void SgSkinCalcData(sceVu0FVECTOR *dp, const float *_m, const float *_n,
-                                  const sceVu0FVECTOR *m0, const sceVu0FVECTOR *m1)
+struct SgSkinBone
 {
-#if SG_SKIN_USE_NEON
-    const float32x4_t a0 = vld1q_f32(m0[0]);
-    const float32x4_t a1 = vld1q_f32(m0[1]);
-    const float32x4_t a2 = vld1q_f32(m0[2]);
-    const float32x4_t a3 = vld1q_f32(m0[3]);
-    const float32x4_t b0 = vld1q_f32(m1[0]);
-    const float32x4_t b1 = vld1q_f32(m1[1]);
-    const float32x4_t b2 = vld1q_f32(m1[2]);
-    const float32x4_t b3 = vld1q_f32(m1[3]);
+    float32x4_t c0, c1, c2, c3;
+};
 
+static inline SgSkinBone SgSkinLoadBone(const sceVu0FVECTOR *src)
+{
+    return {vld1q_f32(src[0]), vld1q_f32(src[1]), vld1q_f32(src[2]), vld1q_f32(src[3])};
+}
+
+static inline void SgSkinStoreBone(sceVu0FMATRIX dst, const SgSkinBone &bone)
+{
+    vst1q_f32(dst[0], bone.c0);
+    vst1q_f32(dst[1], bone.c1);
+    vst1q_f32(dst[2], bone.c2);
+    vst1q_f32(dst[3], bone.c3);
+}
+
+static inline void SgSkinCalcData(sceVu0FVECTOR *dp, const float *_m, const float *_n,
+                                  const SgSkinBone &a, const SgSkinBone &b)
+{
     {
-        const float w0 = _m[3];
-        const float w1 = 1.0f - _m[3];
-        const float32x4_t p0 = vaddq_f32(SgSkinNeonRot(a0, a1, a2, vld1q_f32(_m)), a3);
-        const float32x4_t p1 = vaddq_f32(SgSkinNeonRot(b0, b1, b2, vld1q_f32(_m + 4)), b3);
-        float32x4_t r = vmulq_n_f32(p0, w0);
-        r = vmlaq_n_f32(r, p1, w1);
+        const float32x4_t m = vld1q_f32(_m);
+        const float32x2_t w0 = vdup_lane_f32(vget_high_f32(m), 1);
+        const float32x2_t w1 = vsub_f32(vdup_n_f32(1.0f), w0);
+        const float32x4_t p0 = vaddq_f32(SgSkinNeonRot(a.c0, a.c1, a.c2, m), a.c3);
+        const float32x4_t p1 = vaddq_f32(SgSkinNeonRot(b.c0, b.c1, b.c2, vld1q_f32(_m + 4)), b.c3);
+        float32x4_t r = vmulq_lane_f32(p0, w0, 0);
+        r = vmlaq_lane_f32(r, p1, w1, 0);
         vst1q_f32(dp[0], vsetq_lane_f32(1.0f, r, 3));
     }
 
     {
-        /* Read after dp[0] is stored, like the scalar code. */
-        const float w0 = _m[3];
-        const float w1 = 1.0f - _n[3];
-        const float s = m0[3][3];
-        const float32x4_t q0 = SgSkinNeonRot(a0, a1, a2, vld1q_f32(_n));
-        const float32x4_t q1 = SgSkinNeonRot(b0, b1, b2, vld1q_f32(_n + 4));
-        float32x4_t r = vmulq_n_f32(q0, w0);
-        r = vmlaq_n_f32(r, q1, w1);
-        r = vmulq_n_f32(r, s);
+        // Preserve the post-store read and the distinct position/normal weights.
+        const float32x2_t w0 = vld1_dup_f32(_m + 3);
+        const float32x4_t n = vld1q_f32(_n);
+        const float32x2_t w1 = vsub_f32(vdup_n_f32(1.0f), vdup_lane_f32(vget_high_f32(n), 1));
+        const float32x4_t q0 = SgSkinNeonRot(a.c0, a.c1, a.c2, n);
+        const float32x4_t q1 = SgSkinNeonRot(b.c0, b.c1, b.c2, vld1q_f32(_n + 4));
+        float32x4_t r = vmulq_lane_f32(q0, w0, 0);
+        r = vmlaq_lane_f32(r, q1, w1, 0);
+        r = vmulq_lane_f32(r, vget_high_f32(a.c3), 1);
         vst1q_f32(dp[1], vsetq_lane_f32(1.0f, r, 3));
     }
+}
 #else
+/* calc_skinned_data() with the two bone matrices passed in. */
+static inline void SgSkinCalcData(sceVu0FVECTOR *dp, const float *_m, const float *_n,
+                                  const sceVu0FVECTOR *m0, const sceVu0FVECTOR *m1)
+{
     const sceVu0FVECTOR *m = (const sceVu0FVECTOR *) _m;// position
     const sceVu0FVECTOR *n = (const sceVu0FVECTOR *) _n;// normal
 
@@ -133,26 +145,12 @@ static inline void SgSkinCalcData(sceVu0FVECTOR *dp, const float *_m, const floa
     dp[1][1] = ((vf13[1] * vf13[3]) + (vf14[1] * vf14[3])) * m0[3][3];
     dp[1][2] = ((vf13[2] * vf13[3]) + (vf14[2] * vf14[3])) * m0[3][3];
     dp[1][3] = 1.0f;
-#endif
 }
 
 /* calc_skinned_position() with the two bone matrices passed in. */
 static inline void SgSkinCalcPosition(float *dp, const sceVu0FVECTOR *v,
                                       const sceVu0FVECTOR *m0, const sceVu0FVECTOR *m1)
 {
-#if SG_SKIN_USE_NEON
-    const float w0 = v[0][3];
-    const float w1 = 1.0f - v[0][3];
-    const float32x4_t p0 = vaddq_f32(SgSkinNeonRot(vld1q_f32(m0[0]), vld1q_f32(m0[1]),
-                                                   vld1q_f32(m0[2]), vld1q_f32(v[0])),
-                                     vld1q_f32(m0[3]));
-    const float32x4_t p1 = vaddq_f32(SgSkinNeonRot(vld1q_f32(m1[0]), vld1q_f32(m1[1]),
-                                                   vld1q_f32(m1[2]), vld1q_f32(v[1])),
-                                     vld1q_f32(m1[3]));
-    float32x4_t r = vmulq_n_f32(p0, w0);
-    r = vmlaq_n_f32(r, p1, w1);
-    vst1q_f32(dp, vsetq_lane_f32(1.0f, r, 3));
-#else
     sceVu0FVECTOR vf13, vf14;
 
     vf13[0] = (m0[0][0] * v[0][0]) + (m0[1][0] * v[0][1]) + (m0[2][0] * v[0][2])
@@ -174,24 +172,12 @@ static inline void SgSkinCalcPosition(float *dp, const sceVu0FVECTOR *v,
     dp[1] = (vf13[1] * v[0][3]) + (vf14[1] * vf13[3]);
     dp[2] = (vf13[2] * v[0][3]) + (vf14[2] * vf13[3]);
     dp[3] = 1.0f;
-#endif
 }
 
 /* calc_skinned_normal() with the two bone matrices passed in. */
 static inline void SgSkinCalcNormal(float *dp, const sceVu0FVECTOR *v,
                                     const sceVu0FVECTOR *m0, const sceVu0FVECTOR *m1)
 {
-#if SG_SKIN_USE_NEON
-    const float w0 = v[0][3] * m0[3][3];
-    const float w1 = (1.0f - v[0][3]) * m0[3][3];
-    const float32x4_t q0 = SgSkinNeonRot(vld1q_f32(m0[0]), vld1q_f32(m0[1]),
-                                         vld1q_f32(m0[2]), vld1q_f32(v[0]));
-    const float32x4_t q1 = SgSkinNeonRot(vld1q_f32(m1[0]), vld1q_f32(m1[1]),
-                                         vld1q_f32(m1[2]), vld1q_f32(v[1]));
-    float32x4_t r = vmulq_n_f32(q0, w0);
-    r = vmlaq_n_f32(r, q1, w1);
-    vst1q_f32(dp, vsetq_lane_f32(1.0f, r, 3));
-#else
     sceVu0FVECTOR vf13, vf14;
     float vf12_w;
 
@@ -211,6 +197,62 @@ static inline void SgSkinCalcNormal(float *dp, const sceVu0FVECTOR *v,
     dp[1] = (vf13[1] * vf12_w) + (vf14[1] * vf13[3]);
     dp[2] = (vf13[2] * vf12_w) + (vf14[2] * vf13[3]);
     dp[3] = 1.0f;
+}
+#endif
+
+// The weighted lists share a bone pair for every vertex. Load each column
+// once per list, keep both weights in NEON registers and preserve the
+// multiply/add order of the scalar helpers above. Normals apply the scale to
+// each weight before blending. Positions instead add the bone translations.
+template<bool normals>
+static inline void SgSkinCalcList(sceVu0FVECTOR *dst, const sceVu0FVECTOR *src,
+                                  int count, const sceVu0FVECTOR *m0,
+                                  const sceVu0FVECTOR *m1)
+{
+#if SG_SKIN_USE_NEON
+    if (count == 0)
+        return;
+
+    const float32x4_t a0 = vld1q_f32(m0[0]);
+    const float32x4_t a1 = vld1q_f32(m0[1]);
+    const float32x4_t a2 = vld1q_f32(m0[2]);
+    const float32x4_t a3 = vld1q_f32(m0[3]);
+    const float32x4_t b0 = vld1q_f32(m1[0]);
+    const float32x4_t b1 = vld1q_f32(m1[1]);
+    const float32x4_t b2 = vld1q_f32(m1[2]);
+    const float32x4_t b3 = vld1q_f32(m1[3]);
+    const float32x2_t scale = vdup_lane_f32(vget_high_f32(a3), 1);
+
+    for (int i = 0; i < count; ++i, src += 2)
+    {
+        const float32x4_t v0 = vld1q_f32(src[0]);
+        const float32x4_t v1 = vld1q_f32(src[1]);
+        float32x2_t w0 = vdup_lane_f32(vget_high_f32(v0), 1);
+        float32x2_t w1 = vsub_f32(vdup_n_f32(1.0f), w0);
+        float32x4_t p0 = SgSkinNeonRot(a0, a1, a2, v0);
+        float32x4_t p1 = SgSkinNeonRot(b0, b1, b2, v1);
+        if (normals)
+        {
+            w0 = vmul_f32(w0, scale);
+            w1 = vmul_f32(w1, scale);
+        }
+        else
+        {
+            p0 = vaddq_f32(p0, a3);
+            p1 = vaddq_f32(p1, b3);
+        }
+        float32x4_t result = vmulq_lane_f32(p0, w0, 0);
+        result = vmlaq_lane_f32(result, p1, w1, 0);
+        vst1q_f32(dst[i], vsetq_lane_f32(1.0f, result, 3));
+    }
+#else
+    for (int i = 0; i < count; ++i, src += 2)
+    {
+        if (normals)
+            SgSkinCalcNormal(dst[i], src, m0, m1);
+        else
+            SgSkinCalcPosition(dst[i], src, m0, m1);
+    }
 #endif
 }
 

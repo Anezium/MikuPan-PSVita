@@ -173,6 +173,9 @@ void MikuPan_GPUEndFrame(void)
     }
 }
 void MikuPan_GPUFlushRenderPass(void) {}
+#ifdef __vita__
+int MikuPan_GPUPrepareIndexedStream(unsigned int, unsigned int) { return 1; }
+#endif
 void MikuPan_GPUSetSkipDraw(int skip) { (void)skip; }
 void MikuPan_GPUSetPresentInterval(int interval) { (void)interval; }
 void MikuPan_GPURecordGameTicks(int ticks, uint64_t tick1)
@@ -182,6 +185,8 @@ void MikuPan_GPURecordGameTicks(int ticks, uint64_t tick1)
     g_null_stats.tick1_counter += tick1;
 }
 #ifdef __vita__
+int MikuPan_GPUAdaptiveTick(int, int) { return 0; }
+
 int MikuPan_GPUFullSpeedInBackoff(int enabled, int room)
 {
     (void)enabled;
@@ -208,6 +213,12 @@ unsigned int MikuPan_GPUGetSceneTextureId(void) { return g_scene_tex_id; }
 /* The null backend draws nothing, so the copy-free screen effect path in
  * mikupan_sprite.cpp only needs the symbol to exist. */
 extern "C" int MikuPan_VitaGpuIsSceneTargetActive(void) { return 0; }
+extern "C" unsigned int MikuPan_VitaGpuFreshBlackSceneSerial(void) { return 0; }
+extern "C" unsigned int MikuPan_VitaGpuPrefilterFinderBlur(unsigned int) { return 0; }
+extern "C" void MikuPan_VitaGpuDrawSolidTriangles(const float *, int count)
+{
+    MikuPan_GPUDrawArrays(0x0004 /* GL_TRIANGLES */, 0, count);
+}
 /* Screen-copy reuse never triggers here: it requires the scene target to be
  * active, which the stub above never reports. */
 extern "C" unsigned int MikuPan_VitaGpuTextureWriteSerial(unsigned int texture_id)
@@ -239,6 +250,10 @@ extern "C" void MikuPan_VitaGpuUploadTextureRGBA8Opaque(unsigned int id, int wid
 unsigned int MikuPan_GPUGetSceneWidth(void) { return g_scene_w; }
 unsigned int MikuPan_GPUGetSceneHeight(void) { return g_scene_h; }
 int MikuPan_GPUGetSceneMSAA(void) { return g_scene_msaa; }
+/* The null backend has no 3D Resolution presets: it renders nothing, so
+ * the requested size is always the one it already holds. */
+unsigned int MikuPan_GPUGetRequestedSceneWidth(void) { return g_scene_w; }
+unsigned int MikuPan_GPUGetRequestedSceneHeight(void) { return g_scene_h; }
 
 unsigned int MikuPan_GPUCreateBuffer(unsigned int size, MikuPan_GPUBufferKind kind)
 {
@@ -466,6 +481,12 @@ void MikuPan_GPUBindTextureSlot(int slot, unsigned int texture_id)
 
 unsigned int MikuPan_GPUGetBoundTexture0(void) { return g_bound_tex0; }
 void MikuPan_GPUSetVertexStorageBuffer(unsigned int buffer_id) { (void)buffer_id; }
+void MikuPan_GPUSetSkinPalette(const void *palette, int bones, unsigned long long hash)
+{
+    (void)palette;
+    (void)bones;
+    (void)hash;
+}
 
 void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
 {
@@ -563,7 +584,10 @@ const char *MikuPan_GetShaderName(int idx)
         "BOUNDING_BOX", "SPRITE", "SPRITE_ALPHA_AS_RGB", "NORMALS_0x12",
         "NORMALS_0x2", "POSTPROCESS", "SHADOW_BLOB", "SHADOW_SILHOUETTE",
         "SHADOW_RECEIVER", "CAMERA_DEBUG", "HEAT_HAZE", "FINDER_VIEWPORT_BLUR",
-        "MESH_0x2_SKINNED", "MESH_0xA_SKINNED"
+        "MESH_0x2_SKINNED", "MESH_0xA_SKINNED",
+#ifdef __vita__
+        "FINDER_BLUR_COMPOSITE", "FINDER_DITHER_BOOST",
+#endif
     };
     return (idx >= 0 && idx < MAX_SHADER_PROGRAMS) ? kNames[idx] : "UNKNOWN";
 }

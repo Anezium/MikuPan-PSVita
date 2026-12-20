@@ -24,6 +24,9 @@
 #include "graphics/graph3d/sglib.h"
 #include "ingame/event/ev_main.h"
 #include "ingame/ig_glob.h"
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+#include "ingame/info/inf_disp.h"
+#endif
 #include "ingame/photo/pht_make.h"
 #include "main/glob.h"
 #include "mikupan/debug/mikupan_logging_c.h"
@@ -1863,86 +1866,114 @@ int SearchEmptyEffectBuf()
     return fl;
 }
 
+// Each pass rebuilds the list because earlier effects can replace slots.
+static int EffectOrder(EFFECT_CONT *ecm, int *order)
+{
+    int count = 0;
+    bool ordered = true;
+    for (int i = 0; i < 48; ++i)
+    {
+        if (!ecm[i].dat.uc8[0])
+            continue;
+
+        if (ecm[i].dat.uc8[1] & 0x80)
+        {
+            sceVu0IVECTOR ivec;
+            sceVu0FVECTOR vpos;
+            Vu0CopyVector(vpos, ecm[i].pnt[0]);
+#ifdef __vita__
+            // Projecting the local origin selects just the translation column.
+            // sceVu0TransMatrix ignores the caller's fourth component.
+            vpos[3] = 1.0f;
+            sceVu0RotTransPers(ivec, SgWSMtx, vpos, 0);
+#else
+            sceVu0FVECTOR origin = {0, 0, 0, 1};
+            sceVu0FMATRIX wlm, slm;
+            sceVu0UnitMatrix(wlm);
+            wlm[0][0] = wlm[1][1] = wlm[2][2] = 25.0f;
+            sceVu0TransMatrix(wlm, wlm, vpos);
+            sceVu0MulMatrix(slm, SgWSMtx, wlm);
+            sceVu0RotTransPers(ivec, slm, origin, 0);
+#endif
+            ecm[i].z = ivec[2];
+        }
+        else
+            ecm[i].z = 0;
+
+        if (count && ecm[order[count - 1]].z > ecm[i].z)
+            ordered = false;
+        order[count++] = i;
+    }
+
+    // Strict exchanges can permute equal depths. Keep the same swaps.
+    if (!ordered)
+    {
+        for (int j = 0; j + 1 < count; ++j)
+        {
+            int best = order[j];
+            for (int i = j + 1; i < count; ++i)
+            {
+                if (ecm[order[i]].z < ecm[best].z)
+                {
+                    const int tmp = order[i];
+                    order[i] = best;
+                    best = tmp;
+                }
+            }
+            order[j] = best;
+        }
+    }
+    return count;
+}
+
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+extern "C" void MikuPan_DiagLogDeferred(const char *fmt, ...);
+
+// Same window as ig2_us, independent of the optional per-draw profiler.
+struct Ig2SortTimers
+{
+    enum Stage { Leaf, Pond, Rare, Flare, Order, Fire, Parts, Other, Dust, Ripple, Count };
+    unsigned us[Count], last, parts, grids, radial;
+
+    void mark(Stage stage)
+    {
+        const unsigned now = MikuPan_VitaSectionNowUs();
+        us[stage] += now - last;
+        last = now;
+    }
+
+    void report()
+    {
+        MikuPan_DiagLogDeferred(
+            "ig2_sort_us leaf=%u pond=%u rare=%u flare=%u order=%u fire=%u parts=%u "
+            "other=%u dust=%u ripple=%u parts_calls=%u grids=%u radial7=%u",
+            us[Leaf], us[Pond], us[Rare], us[Flare], us[Order], us[Fire], us[Parts],
+            us[Other], us[Dust], us[Ripple], parts, grids, radial);
+        *this = {};
+    }
+};
+static Ig2SortTimers ig2_sort;
+void Ig2NotePartsGrid() { ++ig2_sort.grids; }
+#define IG2_SORT_MARK(stage) ig2_sort.mark(Ig2SortTimers::stage)
+#else
+#define IG2_SORT_MARK(stage) ((void)0)
+#endif
+
 void EffectZSort()
 {
     int i;
-    int j;
-    int num;
-    sceVu0IVECTOR ivec;
-    sceVu0FVECTOR vpos;
-    sceVu0FVECTOR vtw;
-    sceVu0FVECTOR wpos;
-    sceVu0FMATRIX wlm;
-    sceVu0FMATRIX slm;
-    EFFECT_CONT *ecm;
+    int efzsort[48];
+    EFFECT_CONT *ecm = change_efbank ? efcntm : efcntm_cnt;
     EFFECT_CONT *ec;
-    static int efzsort[48];
-    float *v1;
-
-    memset(wpos, 0, sizeof(sceVu0FVECTOR));
-
-    wpos[3] = 1.0;
-
-    if (change_efbank != 0)
-    {
-        ecm = efcntm;
-    }
-    else
-    {
-        ecm = efcntm_cnt;
-    }
-
-    for (i = 0, num = 0; i < 48; i++)
-    {
-        if (ecm[i].dat.uc8[0] != 0)
-        {
-            if ((ecm[i].dat.uc8[1] & 0x80) != 0)
-            {
-                v1 = (float *)ecm[i].pnt[0];
-
-                // inlined from ../../graphics/graph3d/libsg.h
-                Vu0CopyVector(vpos, v1);
-                // end of inlined section
-
-                sceVu0UnitMatrix(wlm);
-
-                wlm[0][0] = wlm[1][1] = wlm[2][2] = 25.0f;
-
-                sceVu0TransMatrix(wlm, wlm, vpos);
-                sceVu0MulMatrix(slm, SgWSMtx, wlm);
-                sceVu0RotTransPers(ivec, slm, wpos, 0);
-
-                ecm[i].z = ivec[2];
-            }
-            else
-            {
-                ecm[i].z = 0;
-            }
-
-            efzsort[num] = i;
-            num++;
-        }
-    }
-
-    for (j = 0; j < num - 1; j++)
-    {
-
-        for (i = j + 1; i < num; i++)
-        {
-            if (ecm[efzsort[i]].z < ecm[efzsort[j]].z)
-            {
-                int tmp = efzsort[i];
-                efzsort[i] = efzsort[j];
-                efzsort[j] = tmp;
-            }
-        }
-    }
+    const int num = EffectOrder(ecm, efzsort);
+    IG2_SORT_MARK(Order);
 
     for (i = 0; i < num; i++)
     {
         ec = &ecm[efzsort[i]];
 
-        switch (ec->dat.uc8[0])
+        const int type = ec->dat.uc8[0];
+        switch (type)
         {
             case EF_FIRE:
                 SetFire(ec);
@@ -1980,6 +2011,17 @@ void EffectZSort()
                 SetFaceSpirit(ec);
                 break;
         }
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+        if (type == EF_PDEFORM || type == EF_ENEIN)
+        {
+            ++ig2_sort.parts;
+            IG2_SORT_MARK(Parts);
+        }
+        else if (type == EF_FIRE || type == EF_FIRE2 || type == EF_HALO)
+            IG2_SORT_MARK(Fire);
+        else
+            IG2_SORT_MARK(Other);
+#endif
     }
 
     for (i = 0; i < num; i++)
@@ -1994,84 +2036,19 @@ void EffectZSort()
         }
     }
 
+    IG2_SORT_MARK(Dust);
     SubRDFire3();
     RunRipple2();
+    IG2_SORT_MARK(Ripple);
 }
 
 void EffectZSort2()
 {
-    int i;
-    int j;
-    int num;
-    sceVu0IVECTOR ivec;
-    sceVu0FVECTOR vpos;
-    sceVu0FVECTOR vtw;
-    sceVu0FVECTOR wpos;
-    sceVu0FMATRIX wlm;
-    sceVu0FMATRIX slm;
-    EFFECT_CONT *ecm;
+    int i, j;
+    int efzsort[48];
+    EFFECT_CONT *ecm = change_efbank ? efcntm : efcntm_cnt;
     EFFECT_CONT *ec;
-    static int efzsort[48];
-    float *v1;
-
-    memset(wpos, 0, sizeof(sceVu0FVECTOR));
-
-    wpos[3] = 1.0;
-
-    if (change_efbank != 0)
-    {
-        ecm = efcntm;
-    }
-    else
-    {
-        ecm = efcntm_cnt;
-    }
-
-    for (i = 0, num = 0; i < 48; i++)
-    {
-        if (ecm[i].dat.uc8[0] != 0)
-        {
-            if ((ecm[i].dat.uc8[1] & 0x80) != 0)
-            {
-                v1 = (float *)ecm[i].pnt[0];
-
-                // inlined from ../../graphics/graph3d/libsg.h
-                Vu0CopyVector(vpos, v1);
-                // end of inlined section
-
-                sceVu0UnitMatrix(wlm);
-
-                wlm[0][0] = wlm[1][1] = wlm[2][2] = 25.0f;
-
-                sceVu0TransMatrix(wlm, wlm, vpos);
-                sceVu0MulMatrix(slm, SgWSMtx, wlm);
-                sceVu0RotTransPers(ivec, slm, wpos, 0);
-
-                ecm[i].z = ivec[2];
-            }
-            else
-            {
-                ecm[i].z = 0;
-            }
-
-            efzsort[num] = i;
-            num++;
-        }
-    }
-
-    for (j = 0; j < num - 1; j++)
-    {
-
-        for (i = j + 1; i < num; i++)
-        {
-            if (ecm[efzsort[i]].z < ecm[efzsort[j]].z)
-            {
-                int tmp = efzsort[i];
-                efzsort[i] = efzsort[j];
-                efzsort[j] = tmp;
-            }
-        }
-    }
+    const int num = EffectOrder(ecm, efzsort);
 
     for (i = 0; i < num; i++)
     {
@@ -2083,7 +2060,22 @@ void EffectZSort2()
                 SetEneSeal(ec);
                 break;
             case EF_ENEFIRE:
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+                // Only these two cases in this sorted list can still run.
+                // IG31 then draws camera effects and negative circles. The
+                // only later snapshot reader on that path is the finder.
+                for (j = i + 1; j < num; ++j)
+                {
+                    const int next = ecm[efzsort[j]].dat.uc8[0];
+                    if (next == EF_ENEFIRE || next == EF_ENEOUT)
+                        break;
+                }
+                MikuPan_SetFinalAuraDraw(j == num && !InformationDispMayDrawFinder());
+#endif
                 SetEneFire(ec);
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+                MikuPan_SetFinalAuraDraw(false);
+#endif
                 break;
         }
     }
@@ -2092,77 +2084,10 @@ void EffectZSort2()
 void EffectZSort3()
 {
     int i;
-    int j;
-    int num;
-    sceVu0IVECTOR ivec;
-    sceVu0FVECTOR vpos;
-    sceVu0FVECTOR vtw;
-    sceVu0FVECTOR wpos;
-    sceVu0FMATRIX wlm;// world local matrix ?
-    sceVu0FMATRIX slm;// screen local matrix ?
-    EFFECT_CONT *ecm;
+    int efzsort[48];
+    EFFECT_CONT *ecm = change_efbank ? efcntm : efcntm_cnt;
     EFFECT_CONT *ec;
-    static int efzsort[48];
-    float *v1;
-
-    memset(wpos, 0, sizeof(sceVu0FVECTOR));
-
-    wpos[3] = 1.0;
-
-    if (change_efbank != 0)
-    {
-        ecm = efcntm;
-    }
-    else
-    {
-        ecm = efcntm_cnt;
-    }
-
-    for (i = 0, num = 0; i < 48; i++)
-    {
-        if (ecm[i].dat.uc8[0] != 0)
-        {
-            if ((ecm[i].dat.uc8[1] & 0x80) != 0)
-            {
-                v1 = (float *)ecm[i].pnt[0];
-
-                // inlined from ../../graphics/graph3d/libsg.h
-                Vu0CopyVector(vpos, v1);
-                // end of inlined section
-
-                sceVu0UnitMatrix(wlm);
-
-                wlm[0][0] = wlm[1][1] = wlm[2][2] = 25.0f;
-
-                sceVu0TransMatrix(wlm, wlm, vpos);
-                sceVu0MulMatrix(slm, SgWSMtx, wlm);
-                sceVu0RotTransPers(ivec, slm, wpos, 0);
-
-                ecm[i].z = ivec[2];
-            }
-            else
-            {
-                ecm[i].z = 0;
-            }
-
-            efzsort[num] = i;
-            num++;
-        }
-    }
-
-    for (j = 0; j < num - 1; j++)
-    {
-
-        for (i = j + 1; i < num; i++)
-        {
-            if (ecm[efzsort[i]].z < ecm[efzsort[j]].z)
-            {
-                int tmp = efzsort[i];
-                efzsort[i] = efzsort[j];
-                efzsort[j] = tmp;
-            }
-        }
-    }
+    const int num = EffectOrder(ecm, efzsort);
 
     for (i = 0; i < num; i++)
     {
@@ -2205,6 +2130,55 @@ void ResetEffectScrBuffer(int eno)
         set_buffer[1] = 0;
     }
 }
+
+#if defined(__vita__) && defined(MIKUPAN_VITA_QA)
+
+// The coarse fx_ig2 bucket includes catch-up ticks. Split the call sites
+// without requiring the much more expensive per-draw profiler.
+struct Ig2Timers
+{
+    enum Stage { Room, Items, Sort, Blur, Deform, Contrast, Grain, Tail, Count };
+    unsigned us[Count] = {};
+    unsigned hidden_us = 0, hidden_ticks = 0, visible_ticks = 0, warps = 0;
+    unsigned start, last;
+
+    void begin()
+    {
+        start = last = MikuPan_VitaSectionNowUs();
+    }
+
+    void mark(Stage stage)
+    {
+        const unsigned now = MikuPan_VitaSectionNowUs();
+        us[stage] += now - last;
+        last = now;
+    }
+
+    void finish()
+    {
+        mark(Tail);
+        if (mikupan_hidden_game_tick)
+        {
+            ++hidden_ticks;
+            hidden_us += last - start;
+        }
+        else if (++visible_ticks == 300)
+        {
+            // Totals in microseconds, including hidden ticks in each stage.
+            MikuPan_DiagLogDeferred(
+                "ig2_us visible=%u hidden=%u hidden_us=%u warps=%u room=%u items=%u "
+                "sort=%u blur=%u deform=%u contrast=%u grain=%u tail=%u",
+                visible_ticks, hidden_ticks, hidden_us, warps, us[Room], us[Items],
+                us[Sort], us[Blur], us[Deform], us[Contrast], us[Grain], us[Tail]);
+            *this = {};
+        }
+    }
+};
+static Ig2Timers ig2;
+#define IG2_TIME(action) do { action; } while (0)
+#else
+#define IG2_TIME(action) ((void)0)
+#endif
 
 void EffectControl(int no)
 {
@@ -2264,14 +2238,20 @@ void EffectControl(int no)
                 }
             }
 
+            IG2_TIME(ig2.begin());
             pblur();
             SetSky();
             SetPond();
             SetHaze_Pond();
             SetFirefly();
             SetCanal();
-            SetSaveCameraLamp();
+#ifdef __vita__
+            // The lamp only projects two sprites. It owns no animation state.
+            if (!mikupan_hidden_game_tick)
+#endif
+                SetSaveCameraLamp();
 
+            IG2_TIME(ig2.mark(Ig2Timers::Room));
             if (sys_wrk.game_mode != GAME_MODE_OUTGAME && tmp_effect_off == 0
                 && ingame_wrk.mode != INGAME_MODE_WANDER_SOUL
                 && ingame_wrk.game != 1 && dbg_wrk.eff_itemfire != 0)
@@ -2279,22 +2259,30 @@ void EffectControl(int no)
                 CheckItemEffect();
             }
 
+            IG2_TIME(ig2.mark(Ig2Timers::Items));
+            IG2_TIME(ig2_sort.last = ig2.last);
             RunLeaf();
+            IG2_SORT_MARK(Leaf);
+            // Both room passes advance animation and can consume RNG.
             SetHaze_Pond();
             SetFirefly();
+            IG2_SORT_MARK(Pond);
             DrawRareEne();
             tes_p10();
+            IG2_SORT_MARK(Rare);
 
             if (ecm[EF_RENZFLARE].dat.uc8[0] == EF_RENZFLARE)
             {
                 SetRenzFlare(&ecm[EF_RENZFLARE]);
             }
+            IG2_SORT_MARK(Flare);
 
             {
                 MikuPan_VitaSectionTimer vita_sect_ef_zs(MIKUPAN_VITA_SECT_EF_ZSORT);
                 EffectZSort();
             }
 
+            IG2_TIME(ig2.mark(Ig2Timers::Sort));
             if (ecm[EF_SPIRIT].dat.uc8[0] == EF_SPIRIT)
             {
                 SetSpirit(&ecm[EF_SPIRIT]);
@@ -2334,11 +2322,15 @@ void EffectControl(int no)
 
             RunBlur(&ecm[EF_BLUR_N]);
 
+            IG2_TIME(ig2.mark(Ig2Timers::Blur));
             if (ecm[EF_DEFORM].dat.uc8[0] == EF_DEFORM)
             {
+                IG2_TIME(++ig2.warps);
+                IG2_TIME(ig2_sort.radial += ecm[EF_DEFORM].dat.uc8[2] == 7);
                 SetDeform(&ecm[EF_DEFORM]);
             }
 
+            IG2_TIME(ig2.mark(Ig2Timers::Deform));
             if (ecm[EF_NCONTRAST].dat.uc8[0] == EF_NCONTRAST)
             {
                 SetContrast2(&ecm[EF_NCONTRAST]);
@@ -2361,6 +2353,7 @@ void EffectControl(int no)
 
             RunFocus(&ecm[EF_FOCUS]);
 
+            IG2_TIME(ig2.mark(Ig2Timers::Contrast));
             if (ecm[EF_DITHER].dat.uc8[0] == EF_DITHER)
             {
                 SetDither3(&ecm[EF_DITHER]);
@@ -2371,6 +2364,7 @@ void EffectControl(int no)
                 SetDither4(&ecm[EF_DITHER2]);
             }
 
+            IG2_TIME(ig2.mark(Ig2Timers::Grain));
             if (ecm[EF_BLACKFILTER].dat.uc8[0] == EF_BLACKFILTER)
             {
                 SetBlackFilter(&ecm[EF_BLACKFILTER]);
@@ -2383,6 +2377,8 @@ void EffectControl(int no)
 
             tes_p11();
             SetRoomDirecPazzEne();
+            IG2_TIME(ig2.finish());
+            IG2_TIME(if (!mikupan_hidden_game_tick && !ig2.visible_ticks) ig2_sort.report());
             break;
         case GRA2D_CALL_IG31:
             SetEneDmgEffect1_Sub();
@@ -2422,6 +2418,9 @@ void EffectControl(int no)
     }
     return;
 }
+
+#undef IG2_TIME
+#undef IG2_SORT_MARK
 
 void SetBlurOff()
 {

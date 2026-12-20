@@ -6,6 +6,7 @@
 
 #include "mikupan/mikupan_config.h"
 #include "mikupan/mikupan_textoverride.h"
+#include "mikupan/mikupan_japanese_text.h"
 #include "mikupan/mikupan_memory.h"
 
 #include <cstdio>
@@ -982,6 +983,10 @@ u_char EventOpenJudge(short int event_no)
 
 int64_t GetEventMessageAddr(short int msg_no)
 {
+#ifdef BUILD_EU_VERSION
+    if (auto *text = JapaneseText::pack.Event(ingame_wrk.msn_no, msg_no).data)
+        return reinterpret_cast<int64_t>(text);
+#endif
     u_char *addr;
     char mod_category[24];
 

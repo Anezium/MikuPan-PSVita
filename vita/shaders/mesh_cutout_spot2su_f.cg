@@ -1,0 +1,44 @@
+half4 main(
+    float2 vUV : TEXCOORD0,
+    half4 vLitColor : TEXCOORD1,
+    half3 vNormalVS : TEXCOORD4,
+    float3 vViewPos : TEXCOORD5,
+    uniform sampler2D uTexture,
+    uniform float4 uFog,
+    uniform half4 uFogColor,
+    uniform half4 uBwAlpha,
+    uniform float4 uSpotPos[2],
+    uniform half4 uSpotDir[2],
+    uniform half4 uSpotDiff[2],
+    uniform half4 uSpotSpec[2],
+    uniform float4 uSpotInt[2])
+{
+    half4 color = (half4)tex2D(uTexture, vUV);
+    if (color.a <= 0.004h)
+        discard;
+    color.a *= saturate(uBwAlpha.z);
+
+    float3 src0 = uSpotPos[0].xyz - vViewPos;
+    float3 src1 = uSpotPos[1].xyz - vViewPos;
+    float2 dist2 = float2(dot(src0,src0),dot(src1,src1));
+    float2 inv = rsqrt(max(dist2, 1e-6f));
+    half3 L0 = (half3)(src0 * inv.x);
+    half3 L1 = (half3)(src1 * inv.y);
+    half2 cd = max(half2(dot(L0,uSpotDir[0].xyz), dot(L1,uSpotDir[1].xyz)), 0.0h);
+    half2 cut = (half2)float2(uSpotInt[0].x, uSpotInt[1].x);
+    half2 gain = (half2)float2(uSpotInt[0].y, uSpotInt[1].y);
+    float2 power = float2(uSpotInt[0].z, uSpotInt[1].z);
+    half2 gate = saturate((cd * cd - cut) * gain);
+    half2 f = max(half2(dot(vNormalVS, L0), dot(vNormalVS, L1)), 0.0h);
+    half2 strength = min((half2)(f * power * inv), 1.0h);
+    half2 s2 = strength * strength;
+    half2 s4 = s2 * s2;
+    half2 spec = s4 * s4;
+    half3 lightCol = vLitColor.rgb + (uSpotDiff[0].rgb * strength.x + uSpotSpec[0].rgb * spec.x) * gate.x;
+    lightCol += (uSpotDiff[1].rgb * strength.y + uSpotSpec[1].rgb * spec.y) * gate.y;
+
+    color.rgb = saturate(saturate(lightCol) * color.rgb * 1.9921875h);
+    half fogFactor = clamp(vLitColor.w, (half)uFog.x, (half)uFog.y);
+    color.rgb = lerp(uFogColor.rgb, color.rgb, fogFactor);
+    return color;
+}

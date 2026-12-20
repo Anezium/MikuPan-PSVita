@@ -21,15 +21,17 @@ void MikuPan_OnBlackWhiteClutTransition(u_int **previous_tri2_prim)
 {
     ++MikuPan_SgLightEpoch;
 
-    /* Reset the original TRI2 packet shortcut and drop the mesh cache across
-     * a B/W transition.
-     */
+    // Both texture selection and baked vertex colors can change.
     if (previous_tri2_prim != NULL)
     {
         *previous_tri2_prim = NULL;
     }
 
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+    MikuPan_MeshCache_RefreshPalette();
+#else
     MikuPan_MeshCache_Flush();
+#endif
 }
 
 
@@ -56,10 +58,12 @@ void MikuPan_UploadSgMaterialLighting(SgMaterialC *pmatC,
         spot_intens_b = SgLightCoordp->Spot_intens_b;
     }
 
+#ifndef MIKUPAN_USE_GXM_BACKEND
     MikuPan_SetMaterial(&pmatC->Ambient,
                         &pmatC->Diffuse,
                         &pmatC->Specular,
                         &pmatC->Emission);
+#endif
 
     MikuPan_SetBakedLighting(SgInfiniteNum,
                              parallelp->Parallel_Ambient,
@@ -131,7 +135,11 @@ void MikuPan_ApplyBlackWhiteToBaseVertexColor(sceVu0FVECTOR col)
 void MikuPan_OnSgPreRenderBegin(void *sgd_top)
 {
     ++MikuPan_SgLightEpoch;
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+    MikuPan_MeshCache_RefreshLighting(sgd_top);
+#else
     MikuPan_MeshCache_InvalidateSgd(sgd_top);
+#endif
 }
 
 void MikuPan_ApplyShadowStrengthFromPs2Alpha(int alpha)

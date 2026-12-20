@@ -18,7 +18,7 @@ void MappingMeshData(u_int *intpointer, u_int *vuvnprim, HeaderSection *hs);
 void MappingCoordinateData(u_int *intpointer, HeaderSection *hs);
 void MappingVertexList(VERTEXLIST *vli, PHEAD *ph);
 void SgMapRebuld(void *sgd_top);
-void SgMapUnit(void *sgd_top);
+void SgMapUnit(void *sgd_top, bool title_model = false);
 u_int* GetPrimitiveAddr(void *sgd_top, int num);
 u_int* GetStartPacketAddr(void *sgd_top, int num);
 u_int* GetEndPacketAddr(void *sgd_top, int num);

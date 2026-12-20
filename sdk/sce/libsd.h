@@ -71,6 +71,10 @@ extern s32 mVolR[2];
 int sceSdInit(int flag);
 void sceSdSetParam(u_short entry, u_short value);
 u_short sceSdGetParam(u_short entry);
+#if defined(__vita__) || defined(MIKUPAN_VITA_AUDIO)
+void MikuPan_SdSetVoicePosition(u_short voice, u_short left, u_short right, u_short pitch);
+void MikuPan_SdLatchVoiceControls(void);
+#endif
 void sceSdSetSwitch(u_short entry, u_int value);
 u_int sceSdGetSwitch(u_short entry);
 int sceSdVoiceTrans(short channel, u_short mode, void* m_addr, u_int s_addr, u_int size);

@@ -35,6 +35,11 @@
 
 MIKUPAN_NAMESPACE_BEGIN
 
+#ifdef __vita__
+void MikuPan_ScreenCopyPhaseBeginIg2(void);
+void MikuPan_ScreenCopyPhaseInvalidate(void);
+#endif
+
 G2D_LOAD_FLG g2d_load_flg = {0};
 
 static void gra2dSubLAST();
@@ -87,16 +92,72 @@ static void gra2dSubG1(int fl)
     EffectControl(fl);
 }
 
+#ifdef __vita__
+static int gra2dNeedsSharedIg2ScreenCopy(void)
+{
+    EFFECT_CONT *ecm = change_efbank != 0 ? efcntm : efcntm_cnt;
+    int deform_count = 0;
+    int aura_count = 0;
+    int i;
+
+    for (i = 0; i < 48; i++)
+    {
+        switch (ecm[i].dat.uc8[0])
+        {
+            case EF_PDEFORM:
+            case EF_ENEIN:
+                deform_count++;
+            break;
+            case EF_ENEFIRE:
+            case EF_ENEOUT:
+                aura_count++;
+            break;
+        }
+    }
+
+    return deform_count > 1 || (deform_count != 0 && aura_count != 0);
+}
+#endif
+
 static void gra2dSubG2(int fl)
 {
+#ifdef __vita__
+    const int share_screen_copy = !mikupan_hidden_game_tick && gra2dNeedsSharedIg2ScreenCopy();
+
+    if (share_screen_copy)
+    {
+        MikuPan_ScreenCopyPhaseBeginIg2();
+    }
+#endif
     EffectControl(fl);
+#ifdef __vita__
+    if (share_screen_copy)
+    {
+        MikuPan_ScreenCopyPhaseEnd();
+    }
+#endif
 }
 
 static void gra2dSubG3(int fl)
 {
+#ifdef __vita__
+    /* In normal combat PhotoMakeSave() is an immediate no-op. Once capture
+     * or review is active it can copy/draw full-screen state before IG31;
+     * that must never be hidden from the aura bridge. */
+    const int photo_bridge_risk = plyr_wrk.mode == PMODE_FINDER &&
+        (pic_save_flag != 0 ||
+         (photo_wrk.mode >= PHOTO_MODE_CNG_PHOTO &&
+          photo_wrk.mode < PHOTO_MODE_END));
+#endif
     MikuPan_VitaSectionBegin(MIKUPAN_VITA_SECT_PHOTO);
     PhotoMakeSave();
     MikuPan_VitaSectionEnd(MIKUPAN_VITA_SECT_PHOTO);
+#ifdef __vita__
+    if (photo_bridge_risk || pic_save_flag != 0)
+    {
+        MikuPan_ScreenCopyPhaseInvalidate();
+    }
+#endif
     /* The ghost aura (IG31) and the finder blur mask (InformationDispMain)
      * share one screen copy: see MikuPan_ScreenCopyPhaseBegin. */
     MikuPan_ScreenCopyPhaseBegin();

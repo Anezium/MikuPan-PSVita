@@ -82,7 +82,9 @@ static int compile_one(const char *name, shark_type type)
         {
             for (int i = 0; i < out->diagnosticCount; ++i)
             {
-                log_line("  diag[%d]: %s", out->diagnostics[i].level,
+                const SceShaccCgSourceLocation *loc = out->diagnostics[i].location;
+                log_line("  diag[%d] L%u:%u: %s", out->diagnostics[i].level,
+                         loc ? loc->lineNumber : 0u, loc ? loc->columnNumber : 0u,
                          out->diagnostics[i].message ? out->diagnostics[i].message : "(null)");
             }
         }
@@ -124,6 +126,9 @@ static const ShaderSpec kShaders[] = {
     {"sprite_alpha_f",       SHARK_FRAGMENT_SHADER},
     {"heat_haze_f",          SHARK_FRAGMENT_SHADER},
     {"finder_blur_f",        SHARK_FRAGMENT_SHADER},
+    {"finder_blur_prefilter_f", SHARK_FRAGMENT_SHADER},
+    {"finder_blur_composite_f", SHARK_FRAGMENT_SHADER},
+    {"finder_dither_boost_f",   SHARK_FRAGMENT_SHADER},
     {"untex_v",              SHARK_VERTEX_SHADER},
     {"untex_f",              SHARK_FRAGMENT_SHADER},
     {"bbox_v",               SHARK_VERTEX_SHADER},
@@ -145,7 +150,44 @@ static const ShaderSpec kShaders[] = {
     {"shadow_recv_v",        SHARK_VERTEX_SHADER},
     {"shadow_recv_f",        SHARK_FRAGMENT_SHADER},
     {"postprocess_fast_f",   SHARK_FRAGMENT_SHADER},
+    {"mesh_opaque_spot2_f",  SHARK_FRAGMENT_SHADER},
+    {"mesh_cutout_spot2_f",  SHARK_FRAGMENT_SHADER},
+    {"sprite_cutout_f",      SHARK_FRAGMENT_SHADER},
+    {"postprocess_negative_f", SHARK_FRAGMENT_SHADER},
+    {"postprocess_band_f",   SHARK_FRAGMENT_SHADER},
+    {"untex_positive_f", SHARK_FRAGMENT_SHADER},
+    {"postprocess_invert128_f", SHARK_FRAGMENT_SHADER},
+    {"heat_deform_color_f", SHARK_FRAGMENT_SHADER},
+    {"heat_particle_color_f", SHARK_FRAGMENT_SHADER},
+    {"heat_pair_f", SHARK_FRAGMENT_SHADER},
+    {"mesh_0x12_amb_v", SHARK_VERTEX_SHADER},
+    {"mesh_0x2_par_v", SHARK_VERTEX_SHADER},
+    {"mesh_0xA_par_v", SHARK_VERTEX_SHADER},
+    {"mesh_0x12_par_v", SHARK_VERTEX_SHADER},
+    {"mesh_0x2_parflat_v", SHARK_VERTEX_SHADER},
+    {"mesh_0xA_parflat_v", SHARK_VERTEX_SHADER},
+    {"mesh_0x12_parflat_v", SHARK_VERTEX_SHADER},
+    {"mesh_0x2_diff_v", SHARK_VERTEX_SHADER},
+    {"mesh_0xA_diff_v", SHARK_VERTEX_SHADER},
+    {"mesh_0x12_diff_v", SHARK_VERTEX_SHADER},
+    {"mesh_0x2_diffflat_v", SHARK_VERTEX_SHADER},
+    {"mesh_0xA_diffflat_v", SHARK_VERTEX_SHADER},
+    {"mesh_0x12_diffflat_v", SHARK_VERTEX_SHADER},
+    {"mesh_opaque_spot2du_f", SHARK_FRAGMENT_SHADER},
+    {"mesh_cutout_spot2du_f", SHARK_FRAGMENT_SHADER},
+    {"mesh_opaque_spot2su_f", SHARK_FRAGMENT_SHADER},
+    {"mesh_cutout_spot2su_f", SHARK_FRAGMENT_SHADER},
     {"postprocess_f",        SHARK_FRAGMENT_SHADER},
+    {"mesh_opaque_spot3du_f", SHARK_FRAGMENT_SHADER},
+    {"mesh_cutout_spot3du_f", SHARK_FRAGMENT_SHADER},
+    {"mesh_opaque_spot3su_f", SHARK_FRAGMENT_SHADER},
+    {"mesh_cutout_spot3su_f", SHARK_FRAGMENT_SHADER},
+    {"postprocess_grade_f",  SHARK_FRAGMENT_SHADER},
+    {"movie_yuv_f",          SHARK_FRAGMENT_SHADER},
+    {"mesh_0x2_skin_v",      SHARK_VERTEX_SHADER},
+    {"mesh_0xA_skin_v",      SHARK_VERTEX_SHADER},
+    {"mesh_0x2_skin_par_v",  SHARK_VERTEX_SHADER},
+    {"mesh_0xA_skin_par_v",  SHARK_VERTEX_SHADER},
 };
 
 int main(void)

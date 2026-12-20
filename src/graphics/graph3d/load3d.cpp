@@ -235,7 +235,7 @@ int RoomMdlLoadWait()
     {
         if (furn_addr_tbl[rlb->furn_id[i]] != NULL)
         {
-            SgMapUnit(furn_addr_tbl[rlb->furn_id[i]]);
+            SgMapUnit(furn_addr_tbl[rlb->furn_id[i]], true);
         }
     }
 
@@ -245,7 +245,7 @@ int RoomMdlLoadWait()
 
         if (door_addr_tbl[rlb->door_id[i]] != NULL)
         {
-            SgMapUnit(door_addr_tbl[rlb->door_id[i]]);
+            SgMapUnit(door_addr_tbl[rlb->door_id[i]], true);
         }
     }
 
@@ -445,10 +445,8 @@ void SetPreRenderR022(int flg)
     SgSetInfiniteLights(camera.zd, ilights, ilights[0].num);
     SgSetPointLights(plights, plights[0].num);
     SgSetSpotLights(slights, slights[0].num);
-    SgClearPreRender(room_addr_tbl[22].near_sgd, -1);
-    SgPreRender(room_addr_tbl[22].near_sgd, -1);
-    SgClearPreRender(room_addr_tbl[22].ss_sgd, -1);
-    SgPreRender(room_addr_tbl[22].ss_sgd, -1);
+    SgResetPreRender(room_addr_tbl[22].near_sgd);
+    SgResetPreRender(room_addr_tbl[22].ss_sgd);
 }
 
 static int LoadFDCheck(u_short id, char flg)

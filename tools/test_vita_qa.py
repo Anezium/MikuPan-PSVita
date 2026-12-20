@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Exercise the EU menu, shutter and damage paths with and without the QA flag."""
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+
+
+def snippets(src):
+    def block(path, start, end):
+        body = (src / path).read_text(encoding="utf-8")
+        i = body.index(start)
+        return body[i:body.index(end, i + len(start))]
+
+    plyr = "ingame/plyr/plyr_ctl.cpp"
+    yield block(plyr, "u_char charge_max_tbl[]", "float photo_dist_ratio[]")
+    yield block(plyr, "void ReqPlyrHPdown(", "void PlyrSpotLightOnChk(")
+    yield block(plyr, "u_short PhotoDmgChkSub(ENE_WRK *ew)\n{", "void PhotoPointSet(")
+    yield block(plyr, "u_short PhotoDmgChk()\n{", "u_short PhotoDmgChkSub(")
+    yield block(plyr, "void PlyrPhotoChk()\n{", "void EneFrameHitChk(")
+    yield block("ingame/enemy/ene_ctl.cpp", "u_char EneDmgChk(ENE_WRK *ew)\n{",
+                "u_char PlyrOutAreaChk(")
+    yield "#ifdef MIKUPAN_VITA_QA"
+    yield block("mikupan/ui/mikupan_rml_options.cpp",
+                "void AddPlaytestRows(", "#endif\n\nPage SpecialPage(")
+    yield "#endif"
+
+
+def main():
+    root = Path(__file__).resolve().parents[1]
+    src = root / "engine/MikuPan/src"
+    with tempfile.TemporaryDirectory(prefix="vita-qa-") as tmp:
+        directory = Path(tmp)
+        (directory / "playtest.inc").write_text("\n".join(snippets(src)), encoding="utf-8")
+        flags = shlex.split(os.environ.get("CXX", "c++"))
+        flags += ["-std=gnu++20", "-O1", "-fno-strict-aliasing", "-fsigned-char",
+                  "-fwrapv", "-UNDEBUG", "-DBUILD_EU_VERSION", "-I", src,
+                  "-I", src.parent / "sdk", "-I", directory]
+        if os.environ.get("MIKUPAN_SANITIZE"):
+            flags += ["-fsanitize=" + os.environ["MIKUPAN_SANITIZE"],
+                      "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
+        for private in (False, True):
+            out = directory / ("qa" if private else "public")
+            defs = ["-DMIKUPAN_VITA_QA=1"] if private else []
+            subprocess.run(flags + defs + [Path(__file__).with_suffix(".cpp"), "-o", out],
+                           check=True)
+            subprocess.run([out], cwd=directory, check=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -62,16 +62,39 @@ static void EneWriteUntexturedNdcVertex(float *dst, const float *ndc, u_char r, 
     dst[7] = 1.0f;
 }
 
-static void EneWriteTexturedNdcVertex(float *dst, float u, float v, const float *ndc, u_char r, u_char g, u_char b, u_char a)
+// Cache the original byte conversion once per rounding mode. The two
+// 17x17 passes otherwise call it 2,312 times per visible seal.
+static const float *EneGridColorScale()
+{
+#if defined(__vita__) && defined(__arm__)
+    static float table[256];
+    static unsigned int cached_mode = ~0U;
+    unsigned int fpscr;
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+    const unsigned int mode = fpscr & (3U << 22);
+    if (cached_mode != mode)
+    {
+        for (int c = 0; c < 256; ++c)
+            table[c] = MikuPan_ConvertScaleColor((u_char)c);
+        cached_mode = mode;
+    }
+    return table;
+#else
+    return nullptr;
+#endif
+}
+
+static void EneWriteTexturedNdcVertex(float *dst, float u, float v, const float *ndc, u_char r, u_char g, u_char b, u_char a,
+                                      const float *scale = nullptr)
 {
     dst[0] = u;
     dst[1] = v;
     dst[2] = 0.0f;
     dst[3] = 0.0f;
-    dst[4] = MikuPan_ConvertScaleColor(r);
-    dst[5] = MikuPan_ConvertScaleColor(g);
-    dst[6] = MikuPan_ConvertScaleColor(b);
-    dst[7] = MikuPan_ConvertScaleColor(a);
+    dst[4] = scale ? scale[r] : MikuPan_ConvertScaleColor(r);
+    dst[5] = scale ? scale[g] : MikuPan_ConvertScaleColor(g);
+    dst[6] = scale ? scale[b] : MikuPan_ConvertScaleColor(b);
+    dst[7] = scale ? scale[a] : MikuPan_ConvertScaleColor(a);
     dst[8] = ndc[0];
     dst[9] = ndc[1];
     dst[10] = ndc[2];
@@ -144,12 +167,15 @@ void SetETOCircleTexure(sceVu0FMATRIX wlm, DRAW_ENV *de, float w, float h, u_cha
         ppos[i][3] = 1.0f;
     }
 
+#ifndef __vita__
     sceVu0MulMatrix(slm, SgWSMtx, wlm);
     sceVu0RotTransPersN(ivec, slm, ppos, 4, 1);
 
+#endif
     sceVu0MulMatrix(fslm, SgWSMtx, wlm);
     sceVu0RotTransPersNF(fvec, fslm, ppos, 4, 1);
 
+#ifndef __vita__
     w = 0.0f;
 
     for (i = 0; i < 4; i++)
@@ -174,12 +200,19 @@ void SetETOCircleTexure(sceVu0FMATRIX wlm, DRAW_ENV *de, float w, float h, u_cha
         tt[i].fl32 = stq[i / 2] * 192.0f * tq[i].fl32 / 256.0f;
     }
 
+#endif
     w = (float) MikuPan_IsVisibleOnScreen(fvec);
 
     if (w == 0.0f)
     {
         tx0 = camdat[monochrome_mode + 12].tex0;
 
+#ifdef __vita__
+        float vertices[4][12];
+        for (i = 0; i < 4; ++i)
+            EneWriteTexturedNdcVertex(vertices[i], stq[i % 2], stq[i / 2], fvec[i], r, g, b, a);
+        MikuPan_RenderSprite3D((sceGsTex0 *)&tx0, &vertices[0][0]);
+#else
         Reserve2DPacket(0x1000);
 
         bak = ndpkt;
@@ -253,6 +286,7 @@ void SetETOCircleTexure(sceVu0FMATRIX wlm, DRAW_ENV *de, float w, float h, u_cha
         MikuPan_RenderSprite3D((sceGsTex0*)&tx0, buf);
 
         pbuf[bak].ui32[0] = ndpkt + DMAend - bak - 1;
+#endif
     }
 }
 
@@ -476,12 +510,15 @@ int SetCamFont(int no, int fl)
                 clip[j] = 0;
             }
 
+#ifndef __vita__
             tq[j][i].fl32 = 1.0f / ivec[j][i][3];
             ts[j][i].fl32 = tw[j] * tq[j][i].fl32 / 64.0f;
             tt[j][i].fl32 = th[j] * tq[j][i].fl32 / 64.0f;
+#endif
         }
     }
 
+#ifndef __vita__
     Reserve2DPacket(0x1000);
 
     bak = ndpkt;
@@ -543,6 +580,7 @@ int SetCamFont(int no, int fl)
     }
 
     pbuf[bak].ui32[0] = ndpkt + DMAend - bak - 1;
+#endif
 
     /* MikuPan GL render: draw the (up to two) font quads as 2D HUD overlays.
      * The pbuf packet above is legacy scratch and no longer reaches the GS. */
@@ -1709,9 +1747,9 @@ void RunCamSlow2(int o, float hrt, float rrt, u_int alp)
         ct->ncf[0][n][2] = rad * SgSinf((f * PI) / 180.0f);
         ct->ncf[0][n][3] = 1.0f;
 
-        ct->ncf[1][n][0] = rad * SgCosf((f * PI) / 180.0f);
+        ct->ncf[1][n][0] = ct->ncf[0][n][0];
         ct->ncf[1][n][1] = (vu0Rand() * -128.0f - 640.0f) * hrt - 60.0f;
-        ct->ncf[1][n][2] = rad * SgSinf((f * PI) / 180.0f);
+        ct->ncf[1][n][2] = ct->ncf[0][n][2];
         ct->ncf[1][n][3] = 1.0f;
     }
 
@@ -1765,6 +1803,7 @@ void RunCamSlow2(int o, float hrt, float rrt, u_int alp)
 
     ct = &camslow[o]; // HACK to fix stack reordering (??)
 
+#ifndef __vita__
     Reserve2DPacket(0x1000);
 
     bak = ndpkt;
@@ -1818,6 +1857,7 @@ void RunCamSlow2(int o, float hrt, float rrt, u_int alp)
     }
 
     pbuf[bak].ui32[0] = ndpkt + DMAend - bak - 1;
+#endif
 
     {
         sceVu0FVECTOR ndcf[2][33];
@@ -2640,6 +2680,7 @@ void SetSwordLineSub(void *pos, int num, u_char r1, u_char g1, u_char b1, u_char
 
     sceVu0RotTransPersN(ivec, SgWSMtx, (sceVu0FVECTOR *)pos, num * 2, 1);
 
+#ifndef __vita__
     for (i = 0; i < num * 2; i++)
     {
         uu[i] = ivec[i][0] - 0x6bc0;
@@ -2651,6 +2692,7 @@ void SetSwordLineSub(void *pos, int num, u_char r1, u_char g1, u_char b1, u_char
         uv[i] = SCE_GS_SET_UV(uu[i], vv[i]);
     }
 
+#endif
     for (i = 0; i < num * 2; i++)
     {
         clip[i] = 1;
@@ -2668,9 +2710,12 @@ void SetSwordLineSub(void *pos, int num, u_char r1, u_char g1, u_char b1, u_char
             clip[i] = 0;
         }
 
+#ifndef __vita__
         xyzf[i] = SCE_GS_SET_XYZF(ivec[i][0], ivec[i][1], ivec[i][2], 0);
+#endif
     }
 
+#ifndef __vita__
     Reserve2DPacket(0x1000);
 
     n = ndpkt;
@@ -2834,6 +2879,7 @@ void SetSwordLineSub(void *pos, int num, u_char r1, u_char g1, u_char b1, u_char
     }
 
     pbuf[n].ui32[0] = ndpkt + DMAend - n - 1;
+#endif
 
     {
         static float sword_tri[96 * 3][12];
@@ -2996,7 +3042,8 @@ int SetSpiritAway(int fl, float *tpos)
                 ct->rrotx[i] = vu0Rand() * PI2 - PI;
                 ct->rroty[i] = vu0Rand() * PI2 - PI;
                 ct->racc[i] = rac1 * vu0Rand() + rac2;
-                ct->rscl[i] = vu0Rand() * 250.0f + 60.0f;
+                // Preserve the original low byte for particle sizes above 255.
+                ct->rscl[i] = (u_char)(unsigned int)(vu0Rand() * 250.0f + 60.0f);
                 ct->rbrk[i] = vu0Rand() * 0.06f + rbre;
 
                 ralp[i] = 0.0f;
@@ -3144,8 +3191,7 @@ int SetNewEneOut(int flag, u_char eneno, u_char type, float *bpos, float sc)
     {
         flow[eneno] = 0;
         MikuPan_CaptureEnemyOutScreen(eneno);
-        LocalCopyLtoB2(0, (sys_wrk.count + 1 & 1) * 0x8c0);
-        LocalCopyLtoL((sys_wrk.count + 1 & 1) * 0x8c0, (sys_wrk.count & 1) * 0x8c0);
+        LocalCopyEffectFrame();
 
         return 2;
     }
@@ -3257,9 +3303,11 @@ int SetNewEneOut(int flag, u_char eneno, u_char type, float *bpos, float sc)
         vt[i][1] = wiy * ts - wff;
         vt[i][2] = 0.0f;
         vt[i][3] = 1.0f;
+    }
 
-        sceVu0RotTransPers(vtiw[i], slm, vt[i], 0);
-
+    sceVu0RotTransPersN(vtiw, slm, vt, vnumw*vnumh, 0);
+    for (i = 0; i < vnumw*vnumh; i++)
+    {
         tx2[i] = vtiw[i][0] - 0x6bf8;
         ty2[i] = vtiw[i][1] - 0x78f8;
 
@@ -3304,40 +3352,39 @@ int SetNewEneOut(int flag, u_char eneno, u_char type, float *bpos, float sc)
 
     if (1)
     {
-        float rr = r[eneno] * 1.2f;
+        const float rr = r[eneno] * 1.2f;
 
-        for (i = 0; i < vnumw*vnumh; i++)
+        // On the Vita, x*x + y*y rounds the same as y*y + x*x. A fused
+        // multiply-add can change that, so keep both evaluations elsewhere.
+        // Leave the border untwisted and retain both final rounding steps.
+#if defined(__vita__) && !defined(__ARM_FEATURE_FMA)
+        constexpr bool transpose_pairs = true;
+#else
+        constexpr bool transpose_pairs = false;
+#endif
+        ml = SgSqrtf(vt[0][0] * vt[0][0] + vt[0][1] * vt[0][1]);
+        for (wiy = 1; wiy < pnumh; ++wiy)
         {
-            wix = i % vnumh;
-            wiy = i / vnumh;
-
-            wfw = wix * ts - cntw;
-            wfh = wiy * ts - cnth;
-
-            lw = SgSqrtf(wfw * wfw + wfh * wfh);
-
-            if (i == 0)
+            for (wix = transpose_pairs ? wiy : 1; wix < pnumw; ++wix)
             {
-                ml = lw;
-            }
-
-            l = (ml - lw) / sscl[eneno];
-            l = l * l * 0.005f;
-
-            if (wix != 0 && wix != pnumw && wiy != 0 && wiy != pnumw)
-            {
+                i = wiy * vnumw + wix;
+                j = wix * vnumw + wiy;
+                wfw = wix * ts - cntw;
+                wfh = wiy * ts - cnth;
+                lw = SgSqrtf(wfw * wfw + wfh * wfh);
+                l = (ml - lw) / sscl[eneno];
+                l = l * l * 0.005f;
                 rad = (rr * l * PI) / 180.0f;
-
                 ss = SgSinf(rad);
                 cc = SgCosf(rad);
 
                 vt[i][0] = wfw * cc - wfh * ss + cntw - wff;
                 vt[i][1] = wfw * ss + wfh * cc + cnth - wff;
-            }
-            else
-            {
-                vt[i][0] = wix * ts - wff;
-                vt[i][1] = wiy * ts - wff;
+                if (transpose_pairs && i != j)
+                {
+                    vt[j][0] = wfh * cc - wfw * ss + cntw - wff;
+                    vt[j][1] = wfh * ss + wfw * cc + cnth - wff;
+                }
             }
         }
     }
@@ -3363,13 +3410,18 @@ int SetNewEneOut(int flag, u_char eneno, u_char type, float *bpos, float sc)
 
     if (clip == 0)
     {
+#ifndef __vita__
         sceVu0RotTransPersN(vtiw, slm, vt, vnumw*vnumh, 0);
+#endif
 
         if (stop_effects == 0)
         {
             LocalCopyBtoL(0, 0x1a40);
         }
 
+        // The native overlay and second GIF strip use the same fade.
+        l = (1.0f - 0.9f) < alp ? (1.0f - alp) / 0.9f : 1.0f;
+#ifndef __vita__
         Reserve2DPacket(0x1000);
 
         bak = ndpkt;
@@ -3468,8 +3520,6 @@ int SetNewEneOut(int flag, u_char eneno, u_char type, float *bpos, float sc)
             | SCE_GS_UV    << (4 * 4)
             | SCE_GS_XYZF2 << (4 * 5);
 
-        l = (1.0f - 0.9f) < alp ? (1.0f - alp) / 0.9f : 1.0f;
-
         for (i = 0; i < m; i++)
         {
             j = i + vnumh;
@@ -3507,91 +3557,37 @@ int SetNewEneOut(int flag, u_char eneno, u_char type, float *bpos, float sc)
         }
 
         pbuf[bak].ui32[0] = ndpkt + DMAend - bak - 1;
+#endif
 
         {
-            static float grid_tex[256 * 6][12];
-            static float grid_ovl[256 * 6][12];
+            static float grid_tex[17 * 17][12];
+            static float grid_ovl[17 * 17][12];
             sceVu0FVECTOR gndc[289];
             sceVu0FMATRIX slm_ndc;
-            int gx;
-            int gy;
-            int c;
-            int outn;
-            int use_capture_uv;
 
             sceVu0MulMatrix(slm_ndc, *(sceVu0FMATRIX *)MikuPan_GetWorldClipView(), wlm);
             sceVu0RotTransPersNF(gndc, slm_ndc, vt, vnumw * vnumh, 0);
 
-            outn = 0;
-            use_capture_uv = MikuPan_GetEnemyOutScreenCaptureTexture(eneno, NULL, NULL, NULL);
-
-            /* The original is a tristrip pairing each vertex with the one a row
-             * below (i, i+vnumw), restarted each row. Emit the equivalent quads
-             * (two triangles per cell); cull is disabled, so winding is free. */
-            for (gy = 0; gy < pnumh; gy++)
+            const int use_capture_uv = MikuPan_GetEnemyOutScreenCaptureTexture(eneno, NULL, NULL, NULL);
+            const float *scale = EneGridColorScale();
+            for (int g = 0; g < vnumw * vnumh; ++g)
             {
-                for (gx = 0; gx < pnumw; gx++)
-                {
-                    int tl = gy * vnumw + gx;
-                    int idx[6];
-
-                    idx[0] = tl;
-                    idx[1] = tl + 1;
-                    idx[2] = tl + vnumw;
-                    idx[3] = tl + 1;
-                    idx[4] = tl + vnumw + 1;
-                    idx[5] = tl + vnumw;
-
-                    for (c = 0; c < 6; c++)
-                    {
-                        int g = idx[c];
-                        float u = use_capture_uv ?
-                            src_uv[g][0] : (float)tx2[g] / (16.0f * 1024.0f);
-                        float v = use_capture_uv ?
-                            src_uv[g][1] : (float)ty2[g] / (16.0f * 256.0f);
-
-                        EneWriteTexturedNdcVertex(
-                            grid_tex[outn], u, v, gndc[g],
-                            0x80, 0x80, 0x80, (u_char)(alpha1[g] * fa));
-                        EneWriteTexturedNdcVertex(
-                            grid_ovl[outn], u, v, gndc[g],
-                            0xa0, 0xc0, 0xff, (u_char)(alpha1[g] * l * fa * 0.5f));
-                        outn++;
-                    }
-                }
+                const float u = use_capture_uv ? src_uv[g][0] : (float)tx2[g] / (16.0f * 1024.0f);
+                const float v = use_capture_uv ? src_uv[g][1] : (float)ty2[g] / (16.0f * 256.0f);
+                EneWriteTexturedNdcVertex(grid_tex[g], u, v, gndc[g],
+                                          0x80, 0x80, 0x80, (u_char)(alpha1[g] * fa), scale);
+                EneWriteTexturedNdcVertex(grid_ovl[g], u, v, gndc[g],
+                                          0xa0, 0xc0, 0xff, (u_char)(alpha1[g] * l * fa * 0.5f), scale);
             }
 
-            if (outn > 0)
-            {
-                u_long deform_tex0;
-                u_long overlay_tex0;
-
-                deform_tex0 = SCE_GS_SET_TEX0_1(0x1a40, 10, SCE_GS_PSMCT32, 10,
-                                                8, 0, SCE_GS_MODULATE, 0,
-                                                SCE_GS_PSMCT32, 0, 0, 1);
-
-                overlay_tex0 = SCE_GS_SET_TEX0_1(
-                    (sys_wrk.count + 1 & 1) * 0x8c0, 10, SCE_GS_PSMCT32, 10, 8,
-                    0, SCE_GS_MODULATE, 0, SCE_GS_PSMCT32, 0, 0, 1);
-
-                if (!MikuPan_RenderEnemyOutScreenCaptureTriangles(
-                        eneno, &grid_tex[0][0], outn, MIKUPAN_DEPTH_ALWAYS,
-                        MIKUPAN_GPU_BLEND_NORMAL))
-                {
-                    MikuPan_RenderTexturedTriangles3DWithState(
-                        (sceGsTex0*)&deform_tex0, &grid_tex[0][0], outn,
-                        MIKUPAN_DEPTH_ALWAYS, MIKUPAN_GPU_BLEND_NORMAL);
-                }
-
-                if (!MikuPan_RenderEnemyOutScreenCaptureTriangles(
-                        eneno, &grid_ovl[0][0], outn, MIKUPAN_DEPTH_ALWAYS,
-                        MIKUPAN_GPU_BLEND_NORMAL))
-                {
-                    MikuPan_RenderTexturedTriangles3DWithState(
-                        (sceGsTex0*)&overlay_tex0, &grid_ovl[0][0], outn,
-                        MIKUPAN_DEPTH_ALWAYS, MIKUPAN_GPU_BLEND_NORMAL);
-                }
-            }
+            u_long deform_tex0 = SCE_GS_SET_TEX0_1(0x1a40, 10, SCE_GS_PSMCT32, 10,
+                                                    8, 0, SCE_GS_MODULATE, 0,
+                                                    SCE_GS_PSMCT32, 0, 0, 1);
+            u_long overlay_tex0 = SCE_GS_SET_TEX0_1(
+                (sys_wrk.count + 1 & 1) * 0x8c0, 10, SCE_GS_PSMCT32, 10, 8,
+                0, SCE_GS_MODULATE, 0, SCE_GS_PSMCT32, 0, 0, 1);
+            MikuPan_RenderEnemyOutGrid(eneno, (sceGsTex0 *)&deform_tex0, grid_tex);
+            MikuPan_RenderEnemyOutGrid(eneno, (sceGsTex0 *)&overlay_tex0, grid_ovl);
         }
     }
 
@@ -4627,12 +4623,15 @@ void SetEneDmgEffect1_Sub2(int num)
                 clip[j] = 0;
             }
 
+#ifndef __vita__
             tq[j][i].fl32 = 1.0f / ivec[j][i][3];
             ts[j][i].fl32 = (tw[j] * tq[j][i].fl32) / szw[j];
             tt[j][i].fl32 = (th[j] * tq[j][i].fl32) / szh[j];
+#endif
         }
     }
 
+#ifndef __vita__
     Reserve2DPacket(0x1000);
 
     bak = ndpkt;
@@ -4694,6 +4693,7 @@ void SetEneDmgEffect1_Sub2(int num)
     }
 
     pbuf[bak].ui32[0] = ndpkt + DMAend - bak - 1;
+#endif
 
     /* MikuPan GL render: draw the visible billboard quads (enemy damage photo
      * + ring overlay). The pbuf packet above is legacy scratch. */

@@ -53,12 +53,24 @@
 #include <mikupan/av/mikupan_video_decoder_c.h>
 #include <mikupan/rendering/mikupan_gl_compat.h>
 #include <mikupan/rendering/mikupan_gpu.h>
+#include <mikupan/rendering/mikupan_pipeline.h>
 #include <mikupan/rendering/mikupan_renderer.h>
 #include <stdlib.h>
 
 #define MOVIE_DEBUG 1
 #define MOVIE_EARLY_RETURN_MOVIE 0
 #define MOVIE_EARLY_RETURN_INITMOV 0
+
+/*
+ * GPU YUV420p FMV path. The decoder hands over its three planar R8 planes,
+ * movie_yuv_f.gxp converts them, and the frame costs W*H*1.5 bytes of texture
+ * upload instead of W*H*4 plus an ~11.5 ms sws_scale pass on the CPU. Only the
+ * GXM backend can sample three R8 planes; every other build keeps the RGBA
+ * path below untouched.
+ */
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+#define MIKUPAN_MOVIE_YUV_GPU 1
+#endif
 
 #if MOVIE_DEBUG
 #define MDBG(fmt, ...) printf("[MOV] " fmt "\n", ##__VA_ARGS__)
@@ -212,6 +224,13 @@ typedef struct VideoDecoder
     double wallBase;
     double fps;
     int current_frame;
+    /// The YUV plane ring exists and movie_yuv_f is loaded.
+    int yuv_active;
+    /// The planes of the current frame live in `yuv_ids`; cleared whenever the
+    /// frame went through the RGBA fallback instead.
+    int yuv_frame;
+    /// Y, U and V texture ids of the ring slot uploaded this frame.
+    unsigned int yuv_ids[3];
 } VideoDecoder;
 
 typedef struct ReadBuffer
@@ -229,7 +248,8 @@ typedef struct AudioState
     int rate;
     int channels;
     uint8_t audio_buffer[16384];
-    size_t audio_queued;
+    uint64_t submitted;
+    bool clock_finished;
     int eof;
     u_int audio_revision;
 } AudioState;
@@ -527,7 +547,8 @@ static int beginMovPlayback(char *name)
     g_movie_playback.drain_safety = 100;
     g_movie_playback.have_any_frame = 0;
     g_movie_playback.frame_duration = 1.0 / fps;
-    g_movie_playback.start_time = now_sec();
+    // The stream stays unbound until the first frame is uploaded.
+    g_movie_playback.start_time = 0.0;
     g_movie_playback.tick = 0;
 
     return 1;
@@ -539,6 +560,17 @@ static double now_sec()
            / (double) SDL_GetPerformanceFrequency();
 }
 
+static void closeMovieAudio()
+{
+    if (g_audio_state.stream)
+        SDL_DestroyAudioStream(g_audio_state.stream);
+    if (g_audio_state.device)
+        SDL_CloseAudioDevice(g_audio_state.device);
+    if (g_audio_state.decoder)
+        mikupan_decoder_close(g_audio_state.decoder);
+    memset(&g_audio_state, 0, sizeof(g_audio_state));
+}
+
 static size_t audioQueuedBytes()
 {
     if (!g_audio_state.stream)
@@ -546,7 +578,14 @@ static size_t audioQueuedBytes()
         return 0;
     }
 
-    return SDL_GetAudioStreamQueued(g_audio_state.stream);
+    const int queued = SDL_GetAudioStreamQueued(g_audio_state.stream);
+    if (queued < 0)
+    {
+        info_log("SDL_GetAudioStreamQueued failed: %s", SDL_GetError());
+        closeMovieAudio();
+        return 0;
+    }
+    return (size_t)queued;
 }
 
 static size_t audioBytesForMs(int ms)
@@ -637,6 +676,11 @@ static void feedAudio(void)
     if (!mikupan_decoder_pump(g_audio_state.decoder, to_feed))
     {
         g_audio_state.eof = 1;
+        if (!SDL_FlushAudioStream(g_audio_state.stream))
+        {
+            info_log("SDL_FlushAudioStream failed: %s", SDL_GetError());
+            g_audio_state.clock_finished = true;
+        }
         return;
     }
 
@@ -647,13 +691,23 @@ static void feedAudio(void)
 
     if (n > 0)
     {
-        SDL_PutAudioStreamData(g_audio_state.stream,
-                               g_audio_state.audio_buffer,
-                               (int)n);
+        if (!SDL_PutAudioStreamData(g_audio_state.stream,
+                                    g_audio_state.audio_buffer, (int)n))
+        {
+            info_log("SDL_PutAudioStreamData failed: %s", SDL_GetError());
+            closeMovieAudio(); // Continue on the video clock without a PCM gap.
+            return;
+        }
+        g_audio_state.submitted += n;
     }
     else
     {
         g_audio_state.eof = 1;
+        if (!SDL_FlushAudioStream(g_audio_state.stream))
+        {
+            info_log("SDL_FlushAudioStream failed: %s", SDL_GetError());
+            g_audio_state.clock_finished = true;
+        }
     }
 }
 
@@ -692,28 +746,29 @@ void renderMovFrame(const MikuPan_TextureInfo *ti)
         g_mov_fade_frame++;
     }
 
+#if defined(MIKUPAN_MOVIE_YUV_GPU)
+    /*
+     * Same rect, fade ramp and draw state as the RGBA quad below; only the
+     * fragment program and the two extra plane bindings differ, so the
+     * letterbox and the subtitles drawn after it are unaffected.
+     */
+    if (g_vd.yuv_frame && g_vd.yuv_ids[0] && g_vd.yuv_ids[1] && g_vd.yuv_ids[2])
+    {
+        MikuPan_RenderMovieSprite(src, dst, level, level, level, 255,
+                                  (MikuPan_TextureInfo *) ti,
+                                  g_vd.yuv_ids[1], g_vd.yuv_ids[2]);
+        MikuPan_FlushTexturedSpriteBatch();
+        return;
+    }
+#endif
+
     MikuPan_RenderSprite(src, dst, level, level, level, 255,
                          (MikuPan_TextureInfo *) ti);
     MikuPan_FlushTexturedSpriteBatch();
 }
 
-static int stepMovPlayback(void)
+static void presentMovFrame()
 {
-    if (!g_movie_playback.active)
-    {
-        return 0;
-    }
-
-    movVblankPad();
-    applyMovieAudioGain();
-
-    if (START_PRESSED() != 0
-        && g_movie_playback.tick >= 31
-        && movie_wrk.play_event_sta != 7)
-    {
-        return 0;
-    }
-
 #ifdef BUILD_EU_VERSION
     /// Subtitles and vibrations are timed in 60 Hz frames, and 50 Hz mode
     /// plays 50 Hz movies. SetMovieSubtitles() scales from 50 Hz by itself.
@@ -738,6 +793,74 @@ static int stepMovPlayback(void)
 #else
     SceneSetVibrate(movie_wrk.play_event_no, g_vd.current_frame);
 #endif
+    renderMovFrame(g_vd.ti);
+}
+
+static void startMovClock()
+{
+    if (g_audio_state.stream &&
+        (!SDL_BindAudioStream(g_audio_state.device, g_audio_state.stream) ||
+         !SDL_ResumeAudioDevice(g_audio_state.device)))
+    {
+        info_log("Movie audio start failed: %s", SDL_GetError());
+        closeMovieAudio();
+    }
+    g_movie_playback.start_time = now_sec();
+}
+
+static double movieFrameWait(double now)
+{
+    if (!g_movie_playback.have_any_frame)
+        return 0.0;
+
+    const double next = g_movie_playback.tick * g_movie_playback.frame_duration;
+    double elapsed = now - g_movie_playback.start_time;
+    if (g_audio_state.stream && !g_audio_state.clock_finished)
+    {
+        const size_t queued = audioQueuedBytes();
+        const size_t bytes_per_second = audioBytesForMs(1000);
+        if (bytes_per_second && queued <= g_audio_state.submitted)
+        {
+            // SDL reports input PCM bytes. The mixer can drain at most the
+            // preloaded audio during a stall. Follow that progress, including
+            // a paused device, allowing for normal mixer block granularity.
+            const double played = (double)(g_audio_state.submitted - queued) / bytes_per_second;
+            if (elapsed - played > 0.060 || played - elapsed > 0.060)
+            {
+                elapsed = played;
+                g_movie_playback.start_time = now - elapsed;
+            }
+            if (g_audio_state.eof && !queued)
+                g_audio_state.clock_finished = true;
+            return next - elapsed;
+        }
+    }
+
+    // Silent movie, audio failure or video tail after the last PCM sample.
+    if (next - elapsed > 0.5 || next - elapsed < -1.0)
+    {
+        g_movie_playback.start_time = now - next;
+        return 0.0;
+    }
+    return next - elapsed;
+}
+
+static int stepMovPlayback(void)
+{
+    if (!g_movie_playback.active)
+    {
+        return 0;
+    }
+
+    movVblankPad();
+    applyMovieAudioGain();
+
+    if (START_PRESSED() != 0
+        && g_movie_playback.tick >= 31
+        && movie_wrk.play_event_sta != 7)
+    {
+        return 0;
+    }
 
     /*
      * End-of-video path:
@@ -749,11 +872,11 @@ static int stepMovPlayback(void)
     {
         if (g_movie_playback.have_any_frame)
         {
-            renderMovFrame(g_vd.ti);
+            presentMovFrame();
         }
 
         if (g_audio_state.stream
-            && SDL_GetAudioStreamQueued(g_audio_state.stream) > 0
+            && audioQueuedBytes() > 0
             && g_movie_playback.drain_safety-- > 0)
         {
             return 1;
@@ -762,32 +885,7 @@ static int stepMovPlayback(void)
         return 0;
     }
 
-    double t = now_sec();
-
-    double target_time =
-        g_movie_playback.start_time
-        + (double)g_movie_playback.tick * g_movie_playback.frame_duration;
-
-    double wait = target_time - t;
-
-    /*
-     * If the presentation clock somehow gets too far ahead,
-     * rebase it around the current decoded movie position.
-     *
-     * Do not reset tick unless the MPEG stream is also rewound.
-     */
-    if (wait > 0.5)
-    {
-        g_movie_playback.start_time =
-            t - (double)g_movie_playback.tick * g_movie_playback.frame_duration;
-
-        target_time =
-            g_movie_playback.start_time
-            + (double)g_movie_playback.tick * g_movie_playback.frame_duration;
-
-        wait = target_time - t;
-    }
-
+    double wait = movieFrameWait(now_sec());
     int decoded_frames = 0;
 
     /*
@@ -825,13 +923,11 @@ static int stepMovPlayback(void)
         g_movie_playback.tick++;
         decoded_frames++;
 
-        t = now_sec();
+        if (g_movie_playback.tick == 1)
+            break;
 
-        target_time =
-            g_movie_playback.start_time
-            + (double)g_movie_playback.tick * g_movie_playback.frame_duration;
-
-        wait = target_time - t;
+        if (decoded_frames < max_decode_frames)
+            wait = movieFrameWait(now_sec());
     }
 
     if (decoded_frames > 0 && uploadMovFrame(&g_vd, &g_rb) < 0)
@@ -839,19 +935,12 @@ static int stepMovPlayback(void)
         return 0;
     }
 
-    /*
-     * If we are very late, do not try to decode an enormous backlog.
-     * Rebase the movie clock to the current decoded frame.
-     */
-    if (wait < -1.0)
-    {
-        g_movie_playback.start_time =
-            t - (double)g_movie_playback.tick * g_movie_playback.frame_duration;
-    }
+    if (decoded_frames && g_movie_playback.tick == 1)
+        startMovClock();
 
     if (g_movie_playback.have_any_frame)
     {
-        renderMovFrame(g_vd.ti);
+        presentMovFrame();
     }
 
     /*
@@ -887,7 +976,9 @@ void switchThread()
 
 static int readMpeg(VideoDecoder *vd, ReadBuffer *rb)
 {
-    if (!vd || !vd->mov || !vd->tex || !rb)
+    /* The RGBA texture only exists on the fallback path; the YUV ring replaces
+     * it when it is active. */
+    if (!vd || !vd->mov || (!vd->tex && !vd->yuv_active) || !rb)
     {
         return -1;
     }
@@ -924,13 +1015,96 @@ static int readMpeg(VideoDecoder *vd, ReadBuffer *rb)
     return 1;
 }
 
+#ifdef MIKUPAN_MOVIE_YUV_GPU
 /*
- * Converts the newest decoded frame to RGBA and uploads it. Called once per
- * presented frame, after any catch-up decoding, so frames that are decoded
- * only to keep up with the clock skip the conversion and the upload.
+ * Creates the RGBA texture lazily. The YUV path never needs it, so it is only
+ * paid for when a frame cannot be sampled as planes and the movie has to fall
+ * back mid-playback.
+ */
+static int ensureMovRgbaTexture(VideoDecoder *vd)
+{
+    if (vd->tex)
+    {
+        return 1;
+    }
+
+    vd->tex = MikuPan_GPUCreateTextureRGBA8(vd->w, vd->h, NULL, vd->w * 4, 0, 0);
+
+    if (!vd->tex)
+    {
+        return 0;
+    }
+
+    info_log("[VIDEO] RGBA fallback texture %dx%d", vd->w, vd->h);
+    return 1;
+}
+#endif
+
+/*
+ * Hands the newest decoded frame to the GPU. The YUV path uploads the three
+ * planes as they are decoded, the RGBA path converts them with sws_scale
+ * first. Called once per presented frame, after any catch-up decoding, so
+ * frames that are decoded only to keep up with the clock skip both.
  */
 static int uploadMovFrame(VideoDecoder *vd, ReadBuffer *rb)
 {
+#ifdef MIKUPAN_MOVIE_YUV_GPU
+    if (vd->yuv_active)
+    {
+        MovVidYuvFrame yuvFrame;
+
+        if (movvid_yuv_frame(vd->mov, &yuvFrame))
+        {
+            unsigned int ids[3] = {0, 0, 0};
+
+            if (MikuPan_VitaGpuMovieYuvUploadFrame(yuvFrame.plane[0],
+                                                   yuvFrame.stride[0],
+                                                   yuvFrame.plane[1],
+                                                   yuvFrame.stride[1],
+                                                   yuvFrame.plane[2],
+                                                   yuvFrame.stride[2], ids))
+            {
+                movvid_yuv_consumed(vd->mov);
+
+                MikuPan_VitaGpuMovieYuvSetColorimetry(yuvFrame.full_range,
+                                                      yuvFrame.bt709);
+
+                vd->yuv_ids[0] = ids[0];
+                vd->yuv_ids[1] = ids[1];
+                vd->yuv_ids[2] = ids[2];
+
+                /* The ring rotates once per uploaded frame, so ti carries the
+                 * luma plane that is actually bound now. */
+                vd->ti->id = ids[0];
+                vd->ti->width = yuvFrame.width;
+                vd->ti->height = yuvFrame.height;
+                vd->yuv_frame = 1;
+
+                rb->rgba = NULL;
+                rb->strideBytes = 0;
+
+                return 1;
+            }
+
+            /* A plane that cannot be sampled flips this movie back to RGBA for
+             * good: mixed paths per frame would only hide a real fault. */
+            info_log("[VIDEO] YUV plane upload failed, using the RGBA path");
+            vd->yuv_active = 0;
+            MikuPan_VitaGpuMovieYuvDestroyRing();
+
+            if (!ensureMovRgbaTexture(vd))
+            {
+                return -1;
+            }
+        }
+        else if (!ensureMovRgbaTexture(vd))
+        {
+            info_log("[VIDEO] no YUV planes and no RGBA fallback texture");
+            return -1;
+        }
+    }
+#endif
+
     int strideBytes = 0;
     const unsigned char *rgba = movvid_rgba_ptr(vd->mov, &strideBytes);
 
@@ -949,6 +1123,12 @@ static int uploadMovFrame(VideoDecoder *vd, ReadBuffer *rb)
 #else
     MikuPan_GPUUploadTextureRGBA8(vd->tex, vd->w, vd->h, rgba, strideBytes);
 #endif
+
+    /* This frame is drawn from the RGBA texture, not from the plane ring. */
+    vd->ti->id = vd->tex;
+    vd->ti->width = vd->w;
+    vd->ti->height = vd->h;
+    vd->yuv_frame = 0;
 
     return 1;
 }
@@ -1156,12 +1336,9 @@ void initMov(char *bsfilename)
                 }
                 else
                 {
-                    SDL_BindAudioStream(g_audio_state.device,
-                                        g_audio_state.stream);
                     applyMovieAudioGain();
-                    SDL_ResumeAudioDevice(g_audio_state.device);
 
-                    for (int i = 0; i < 8; i++)
+                    for (int i = 0; i < 8 && g_audio_state.stream; i++)
                     {
                         feedAudio();
                         if (audioQueuedBytes() >= audioLowWater())
@@ -1174,13 +1351,40 @@ void initMov(char *bsfilename)
         }
     }
 
-    g_vd.tex = MikuPan_GPUCreateTextureRGBA8(
-        g_vd.w, g_vd.h, NULL, g_vd.w * 4, 0, 0);
+#ifdef MIKUPAN_MOVIE_YUV_GPU
+    /*
+     * Vita: keep the frame planar. W*H*1.5 bytes of R8 planes replace the
+     * W*H*4 RGBA upload and drop the sws_scale pass entirely. The ring is
+     * created once per movie and reuses its slots round robin.
+     */
+    g_vd.yuv_active = MikuPan_VitaGpuMovieYuvCreateRing(g_vd.w, g_vd.h);
+    g_vd.yuv_frame = 0;
+    g_vd.yuv_ids[0] = 0;
+    g_vd.yuv_ids[1] = 0;
+    g_vd.yuv_ids[2] = 0;
+
+    if (!g_vd.yuv_active)
+    {
+        info_log("[VIDEO] movie_yuv_f unavailable, using the RGBA path");
+    }
+#endif
+
+    if (!g_vd.yuv_active)
+    {
+        g_vd.tex = MikuPan_GPUCreateTextureRGBA8(
+            g_vd.w, g_vd.h, NULL, g_vd.w * 4, 0, 0);
+    }
 
     g_vd.ti = (MikuPan_TextureInfo *) malloc(sizeof(MikuPan_TextureInfo));
     g_vd.ti->id = g_vd.tex;
     g_vd.ti->width = g_vd.w;
     g_vd.ti->height = g_vd.h;
+
+    if (!g_vd.tex && !g_vd.yuv_active)
+    {
+        info_log("[VIDEO] no movie texture path available for %dx%d", g_vd.w,
+                 g_vd.h);
+    }
 
     g_vd.started = 0;
     g_vd.wallBase = 0.0;
@@ -1196,6 +1400,15 @@ static void termMov()
         MikuPan_GPUReleaseTexture(g_vd.tex);
         g_vd.tex = 0;
     }
+#ifdef MIKUPAN_MOVIE_YUV_GPU
+    MikuPan_VitaGpuMovieYuvDestroyRing();
+    MikuPan_ResetGLBindCache();
+#endif
+    g_vd.yuv_active = 0;
+    g_vd.yuv_frame = 0;
+    g_vd.yuv_ids[0] = 0;
+    g_vd.yuv_ids[1] = 0;
+    g_vd.yuv_ids[2] = 0;
     if (g_vd.ti)
     {
         free(g_vd.ti);
@@ -1208,25 +1421,7 @@ static void termMov()
     }
     g_vd.w = g_vd.h = 0;
 
-    if (g_audio_state.stream)
-    {
-        SDL_DestroyAudioStream(g_audio_state.stream);
-        g_audio_state.stream = NULL;
-    }
-
-    if (g_audio_state.device)
-    {
-        SDL_CloseAudioDevice(g_audio_state.device);
-        g_audio_state.device = 0;
-    }
-
-    if (g_audio_state.decoder)
-    {
-        mikupan_decoder_close(g_audio_state.decoder);
-        g_audio_state.decoder = NULL;
-    }
-
-    memset(&g_audio_state, 0, sizeof(g_audio_state));
+    closeMovieAudio();
 }
 
 void defMain(void)

@@ -2,6 +2,7 @@
 #ifdef BUILD_EU_VERSION
 
 #include "common.h"
+#include "enums.h"
 #include "typedefs.h"
 #include "subtitles.h"
 #include "subtitles_timing.h"
@@ -613,6 +614,12 @@ void SetMovieSubtitles(int no, u_int mframe, bool japanese_source)
                            japanese_source ? kJapaneseMovieSubtitleSource : kEuSubtitleSource);
 }
 
+static bool IsSubtitleSpace(const u_char *str)
+{
+    // The EU banks use one space followed by the game string terminator.
+    return str && str[0] == 0x00 && str[1] == 0xff;
+}
+
 static void SetSubtitlesFromSource(int type, int no, u_int mframe, int source)
 {
 	int i;
@@ -674,12 +681,26 @@ static void SetSubtitlesFromSource(int type, int no, u_int mframe, int source)
         stlp = stdp->list[i];
 
         const auto japanese = FindJapaneseSubtitleTrack(type, no, source);
+        // Spanish and Italian combine the first two phrases in message
+        // 199. Their question is in 200 instead of 201. Keep three cues
+        // for text packs that supply a separate line in the third slot.
+        const bool merged = stlp == subtitles_mafuyu_1 && japanese.size() == 3 &&
+            (sys_wrk.language == LANG_SPANISH || sys_wrk.language == LANG_ITALIEN) &&
+            IsSubtitleSpace((const u_char *)GetIngameMSGAddr(53, 201));
         u_int japanese_end = 0;
-        i = 0;
-        while (stlp[i].mesno != -1)
+        for (i = 0; stlp[i].mesno != -1 && (!merged || i < 2); ++i)
         {
             stp = &stlp[i];
-            const auto window = GetSubtitleTimingWindow(japanese, i, {stp->in, stp->out});
+            auto window = GetSubtitleTimingWindow(japanese, i, {stp->in, stp->out});
+            if (merged)
+            {
+                const auto next = GetSubtitleTimingWindow(
+                    japanese, i + 1, {stlp[i + 1].in, stlp[i + 1].out});
+                if (i == 0)
+                    window.out = next.out;
+                else
+                    window = next;
+            }
             if (!japanese.empty())
             {
                 // A confidence-filtered track can retain later EU window ends.
@@ -724,6 +745,17 @@ static void SetSubtitlesFromSource(int type, int no, u_int mframe, int source)
                 ds.alpha = subtitles_sys.alp;
                 ds.str = (u_char *)GetIngameMSGAddr(53, stp->mesno);
                 if (ds.str == nullptr) continue;
+                if (sys_wrk.language == LANG_SPANISH && stp->mesno == 229 &&
+                    !japanese.empty() && IsSubtitleSpace(ds.str))
+                {
+                    // The Spanish disc left this ghost's line empty.
+                    // “¡Juega conmigo!” in the EU font encoding.
+                    static u_char play[] = {
+                        0x64, 0x0a, 0x2f, 0x1f, 0x21, 0x1b, 0x00, 0x1d,
+                        0x29, 0x28, 0x27, 0x23, 0x21, 0x29, 0x97, 0xff
+                    };
+                    ds.str = play;
+                }
                 ds.pri = stdp->pri;
 
                 if (stp->attr & 0x400)
@@ -770,8 +802,6 @@ static void SetSubtitlesFromSource(int type, int no, u_int mframe, int source)
                 subtitles_sys.run = 1;
                 pass = 1;
             }
-
-            i++;
         }
 
         if (i > 0 && (japanese.empty() ? stlp[i - 1].out : japanese_end) <= frame &&

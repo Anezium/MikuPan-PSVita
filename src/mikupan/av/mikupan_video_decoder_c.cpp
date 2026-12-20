@@ -82,6 +82,41 @@ const unsigned char* movvid_rgba_ptr(MovVidHandle h, int* strideBytes)
     return f->data[0];
 }
 
+int movvid_yuv_frame(MovVidHandle h, MovVidYuvFrame* out)
+{
+    if (!h || !out || !h->dec.yuvReady)
+    {
+        return 0;
+    }
+
+    const VideoDecoder& dec = h->dec;
+
+    out->plane[0] = dec.yuvPlanes[0];
+    out->plane[1] = dec.yuvPlanes[1];
+    out->plane[2] = dec.yuvPlanes[2];
+    out->stride[0] = dec.yuvStrides[0];
+    out->stride[1] = dec.yuvStrides[1];
+    out->stride[2] = dec.yuvStrides[2];
+    out->width = dec.yuvWidth;
+    out->height = dec.yuvHeight;
+    out->full_range = dec.yuvFullRange;
+    out->bt709 = dec.yuvBt709;
+
+    return 1;
+}
+
+void movvid_yuv_consumed(MovVidHandle h)
+{
+    if (!h)
+    {
+        return;
+    }
+
+    /// No sws_scale for this frame: the planes are already on the GPU.
+    h->dec.rgbaPending = false;
+    h->dec.yuvReady = false;
+}
+
 int movvid_w(MovVidHandle h)
 {
     if (!h)

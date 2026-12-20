@@ -330,6 +330,27 @@ bool DecodeTim2Texture(const Tim2Picture& image, const Tim2Picture& clut,
     const int w = std::min(image.width, tex_w);
     const int h = std::min(image.height, tex_h);
 
+    // A complete 16x16 CLUT covers all PSMT8 indices. An exact image
+    // needs no zero fill, and power-of-two widths >= 4 have no tail.
+    if (t.psm == kPsmT8 && clut.clut_colors >= 256 && tex_w >= 4
+        && image.width == tex_w && image.height == tex_h)
+    {
+        const uint8_t* src = image.image;
+        const size_t count = (size_t)tex_w * tex_h;
+        for (size_t i = 0; i < count; i += 4)
+        {
+            const unsigned i0 = src[i];
+            const unsigned i1 = src[i + 1];
+            const unsigned i2 = src[i + 2];
+            const unsigned i3 = src[i + 3];
+            std::memcpy(out + i * 4, entries[i0], 4);
+            std::memcpy(out + i * 4 + 4, entries[i1], 4);
+            std::memcpy(out + i * 4 + 8, entries[i2], 4);
+            std::memcpy(out + i * 4 + 12, entries[i3], 4);
+        }
+        return true;
+    }
+
     std::memset(out, 0, (size_t)tex_w * tex_h * 4);
 
     for (int y = 0; y < h; y++)

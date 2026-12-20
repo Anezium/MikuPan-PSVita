@@ -1591,30 +1591,28 @@ void EJob021(MOVE_BOX *mb)
     mb->pos_no = 0;
 }
 
+// Commands 0x22 and 0x23 share a packed nine-byte payload. The two
+// durations begin at offsets 3 and 5, with no alignment requirement.
+static int ReadFadeDuration(MOVE_BOX *mb)
+{
+    const u_char *p = mb->comm_add.pu8;
+    mb->comm_add.pu8 += 9;
+    return (p[3] | (p[4] << 8)) + (p[5] | (p[6] << 8));
+}
+
 void EJob022(MOVE_BOX *mb)
 {
     u_char no;
     static sceVu0FVECTOR ep[3];
     static float fade[3];
     static float rate[3];
-    u_short var0;
-    u_short var1;
-    u_char unused1;
-    u_char unused2;
-    u_char unused3;
 
     no = mb->idx;
 
     switch (mb->pos_no)
     {
     case 0:
-        unused1 = *mb->comm_add.pu8++;
-        unused2 = *mb->comm_add.pu16++;
-
-        var0 = mb->comm_add.pu8[0] + (mb->comm_add.pu8[1] << 8); mb->comm_add.pu16++;
-        var1 = mb->comm_add.pu8[0] + (mb->comm_add.pu8[1] << 8); mb->comm_add.pu16++;
-
-        unused3 = *mb->comm_add.pu16++;
+        mb->loop = ReadFadeDuration(mb);
 
         ep[no][0] = ene_wrk[no].bep[0];
         ep[no][1] = ene_wrk[no].bep[1];
@@ -1622,8 +1620,6 @@ void EJob022(MOVE_BOX *mb)
         ep[no][3] = ene_wrk[no].bep[3];
 
         ene_wrk[no].sta |= 0x2000000;
-
-        mb->loop = var0 + var1;
 
         fade[no] = ene_wrk[no].tr_rate / (float)mb->loop;
         rate[no] = ene_wrk[no].tr_rate;
@@ -1654,29 +1650,17 @@ void EJob022(MOVE_BOX *mb)
 void EJob023(MOVE_BOX *mb)
 {
     static sceVu0FVECTOR ep[3];
-    u_short var0;
-    u_short var1;
-    u_char unused1;
-    u_char unused2;
-    u_char unused3;
 
     switch (mb->pos_no)
     {
     case 0:
-        unused1 = *mb->comm_add.pu8++;
-        unused2 = *mb->comm_add.pu16++;
-
-        var0 = mb->comm_add.pu8[0] + (mb->comm_add.pu8[1] << 8); mb->comm_add.pu16++;
-        var1 = mb->comm_add.pu8[0] + (mb->comm_add.pu8[1] << 8); mb->comm_add.pu16++;
-
-        unused3 = *mb->comm_add.pu16++;
+        mb->wait_time = ReadFadeDuration(mb);
 
         ep[mb->idx][0] = ene_wrk[mb->idx].bep[0];
         ep[mb->idx][1] = ene_wrk[mb->idx].bep[1];
         ep[mb->idx][2] = ene_wrk[mb->idx].bep[2];
         ep[mb->idx][3] = ene_wrk[mb->idx].bep[3];
 
-        mb->wait_time = var0 + var1;
         mb->pos_no++;
     break;
     case 1:

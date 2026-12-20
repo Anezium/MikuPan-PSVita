@@ -1,0 +1,18 @@
+half4 main(float2 uv : TEXCOORD0,
+           uniform sampler2D uTexture,
+           uniform float4 uTextureSize)
+{
+    // Same 3x3 kernel and radius in source pixels as the full-res blur.
+    // Evaluate it on the smaller output lattice, with bilinear input samples.
+    float2 s = 6.0f / uTextureSize.xy;
+    half3 rgb = (half3)tex2D(uTexture, uv).rgb * 0.25h;
+    rgb += (half3)tex2D(uTexture, uv + float2( s.x, 0)).rgb * 0.125h;
+    rgb += (half3)tex2D(uTexture, uv + float2(-s.x, 0)).rgb * 0.125h;
+    rgb += (half3)tex2D(uTexture, uv + float2(0,  s.y)).rgb * 0.125h;
+    rgb += (half3)tex2D(uTexture, uv + float2(0, -s.y)).rgb * 0.125h;
+    rgb += (half3)tex2D(uTexture, uv + float2( s.x,  s.y)).rgb * 0.0625h;
+    rgb += (half3)tex2D(uTexture, uv + float2(-s.x,  s.y)).rgb * 0.0625h;
+    rgb += (half3)tex2D(uTexture, uv + float2( s.x, -s.y)).rgb * 0.0625h;
+    rgb += (half3)tex2D(uTexture, uv + float2(-s.x, -s.y)).rgb * 0.0625h;
+    return half4(rgb, 1);
+}

@@ -1,4 +1,11 @@
+#ifdef __vita__
+#include "graphics/graph3d/sg_lightpool.h"
+#endif
 #include "vita_diag.h"
+#include "vita_livearea.h"
+#ifdef MIKUPAN_VITA_UPDATER
+#include "../update/update.h"
+#endif
 #include "vita_autotest.h"
 #include "power_cb.h"
 #include "ffmpeg_probe.h"
@@ -438,7 +445,7 @@ static void SetVitaStartupPath(char (&path)[N], const char *fallback)
 extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frames);
 extern "C" void MikuPan_GxmLogHeaps(const char *tag);
 extern "C" unsigned int MikuPan_GxmTakeLateFlips(void);
-extern "C" void MikuPan_GxmStartTraceGpu(void);
+extern "C" void MikuPan_GxmStartTraceGpu(int scene_markers);
 #endif
 extern "C" void MikuPan_VitaSectionStatsConsume(char *out, size_t out_sz, int frames);
 
@@ -461,6 +468,7 @@ int main(int argc, char **argv)
 
     MikuPan_DiagInit();
     MikuPan_DiagMarker("main_entry");
+    VitaLiveArea::Refresh();
 
     MikuPan_StartupConfig cfg;
     MikuPan_DiagLoadStartupConfig(&cfg, argc, argv);
@@ -609,13 +617,18 @@ int main(int argc, char **argv)
             const uint64_t perf_freq = SDL_GetPerformanceFrequency();
 #if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
             const bool trace_enabled = cfg.frame_trace || MikuPan_AutotestWantsTrace();
-            const bool trace_ok = trace_enabled && MikuPan_TraceInit(perf_freq);
+            const bool trace_ok = trace_enabled && MikuPan_TraceInit(perf_freq, cfg.gpu_scene_markers);
             if (trace_ok)
-                MikuPan_GxmStartTraceGpu();
+                MikuPan_GxmStartTraceGpu(cfg.gpu_scene_markers);
             else if (trace_enabled)
                 MikuPan_DiagLog("frametrace allocation failed");
+            else if (cfg.gpu_scene_markers)
+                MikuPan_DiagLog("gpu_scene_markers inactive without frame tracing");
 #endif
             MikuPan_DiagStartDeferred();
+#ifdef MIKUPAN_VITA_UPDATER
+            VitaUpdate::start();
+#endif
             uint32_t seen_resume_epoch = MikuPan_PowerGetResumeEpoch();
             uint64_t win_start_ticks = SDL_GetPerformanceCounter();
             uint64_t win_work_us = 0;
@@ -714,6 +727,10 @@ int main(int argc, char **argv)
                 if (rc != SDL_APP_CONTINUE)
                     break;
                 rc = engine.iterate(state);
+#ifdef MIKUPAN_VITA_UPDATER
+                if (rc == SDL_APP_CONTINUE)
+                    VitaUpdate::poll();
+#endif
                 MikuPan_AutotestFrame();
                 const uint64_t t1 = SDL_GetPerformanceCounter();
 
@@ -774,6 +791,9 @@ int main(int argc, char **argv)
                 if (rc != SDL_APP_CONTINUE)
                     break;
             }
+#ifdef MIKUPAN_VITA_UPDATER
+            VitaUpdate::shutdown();
+#endif
             MikuPan_DiagStopDeferred();
             LogTimingSummary("work_all", work_us, 0);
             LogTimingSummary("wall_all", wall_us, 0);
@@ -920,6 +940,9 @@ int main(int argc, char **argv)
         SDL_DestroyWindow(window);
     SDL_Quit();
 
+#ifdef __vita__
+    MikuPanLightPool::Stop();
+#endif
     MikuPan_DiagMarker("exit");
     MikuPan_PowerShutdown();
     MikuPan_DiagShutdown();

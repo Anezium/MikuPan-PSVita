@@ -214,12 +214,22 @@ static void MikuPan_RmlTitleUpdateBuildInfo(void)
     }
 
     char buffer[512];
+#ifdef MIKUPAN_VITA_PORT_VERSION
+    // Keep each link below its credit in the lower-left title block.
+    std::snprintf(buffer, sizeof(buffer),
+                  "MikuPan Build %s<br/>"
+                  "https://github.com/Mikompilation/MikuPan<br/>"
+                  "PSVita Port by Anezium v%s Beta<br/>"
+                  "https://github.com/Anezium/MikuPan-PSVita",
+                  MIKUPAN_BUILD_DATE, MIKUPAN_VITA_PORT_VERSION);
+#else
     std::snprintf(buffer,
                   sizeof(buffer),
                   "MikuPan Build: %s<br/>Version: %s (%s)<br/>https://github.com/Mikompilation/MikuPan",
                   MIKUPAN_BUILD_DATE,
                   MIKUPAN_GIT_DESCRIBE,
                   MIKUPAN_GIT_COMMIT);
+#endif
     g_title.build_info->SetInnerRML(buffer);
 }
 

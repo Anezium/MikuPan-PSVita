@@ -267,7 +267,18 @@ void EffectSubMarkLiveFramebufferCopy(int addr)
     EffectSubRememberLiveFramebufferCopy(addr);
 }
 
-static void EffectSubForgetLiveFramebufferCopy(int addr)
+void EffectSubDeferLiveCopy(int addr)
+{
+    EffectSubRememberLiveFramebufferCopy(addr);
+    g_effect_sub_live_copy_deferred = 1;
+}
+
+int EffectSubHasDeferredLiveCopy(int addr)
+{
+    return g_effect_sub_live_framebuffer_copy_addr == addr && g_effect_sub_live_copy_deferred;
+}
+
+void EffectSubForgetLiveFramebufferCopy(int addr)
 {
     if (g_effect_sub_live_framebuffer_copy_addr == addr)
     {
@@ -338,15 +349,9 @@ static int EffectSubReadFramebufferAddress(int addr, u_long128 *outbuf)
     return EffectSubReadResolvedMainFramebuffer(outbuf);
 }
 
-static int EffectSubUploadMainFramebufferToGs(int source_addr, int dst_addr)
+static void EffectSubPublishFramebuffer(int source_addr, int dst_addr, u_long128 *framebuffer_copy)
 {
-    static u_long128 framebuffer_copy[(SCR_WIDTH * SCR_HEIGHT * 4) / sizeof(u_long128)];
     sceGsLoadImage gs_limage;
-
-    if (!EffectSubReadFramebufferAddress(source_addr, framebuffer_copy))
-    {
-        return 0;
-    }
 
     sceGsSetDefLoadImage(
         &gs_limage,
@@ -393,7 +398,15 @@ static int EffectSubUploadMainFramebufferToGs(int source_addr, int dst_addr)
 
     sceGsSyncPath(0, 0);
     EffectSubRememberLiveFramebufferCopy(dst_addr);
+}
 
+static int EffectSubUploadMainFramebufferToGs(int source_addr, int dst_addr)
+{
+    static u_long128 framebuffer_copy[(SCR_WIDTH * SCR_HEIGHT * 4) / sizeof(u_long128)];
+    if (!EffectSubReadFramebufferAddress(source_addr, framebuffer_copy))
+        return 0;
+
+    EffectSubPublishFramebuffer(source_addr, dst_addr, framebuffer_copy);
     return 1;
 }
 
@@ -3615,7 +3628,8 @@ int log_2(float num)
     return n + 1;
 }
 
-void LocalCopyLtoB_Sub(int no, int type, int addr) {
+static int EffectSubCopyToBuffer(int no, int type, int addr)
+{
 	u_long128 *pbuf;
 	static sceGsStoreImage gs_simage1;
 	static sceGsStoreImage gs_simage2;
@@ -3636,19 +3650,42 @@ void LocalCopyLtoB_Sub(int no, int type, int addr) {
         EffectSubMaterializeLiveFramebufferCopy(addr);
     }
 
-    if (!EffectSubIsMainFramebufferAddress(addr) ||
-        !EffectSubReadFramebufferAddress(addr, pbuf))
+    const int captured = EffectSubIsMainFramebufferAddress(addr) &&
+                         EffectSubReadFramebufferAddress(addr, pbuf);
+    if (!captured)
     {
         sceGsExecStoreImage(&gs_simage1, pbuf);
         sceGsExecStoreImage(&gs_simage2, &pbuf[32000]);
     }
 
-    if (type == 0)
+    if (type != 0)
+        sceGsSyncPath(0, 0);
+    return captured;
+}
+
+void LocalCopyLtoB_Sub(int no, int type, int addr)
+{
+    EffectSubCopyToBuffer(no, type, addr);
+}
+
+void LocalCopyEffectFrame()
+{
+    const int page = SCR_HEIGHT * (SCR_WIDTH / 64);
+    const int src = ((sys_wrk.count + 1) & 1) * page;
+    const int dst = (sys_wrk.count & 1) * page;
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // The effect buffer shares memory with the album. Preserve its write,
+    // then publish those exact pixels to the GS page before any other draw.
+    // A raw store fallback did not read the scene, so retry the usual copy.
+    if (EffectSubCopyToBuffer(0, 1, src))
     {
+        EffectSubPublishFramebuffer(src, dst, buf);
         return;
     }
-    
-    sceGsSyncPath(0, 0);
+#else
+    LocalCopyLtoB2(0, src);
+#endif
+    LocalCopyLtoL(src, dst);
 }
 
 void LocalCopyLtoB_Sub2(int no, int type, int addr)
@@ -4339,25 +4376,18 @@ void Vu0SubOuterProduct(sceVu0FVECTOR v0, sceVu0FVECTOR v1, sceVu0FVECTOR v2, sc
     v0[0] = tmp0[1] * tmp1[2] - tmp1[1] * tmp0[2];
     v0[1] = tmp0[2] * tmp1[0] - tmp1[2] * tmp0[0];
     v0[2] = tmp0[0] * tmp1[1] - tmp1[0] * tmp0[1];
-    v0[0] = 0.0f;
+    v0[3] = 0.0f;
 }
 
 void Vu0Normalize(sceVu0FVECTOR v0, sceVu0FVECTOR v1)
 {
-    float q = 1.0f / sqrtf(fabsf(v1[0] * v1[0] + v1[1] * v1[1] + v1[2] * v1[2]));
-
-    v0[0] = v1[0] * q;
-    v0[1] = v1[1] * q;
-    v0[2] = v1[2] * q;
-    v0[3] = 0.0f;
+    sceVu0Normalize(v0, v1);
 }
 
 void Vu0ApplyMatrix(sceVu0FVECTOR v0, sceVu0FMATRIX m0, sceVu0FVECTOR v1)
 {
-    v0[0] = m0[0][0] * v1[0] + m0[1][0] * v1[0] + m0[2][0] * v1[0] + m0[3][0] * v1[0];
-    v0[1] = m0[0][1] * v1[1] + m0[1][1] * v1[1] + m0[2][1] * v1[1] + m0[3][1] * v1[1];
-    v0[2] = m0[0][2] * v1[2] + m0[1][2] * v1[2] + m0[2][2] * v1[2] + m0[3][2] * v1[2];
-    v0[3] = m0[0][3] * v1[3] + m0[1][3] * v1[3] + m0[2][3] * v1[3] + m0[3][3] * v1[3];
+    // light_rgb uses the input vector as its destination.
+    sceVu0ApplyMatrix(v0, m0, v1);
 }
 
 void Vu0MulVector(sceVu0FVECTOR v0, sceVu0FVECTOR v1, sceVu0FVECTOR v2)

@@ -26,6 +26,10 @@ void CopyScreenToBuffer(int addr, int szfl, int mx, int my, int mw, int mh);
 void DrawPhotoBuffer(u_int pri, int addr, int szfl, int x, int y, int szw,
                      int szh, int mszw, int mszh, int ftype, u_char alp,
                      int ztype);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+void MikuPan_PreparePhotoCompression(const u_short *pixels, unsigned int bytes);
+void MikuPan_FinishPhotoCompression();
+#endif
 void CompressData(int addri, int addro, int n);
 void UncompressData(int addri, int n, int addro);
 void TakePhotoFromScreen();

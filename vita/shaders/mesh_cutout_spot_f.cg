@@ -1,3 +1,6 @@
+/* This program handles three lights and the two-light fallback.
+ * Constant indices avoid a dynamically indexed fragment loop. Keep the
+ * original light order, half-precision cone test and alpha behaviour. */
 half4 main(
     float2 vUV : TEXCOORD0,
     half4 vLitColor : TEXCOORD1,
@@ -24,28 +27,29 @@ half4 main(
     color.rgb = lerp(color.rgb, half3(g, g, g), uFlags3.x);
     color.a *= saturate(uMaterialAlpha.x);
 
-    half3 lightCol = vLitColor.rgb;
-    for (int k = 0; k < 3; k++)
-    {
-        if ((float)k >= uSpotCount.x)
-            break;
-        float3 L = uSpotPos[k].xyz - vViewPos;
-        float dist2 = dot(L, L);
-        float inv_dist = rsqrt(max(dist2, 1e-6f));
-        half3 Ldir = (half3)(L * inv_dist);
-        half cd = max(dot(Ldir, uSpotDir[k].xyz), 0.0h);
-        half cos2 = cd * cd;
-        if (cos2 > (half)uSpotInt[k].x)
-        {
-            half gate = saturate((cos2 - (half)uSpotInt[k].x) * (half)uSpotInt[k].y);
-            half NdotL = max(dot(vNormalVS, Ldir), 0.0h);
-            half intensity = min((half)(NdotL * uSpotPow[k].x * inv_dist), 1.0h);
-            half s2 = intensity * intensity;
-            half s4 = s2 * s2;
-            half spec = s4 * s4;
-            lightCol += (uSpotDiff[k].rgb * intensity + uSpotSpec[k].rgb * spec) * gate;
-        }
-    }
+    float3 src0 = uSpotPos[0].xyz - vViewPos;
+    float3 src1 = uSpotPos[1].xyz - vViewPos;
+    float3 src2 = uSpotPos[2].xyz - vViewPos;
+    float3 dist2 = float3(dot(src0, src0), dot(src1, src1), dot(src2, src2));
+    float3 inv = rsqrt(max(dist2, 1e-6f));
+    half3 L0 = (half3)(src0 * inv.x);
+    half3 L1 = (half3)(src1 * inv.y);
+    half3 L2 = (half3)(src2 * inv.z);
+    half3 cd = max(half3(dot(L0, uSpotDir[0].xyz), dot(L1, uSpotDir[1].xyz),
+                         dot(L2, uSpotDir[2].xyz)), 0.0h);
+    half3 cut = (half3)float3(uSpotInt[0].x, uSpotInt[1].x, uSpotInt[2].x);
+    half3 gain = (half3)float3(uSpotInt[0].y, uSpotInt[1].y, uSpotInt[2].y);
+    float3 power = float3(uSpotPow[0].x, uSpotPow[1].x, uSpotPow[2].x);
+    half3 gate = saturate((cd * cd - cut) * max(gain, 0.0h));
+    half3 f = max(half3(dot(vNormalVS, L0), dot(vNormalVS, L1), dot(vNormalVS, L2)), 0.0h);
+    half3 strength = min((half3)(f * power * inv), 1.0h);
+    half3 s2 = strength * strength;
+    half3 s4 = s2 * s2;
+    half3 spec = s4 * s4;
+    half3 lightCol = vLitColor.rgb + (uSpotDiff[0].rgb * strength.x + uSpotSpec[0].rgb * spec.x) * gate.x;
+    lightCol += (uSpotDiff[1].rgb * strength.y + uSpotSpec[1].rgb * spec.y) * gate.y;
+    if (uSpotCount.x > 2.0f)
+        lightCol += (uSpotDiff[2].rgb * strength.z + uSpotSpec[2].rgb * spec.z) * gate.z;
 
     half lg = dot(lightCol, half3(0.3333h, 0.3333h, 0.3333h));
     lightCol = lerp(lightCol, half3(lg, lg, lg), uFlags2.x);

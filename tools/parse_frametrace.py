@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Summarize a Vita FFVTRACE v1 dump. Timestamps use one SDL counter clock.
+"""Summarize Vita FFVTRACE v1 and v2 dumps. Timestamps use one SDL counter clock.
 
 With frame tracing enabled, autotest checkpoints and on-demand dumps use
 frametrace.bin. Clean exits write frametrace-exit.bin separately.
+V2 (gpu_scene_markers=1) includes the individual GXM submissions and uploads.
 
 Run with --from-frame/--to-frame to isolate a settled pose. By default all
 late callbacks are printed, including interval-one frames during backoff.
@@ -15,16 +16,51 @@ from dataclasses import dataclass
 from pathlib import Path
 import struct
 import sys
+from typing import Optional
 
 
 HEADER = struct.Struct("<8sIIIIQII")
 RECORD = struct.Struct("<16QI4H2BH")
+SCENE_HEADER = struct.Struct("<2Q6I")
+SCENE_RECORD = struct.Struct("<3Q4I")
+SCENE_CAPACITY = 65536
+SCENE_DQ, SCENE_END_FAILED, SCENE_MONITORED = (1 << bit for bit in range(3))
+SCENE_TARGETS = ("scene", "window", "shadow", "copy", "mirror")
 FLAG_NAMES = (
     "backoff", "finder", "vsync", "setup", "fragment", "display-bound",
     "display", "delta", "perf", "state", "gate-timeout", "flag-poll", "sync-diag",
+    "adaptive",
 )
 (BACKOFF, FINDER, VSYNC, SETUP, FRAGMENT, DISPLAY_BOUND, DISPLAY, DELTA,
- PERF, STATE, GATE_TIMEOUT, FLAG_POLL, SYNC_DIAG) = (1 << bit for bit in range(len(FLAG_NAMES)))
+ PERF, STATE, GATE_TIMEOUT, FLAG_POLL, SYNC_DIAG, ADAPTIVE) = (1 << bit for bit in range(len(FLAG_NAMES)))
+
+
+@dataclass(frozen=True)
+class Scene:
+    begin: int
+    submit: int
+    observed: int
+    target: int
+    draws: int
+    flags: int
+    reserved: int
+
+    @property
+    def label(self):
+        target = SCENE_TARGETS[self.target] if self.target < len(SCENE_TARGETS) else f"target-{self.target}"
+        return f"{target}+dq" if self.flags & SCENE_DQ else target
+
+
+@dataclass(frozen=True)
+class SceneFrame:
+    texture_bytes: int
+    buffer_bytes: int
+    count: int
+    draws: int
+    texture_uploads: int
+    buffer_uploads: int
+    first_stored: int
+    scenes: tuple
 
 
 @dataclass(frozen=True)
@@ -53,32 +89,55 @@ class Frame:
     ticks: int
     interval: int
     reserved: int
+    gpu_scenes: Optional[SceneFrame] = None
 
     @property
     def late(self):
         return bool(self.flags & DELTA and self.vcount_delta > self.interval)
 
 
-def read_trace(path):
+def read_exact(stream, size):
+    raw = stream.read(size)
+    if len(raw) != size:
+        raise ValueError("file length does not match trace record count")
+    return raw
+
+
+def read_trace_file(path):
     with path.open("rb") as stream:
         raw = stream.read(HEADER.size)
         if len(raw) != HEADER.size:
             raise ValueError("truncated trace header")
         magic, version, header_size, record_size, capacity, frequency, count, dropped = HEADER.unpack(raw)
-        if (magic, version, header_size, record_size) != (b"FFVTRACE", 1, HEADER.size, RECORD.size):
+        if (magic, header_size, record_size) != (b"FFVTRACE", HEADER.size, RECORD.size) or version not in (1, 2):
             raise ValueError("unsupported trace version or record layout")
         if not frequency or count > capacity or capacity < 16384:
             raise ValueError("invalid trace count, capacity or clock frequency")
-        raw = stream.read(count * record_size)
-        if len(raw) != count * record_size or stream.read(1):
+        if version == 1:
+            frames = [Frame(*fields) for fields in RECORD.iter_unpack(read_exact(stream, count * record_size))]
+        else:
+            frames = []
+            for _ in range(count):
+                fields = RECORD.unpack(read_exact(stream, record_size))
+                *totals, stored = SCENE_HEADER.unpack(read_exact(stream, SCENE_HEADER.size))
+                if totals[2] != totals[-1] + stored or stored > SCENE_CAPACITY:
+                    raise ValueError("invalid scene record count")
+                scenes = tuple(Scene(*scene) for scene in SCENE_RECORD.iter_unpack(
+                    read_exact(stream, stored * SCENE_RECORD.size)))
+                frames.append(Frame(*fields, gpu_scenes=SceneFrame(*totals, scenes)))
+        if stream.read(1):
             raise ValueError("file length does not match trace record count")
 
-    frames = [Frame(*fields) for fields in RECORD.iter_unpack(raw)]
     if any(a.frame >= b.frame for a, b in zip(frames, frames[1:])):
         raise ValueError("frame indices are not strictly increasing")
     if any(f.ticks not in (1, 2) or f.interval not in (1, 2) for f in frames):
         raise ValueError("invalid tick count or present interval")
-    return frequency, capacity, dropped, frames
+    return version, frequency, capacity, dropped, frames
+
+
+def read_trace(path):
+    # Keep the existing Python API for scripts that read V1 captures.
+    return read_trace_file(path)[1:]
 
 
 def percentile(ordered, fraction):
@@ -136,6 +195,27 @@ def interval_samples(frames):
                 yield label, end - begin
 
 
+def gameplay_rates(frames, frequency, following=None):
+    """Measure entire frame intervals. A hidden tick advances gameplay too.
+
+    The next begin closes the previous frame. Do not count the last frame
+    without its endpoint, bridge gaps, or assign setup frames to gameplay.
+    """
+    elapsed = count = ticks = 0
+    for i, current in enumerate(frames):
+        end = frames[i + 1] if i + 1 < len(frames) else following
+        if (end is None or end.frame != current.frame + 1 or current.flags & SETUP
+                or not current.frame_begin or end.frame_begin <= current.frame_begin):
+            continue
+        elapsed += end.frame_begin - current.frame_begin
+        count += 1
+        ticks += current.ticks
+    if not elapsed:
+        return None
+    return dict(intervals=count, ticks=ticks, seconds=elapsed / frequency,
+                fps=count * frequency / elapsed, ticks_per_second=ticks * frequency / elapsed)
+
+
 def print_summary(frames, scale):
     groups = defaultdict(list)
     for label, sample in interval_samples(frames):
@@ -163,6 +243,59 @@ def print_summary(frames, scale):
           "Neither is included in fragment percentiles.")
     print("Fragment observations are CPU samples of GXM notifications, not GPU clock readings. "
           "An observer can run after callback entry.")
+
+
+def print_scene_summary(frames, scale):
+    if not frames:
+        return
+    stats = [f.gpu_scenes for f in frames]
+    histogram = Counter(s.count for s in stats)
+    finder_up = sum(bool(f.flags & FINDER) for f in frames)
+    interval_two = sum(f.interval == 2 for f in frames)
+    late_two = sum(f.interval == 2 and f.late for f in frames)
+    unknown_two = sum(f.interval == 2 and not f.flags & DELTA for f in frames)
+    print(f"\nFinder up/down: {finder_up}/{len(frames) - finder_up}. "
+          f"Late interval-two presents: {late_two}/{len(frames)} "
+          f"({interval_two} requested interval two, {unknown_two} of them have unknown delta). "
+          f"Backoff presents: {sum(bool(f.flags & BACKOFF) for f in frames)}.")
+    print("GXM scenes per frame (scenes=frames): " +
+          " ".join(f"{n}={histogram[n]}" for n in sorted(histogram)))
+
+    def p50p99(samples):
+        samples = sorted(samples)
+        if not samples:
+            return "-- / --"
+        return " / ".join(f"{percentile(samples, p):.3f}" for p in (0.50, 0.99))
+
+    for label, attr in (
+        ("GXM draws", "draws"), ("texture uploads", "texture_uploads"),
+        ("texture upload bytes", "texture_bytes"), ("buffer uploads", "buffer_uploads"),
+        ("buffer upload bytes", "buffer_bytes"),
+    ):
+        samples = [getattr(s, attr) for s in stats]
+        print(f"  {label}/frame p50 / p99: {p50p99(samples)} (total {sum(samples)})")
+
+    grouped = defaultdict(list)
+    for s in stats:
+        prev = None
+        for i, scene in enumerate(s.scenes, s.first_stored + 1):
+            gap = (scene.observed - prev.observed) * scale if prev and prev.observed and scene.observed else None
+            grouped[i, scene.label].append((scene, gap))
+            prev = scene
+    overwritten = sum(s.first_stored for s in stats)
+    print(f"\nPer-scene samples by submission index and target ({overwritten} details overwritten)")
+    for (index, label), rows in sorted(grouped.items()):
+        draws = [s.draws for s, _ in rows]
+        samples = [(s.observed - s.submit) * scale for s, _ in rows if s.observed]
+        gaps = [gap for _, gap in rows if gap is not None]
+        failed = sum(bool(s.flags & SCENE_END_FAILED) for s, _ in rows)
+        unmonitored = sum(not s.flags & SCENE_MONITORED for s, _ in rows) - failed
+        print(f"  #{index} {label}: draws p50 / p99 {p50p99(draws)}, "
+              f"submit -> fragment p50 / p99 {p50p99(samples)} ms ({len(samples)}/{len(rows)}), "
+              f"previous fragment -> fragment p50 / p99 {p50p99(gaps)} ms (n={len(gaps)}), "
+              f"{unmonitored} unmonitored, {failed} failed ends")
+    print("Per-scene submit latencies include queueing and can overlap. Do not sum them. "
+          "Token-to-token gaps are observation deltas within a frame, not isolated GPU durations.")
 
 
 def print_timeline(frames, first, last, scale, context):
@@ -202,6 +335,10 @@ def print_timeline(frames, first, last, scale, context):
             print(f"    display entry/arm/exit={ms(f.display_entry)}/{ms(f.display_arm)}/{ms(f.display_exit)} "
                   f"diag={ms(f.diag_begin)}..{ms(f.diag_end)} "
                   f"worker I/O={ms(f.io_begin)}..{ms(f.io_end)}")
+            if f.gpu_scenes:
+                for n, s in enumerate(f.gpu_scenes.scenes, f.gpu_scenes.first_stored + 1):
+                    print(f"    GXM #{n} {s.label} draws={s.draws} "
+                          f"begin={ms(s.begin)} submit={ms(s.submit)} observed={ms(s.observed)}")
         if concurrent:
             spans = ", ".join(f"frame {frame}: {ms(begin)}..{ms(end)}" for begin, end, frame in concurrent)
             print(f"    worker I/O overlapping this timeline: {spans}")
@@ -219,7 +356,7 @@ def main(argv=None):
     if args.context < 0 or args.from_frame < 0 or (args.to_frame is not None and args.to_frame < args.from_frame):
         parser.error("invalid context or frame range")
     try:
-        frequency, capacity, dropped, frames = read_trace(args.trace)
+        version, frequency, capacity, dropped, frames = read_trace_file(args.trace)
     except (OSError, ValueError) as error:
         print(f"{args.trace}: {error}", file=sys.stderr)
         return 1
@@ -228,9 +365,16 @@ def main(argv=None):
     last = len(frames) if args.to_frame is None else bisect_right(ids, args.to_frame)
     scale = 1000 / frequency
     selected = frames[first:last]
-    print(f"FFVTRACE v1: {len(selected)} selected / {len(frames)} recorded, capacity {capacity}, "
+    print(f"FFVTRACE v{version}: {len(selected)} selected / {len(frames)} recorded, capacity {capacity}, "
           f"clock {frequency} Hz, deferred lines lost {dropped}")
+    rates = gameplay_rates(selected, frequency, frames[last] if last < len(frames) else None)
+    if rates:
+        print(f"Gameplay: {rates['fps']:.2f} frames/s, {rates['ticks_per_second']:.2f} ticks/s "
+              f"({rates['intervals']} complete intervals, {rates['ticks']} ticks, "
+              f"{rates['seconds']:.3f} s)")
     print_summary(selected, scale)
+    if version == 2:
+        print_scene_summary(selected, scale)
     if not args.summary_only:
         print_timeline(frames, first, last, scale, args.context)
     return 0

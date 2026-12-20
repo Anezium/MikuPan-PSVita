@@ -4,6 +4,9 @@
 #include "common.h"
 #include "typedefs.h"
 #include <SDL3/SDL_audio.h>
+#if defined(__vita__) && defined(__ARM_FEATURE_SAT)
+#include <arm_acle.h>
+#endif
 
 #define SAMPLE_RATE 48000
 #define BIT_RATE 16
@@ -20,12 +23,16 @@ static const s32 tbl_adpcm_filter[16][2] = {
     {122, -60}
 };
 
-static inline s32 MikuPan_ClampS32(s32 val, s32 min_value, s32 max_value)
+static inline s32 MikuPan_ClampPcm(s32 val)
 {
-    return val > max_value ? max_value : (val < min_value ? min_value : val);
+#if defined(__vita__) && defined(__ARM_FEATURE_SAT)
+    return __ssat(val, 16);
+#else
+    return val > 32767 ? 32767 : (val < -32768 ? -32768 : val);
+#endif
 }
 
-static void MikuPan_DecodeAdpcmBlock(s16 *buffer, s16 *block, s32 *prev1,
+static void MikuPan_DecodeAdpcmBlock(s16 *buffer, const s16 *block, s32 *prev1,
                                      s32 *prev2)
 {
     const s32 header = *block;
@@ -34,26 +41,22 @@ static void MikuPan_DecodeAdpcmBlock(s16 *buffer, s16 *block, s32 *prev1,
     const s32 pred1 = tbl_adpcm_filter[id][0];
     const s32 pred2 = tbl_adpcm_filter[id][1];
 
-    const s8 *blockbytes = (s8 *) &block[1];
-    const s8 *blockend = &blockbytes[13];
-
-    for (; blockbytes <= blockend; ++blockbytes)
+    // The compressed SPU block, the output PCM and both predictor
+    // histories are distinct. Commit the history once per 28-sample block.
+    const u8 *bytes = (const u8 *)&block[1];
+    s32 last = *prev1, before = *prev2;
+    for (int i = 0; i < 14; ++i)
     {
-        s32 data = ((*blockbytes) << 28) & 0xF0000000;
-        s32 pcm = (data >> shift) + (((pred1 * *prev1) + (pred2 * *prev2) + 32) >> 6);
-
-        pcm = MikuPan_ClampS32(pcm, -0x8000, 0x7fff);
-        *(buffer++) = pcm;
-
-        data = ((*blockbytes) << 24) & 0xF0000000;
-        s32 pcm2 = (data >> shift) + (((pred1 * pcm) + (pred2 * *prev1) + 32) >> 6);
-
-        pcm2 = MikuPan_ClampS32(pcm2, -0x8000, 0x7fff);
-        *(buffer++) = pcm2;
-
-        *prev2 = pcm;
-        *prev1 = pcm2;
+        const u_int packed = bytes[i];
+        const s32 lo = (s32)(packed << 28) >> shift;
+        const s32 hi = (s32)((packed & 0xf0u) << 24) >> shift;
+        before = MikuPan_ClampPcm(lo + ((pred1 * last + pred2 * before + 32) >> 6));
+        last = MikuPan_ClampPcm(hi + ((pred1 * before + pred2 * last + 32) >> 6));
+        buffer[i * 2] = (s16)before;
+        buffer[i * 2 + 1] = (s16)last;
     }
+    *prev1 = last;
+    *prev2 = before;
 }
 
 static inline s16 ApplyVolume(s16 sample, s32 vol)

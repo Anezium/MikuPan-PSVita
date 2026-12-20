@@ -1457,7 +1457,15 @@ static void DspLayOut(short int pos_x, short int pos_y, u_char alpha)
     CmnWindow(2, pos_x, pos_y, alpha, 0x80);
     CmnWindow(1, pos_x, pos_y, alpha, 0x80);
 
-    PutSpriteYW(MAP_FNT_PRESENT, MAP_FNT_PRESENT, pos_x, pos_y, 0.0f, 0x808080, alpha, 1.0f, 1.0f, 0, 0xff, 1, 0, 0);
+    auto drawMapLabel = [=](u_short id, int dy) {
+        const auto &sprite = spr_dat[id];
+        // Center the three Japanese characters in the plaque above the room name.
+        const int x = pos_x + (id == MAP_FNT_PRESENT ? 286 : sprite.x);
+        const int y = pos_y + dy + sprite.y;
+        if (!PutJapaneseCaptionYW(id, x, y, alpha, sprite.pri))
+            PutSpriteYW(id, id, pos_x, pos_y + dy, 0.0f, 0x808080, alpha, 1.0f, 1.0f, 0, 0xff, 1, 0, 0);
+    };
+    drawMapLabel(MAP_FNT_PRESENT, 0);
     DrawButtonTex(0x1e000, 3, pos_x + 475, pos_y + 55, alpha);
 
     PutSpriteYW(MAP_DIRECTION, MAP_DIRECTION, pos_x, pos_y + 30, 0.0f, 0x808080, alpha, 1.0f, 1.0f, 0, 0xff, 1, 0, 0);
@@ -1465,7 +1473,8 @@ static void DspLayOut(short int pos_x, short int pos_y, u_char alpha)
 #else
     PutSpriteYW(MAP_FNT_DOT1, MAP_FNT_DOT2, pos_x, pos_y + 30, 0.0f, 0x808080, alpha, 1.0f, 1.0f, 0, 0xff, 1, 0, 0);
 #endif
-    PutSpriteYW(MAP_FNT_ZOOM, MAP_FNT_MOOV, pos_x, pos_y + 30, 0.0f, 0x808080, alpha, 1.0f, 1.0f, 0, 0xff, 1, 0, 0);
+    drawMapLabel(MAP_FNT_ZOOM, 30);
+    drawMapLabel(MAP_FNT_MOOV, 30);
 
     DrawButtonTex(0x1e000, 1, pos_x + 475, pos_y + 25, alpha);
 
@@ -1508,7 +1517,8 @@ static void DspLayOut(short int pos_x, short int pos_y, u_char alpha)
 
     ds.alpha = alpha;
 
-    DispSprD(&ds);
+    if (!PutJapaneseCaptionYW(MNU_GRB_CAP_EXIT, ds.x, ds.y, ds.alpha, ds.pri))
+        DispSprD(&ds);
 
     if (map.visit_flr > 1)
     {
@@ -1517,7 +1527,7 @@ static void DspLayOut(short int pos_x, short int pos_y, u_char alpha)
 #else
         PutSpriteYW(MAP_FNT_DOT3, MAP_FNT_DOT3, pos_x, pos_y + 30, 0.0f, 0x808080, alpha, 1.0f, 1.0f, 0, 0xff, 1, 0, 0);
 #endif
-        PutSpriteYW(MAP_FNT_CHANGE, MAP_FNT_CHANGE, pos_x, pos_y + 30, 0.0f, 0x808080, alpha, 1.0f, 1.0f, 0, 0xff, 1, 0, 0);
+        drawMapLabel(MAP_FNT_CHANGE, 30);
     }
 
     for (i = 0; i < 20; i++)

@@ -18,8 +18,16 @@
 #include "mikupan/debug/mikupan_logging_c.h"
 #include "mikupan/rendering/mikupan_renderer.h"
 #include "mikupan/rendering/mikupan_shader.h"
+#include "mikupan/ui/mikupan_ui_debug.h"
 
 #include <math.h>
+
+#if defined(__vita__) && (defined(__ARM_NEON__) || defined(__ARM_NEON))
+#include <arm_neon.h>
+#define SG_CLIP_NEON 1
+#else
+#define SG_CLIP_NEON 0
+#endif
 
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -326,7 +334,7 @@ SgCAMERA *nowcamera = NULL;
 
 int ClipCheck(sceVu0FVECTOR *vec)
 {
-    int ret;
+    int ret = 0;
 
     if (vec[0][0] > +fabsf(vec[0][3]))
         ret |= VU0_CLIP_X_POS;
@@ -389,14 +397,166 @@ int ClipCheck(sceVu0FVECTOR *vec)
     return ret;
 }
 
-static inline void asm_1__CheckBoundingBox(sceVu0FMATRIX m0, sceVu0FMATRIX m1,
-                                           sceVu0FMATRIX lw)
+#if SG_CLIP_NEON
+// Same column order as glm_mat4_mulv_neon. Return the register so we do not
+// have to spill each projected corner to memory and load it back.
+static inline float32x4_t ClipTransformNeon(const float32x4x4_t &m, float32x4_t v)
 {
+    const float32x2_t xy = vget_low_f32(v);
+    const float32x2_t zw = vget_high_f32(v);
+    float32x4_t result = vmulq_lane_f32(m.val[0], xy, 0);
+    result = vmlaq_lane_f32(result, m.val[1], xy, 1);
+    result = vmlaq_lane_f32(result, m.val[2], zw, 0);
+    return vmlaq_lane_f32(result, m.val[3], zw, 1);
+}
+
+#if !CGLM_ARM64
+// ARMv7 cglm uses a separate multiply and add. Use scalar lanes directly
+// to skip 16 broadcasts per product. Keep the fused cglm path on AArch64.
+static inline void ClipMatMulNeon(const float32x4x4_t &viewRows,
+                                  const sceVu0FMATRIX b, sceVu0FMATRIX dest)
+{
+    // (A * B)^T = B^T * A^T. Transpose during the loads and stores so
+    // B remains the first multiplicand as in cglm, even for NaN payloads.
+    const auto rows = vld4q_f32(b[0]);
+    float32x4x4_t out;
+    out.val[0] = ClipTransformNeon(rows, viewRows.val[0]);
+    out.val[1] = ClipTransformNeon(rows, viewRows.val[1]);
+    out.val[2] = ClipTransformNeon(rows, viewRows.val[2]);
+    out.val[3] = ClipTransformNeon(rows, viewRows.val[3]);
+    vst4q_f32(dest[0], out);
+}
+#endif
+
+// The box is outside only when all eight corners fail the same plane.
+// The edge flag uses a second matrix and asks whether *any* corner fails.
+// Keep both transforms and the scratch output, reducing the comparisons
+// across corners in registers. W cannot be outside [-abs(W), abs(W)].
+static inline int ClipBoxNeon(sceVu0FVECTOR *__restrict ed, const sceVu0FVECTOR *corners)
+{
+    // Read the eight columns once. GCC 15 reloads both global matrices
+    // for every corner if their loads are left inside the loop.
+    const auto model = vld1q_f32_x4(work_matrix_0[0]);
+    const auto edge  = vld1q_f32_x4(work_matrix_1[0]);
+    uint32x4_t all_pos = vdupq_n_u32(~0u);
+    uint32x4_t all_neg = vdupq_n_u32(~0u);
+    uint32x4_t any_edge = vdupq_n_u32(0);
+    for (int i = 0; i < 8; ++i)
+    {
+        const float32x4_t v = vld1q_f32(corners[i]);
+        const float32x4_t p = ClipTransformNeon(model, v);
+        const float32x4_t e = ClipTransformNeon(edge, v);
+        vst1q_f32(ed[i], e);
+        const float32x4_t w = vdupq_lane_f32(vget_high_f32(p), 1);
+        const float32x4_t ew = vdupq_lane_f32(vget_high_f32(e), 1);
+        // VACGT performs |p| > |w| in all four lanes even with strict FP.
+        // A corner outside the positive plane must also have a clear sign.
+        const uint32x4_t failed = vcagtq_f32(p, w);
+        // Only the sign bit participates. OR and unsigned max preserve
+        // whether it is set, so shift once at the final decision.
+        const uint32x4_t bits = vreinterpretq_u32_f32(p);
+        all_pos = vandq_u32(all_pos, vbicq_u32(failed, bits));
+        all_neg = vandq_u32(all_neg, vandq_u32(failed, bits));
+        any_edge = vorrq_u32(any_edge, vcagtq_f32(e, ew));
+    }
+
+    const uint32x4_t outside = vorrq_u32(all_pos, all_neg);
+    const uint32x2_t failed = vorr_u32(vget_low_u32(outside), vget_high_u32(outside));
+    const uint32x2_t edges = vorr_u32(vget_low_u32(any_edge), vget_high_u32(any_edge));
+    const uint32x2_t flags = vpmax_u32(failed, edges);
+    return (vget_lane_u32(flags, 0) >> 31) ? -1 : (vget_lane_u32(flags, 1) != 0);
+}
+
+/* The clip_value pass of CheckBoundingBox and CheckModelBoundingBox runs
+ * through the whole mirror reflection walk, where SetClipValue() narrowed
+ * the acceptance window and the scalar path below ran eight corners through
+ * two glm_mat4_mulv products each. This keeps ClipBoxNeon's register
+ * transforms and plane tests; only the divided coordinates stay scalar,
+ * with BoundClipQ's exact x * (1/w) arithmetic (a correctly rounded
+ * reciprocal), so the min/max window test that follows sees bit-identical
+ * values. ed receives the same edge-space corners the scalar loop wrote.
+ * The return value is the scalar clip1 != 0 decision: every corner failed
+ * the same plane on the same side. As in ClipBoxNeon, only bit 31 of the
+ * accumulated masks participates (the failed-plane side), so the unsigned
+ * max reduces the six side flags with one shift. */
+int ClipBoxValueNeon(sceVu0FVECTOR *ed, const sceVu0FVECTOR *corners,
+                     sceVu0FVECTOR *div)
+{
+    const auto model = vld1q_f32_x4(work_matrix_0[0]);
+    const auto edge  = vld1q_f32_x4(work_matrix_1[0]);
+    uint32x4_t all_pos = vdupq_n_u32(~0u);
+    uint32x4_t all_neg = vdupq_n_u32(~0u);
+    for (int i = 0; i < 8; ++i)
+    {
+        const float32x4_t v = vld1q_f32(corners[i]);
+        const float32x4_t p = ClipTransformNeon(model, v);
+        vst1q_f32(ed[i], ClipTransformNeon(edge, v));
+        const float32x4_t w = vdupq_lane_f32(vget_high_f32(p), 1);
+        const uint32x4_t failed = vcagtq_f32(p, w);
+        const uint32x4_t bits = vreinterpretq_u32_f32(p);
+        all_pos = vandq_u32(all_pos, vbicq_u32(failed, bits));
+        all_neg = vandq_u32(all_neg, vandq_u32(failed, bits));
+        const float px = vgetq_lane_f32(p, 0);
+        const float py = vgetq_lane_f32(p, 1);
+        const float pz = vgetq_lane_f32(p, 2);
+        const float pw = vgetq_lane_f32(p, 3);
+        const float r = 1.0f / pw;
+        div[i][0] = px * r;
+        div[i][1] = py * r;
+        div[i][2] = pz * r;
+        div[i][3] = pw;
+    }
+    const uint32x4_t outside = vorrq_u32(all_pos, all_neg);
+    const uint32x2_t o = vorr_u32(vget_low_u32(outside), vget_high_u32(outside));
+    return (vget_lane_u32(vpmax_u32(o, o), 0) >> 31) != 0;
+}
+#endif
+
+#if SG_CLIP_NEON && !CGLM_ARM64
+// Shared with _SetMulMatrixBB. Avoid inlining both products into the already
+// register-heavy clip loop and keep just one ARM implementation.
+__attribute__((noinline))
+#endif
+static void asm_1__CheckBoundingBox(sceVu0FMATRIX m0, sceVu0FMATRIX m1,
+                                    sceVu0FMATRIX lw)
+{
+    /* Every bounding-box check of one camera pass passes the same m0 and m1
+     * (the clip view and SgCMtx); only lw changes per node. The shared m0 * m1
+     * product is therefore recomputed only when an input actually changed,
+     * and a hit restores the cached bytes, so work_matrix_1 holds exactly
+     * what a recompute would have written for every later reader. Other
+     * writers of the row in between (the shadow skinning pair, the mirror
+     * perspective matrix) are unaffected: this call always rewrites it. */
+    static sceVu0FMATRIX cached_m0, cached_m1, cached_out;
+    static int cached_valid = 0;
+    const int shared_same = cached_valid &&
+        memcmp(cached_m0, m0, sizeof(cached_m0)) == 0 &&
+        memcmp(cached_m1, m1, sizeof(cached_m1)) == 0;
+#if SG_CLIP_NEON && !CGLM_ARM64
+    const auto view = vld4q_f32(m0[0]);
+    ClipMatMulNeon(view, lw, work_matrix_0);
+    if (shared_same)
+    {
+        memcpy(work_matrix_1, cached_out, sizeof(work_matrix_1));
+        return;
+    }
+    ClipMatMulNeon(view, m1, work_matrix_1);
+#else
     sceVu0FVECTOR *wk0 = work_matrix_0;// in [vf4:vf7]
     sceVu0FVECTOR *wk1 = work_matrix_1;// in [vf8:vf11]
 
     glm_mat4_mul(m0, lw, wk0);
+    if (shared_same)
+    {
+        memcpy(work_matrix_1, cached_out, sizeof(work_matrix_1));
+        return;
+    }
     glm_mat4_mul(m0, m1, wk1);
+#endif
+    memcpy(cached_m0, m0, sizeof(cached_m0));
+    memcpy(cached_m1, m1, sizeof(cached_m1));
+    memcpy(cached_out, work_matrix_1, sizeof(cached_out));
+    cached_valid = 1;
 }
 
 int CheckBoundingBox(u_int *prim)
@@ -417,22 +577,36 @@ int CheckBoundingBox(u_int *prim)
     vec_690 = (sceVu0FVECTOR *) &SCRATCHPAD[0x690];
     ed = (sceVu0FVECTOR *) &SCRATCHPAD[0x6a0];
     vec_6e0 = (sceVu0FVECTOR *) &SCRATCHPAD[0x6e0];
+#if SG_CLIP_NEON
+    int box_edge = -1;
+#endif
 
     lcp[prim[2]].camin = 0;
 
     asm_1__CheckBoundingBox(*(sceVu0FMATRIX*)MikuPan_GetWorldClipView(), SgCMtx, lcp[prim[2]].lwmtx);
     //asm_1__CheckBoundingBox(SgCMVtx, SgCMtx, lcp[prim[2]].lwmtx);
 
-    MikuPan_SetModelTransformMatrix(lcp[prim[2]].lwmtx);
-    DrawBoundingBox((sceVu0FVECTOR*)&prim[4]);
-
-    // Re-enable this line to have stuff render, right now, nothing is within BoundingBox
-    //return 1;
+    // The clipping tests use the VU matrices above. Only the debug overlay
+    // needs a renderer model (including its inverse transpose) before culling.
+#ifdef __vita__
+    const bool draw_bounds = MikuPan_IsBoundingBoxRendering();
+    if (draw_bounds)
+#endif
+    {
+        MikuPan_SetModelTransformMatrix(lcp[prim[2]].lwmtx);
+        DrawBoundingBox((sceVu0FVECTOR*)&prim[4]);
+    }
 
     pvec = (sceVu0FVECTOR *) &prim[4];
 
     if (clip_value_check != 0)
     {
+#if SG_CLIP_NEON
+        if (ClipBoxValueNeon(ed, pvec, tmpvec))
+        {
+            return 0;
+        }
+#else
         clip1 = 0x3f;
 
         for (i = 0; i < 8; i++, pvec++)
@@ -444,6 +618,7 @@ int CheckBoundingBox(u_int *prim)
         {
             return 0;
         }
+#endif
 
         ymax_flg = 1;
         ymin_flg = 1;
@@ -480,6 +655,11 @@ int CheckBoundingBox(u_int *prim)
     }
     else
     {
+#if SG_CLIP_NEON
+        box_edge = ClipBoxNeon(ed, pvec);
+        if (box_edge < 0)
+            return 0;
+#else
         pvec = (sceVu0FVECTOR *) &prim[4];
 
         clip1 = 0x3f;
@@ -493,6 +673,7 @@ int CheckBoundingBox(u_int *prim)
         {
             return 0;
         }
+#endif
     }
 
     if (wscissor_flg != 0)
@@ -519,8 +700,19 @@ int CheckBoundingBox(u_int *prim)
         }
     }
 
+#ifdef __vita__
+    if (!draw_bounds)
+        MikuPan_SetModelTransformMatrix(lcp[prim[2]].lwmtx);
+#endif
     lcp[prim[2]].camin = 1;
 
+#if SG_CLIP_NEON
+    if (box_edge >= 0)
+    {
+        edge_check = box_edge;
+        return 1;
+    }
+#endif
     clip1 = ClipCheck(ed);
     clip1 |= ClipCheck(vec_6e0);
 
@@ -637,11 +829,7 @@ void SgSetWScissorBox(float ax, float ay, float az, float bx, float by,
 
 void _SetMulMatrixBB(sceVu0FMATRIX m0, sceVu0FMATRIX m1, sceVu0FMATRIX lw)
 {
-    sceVu0FVECTOR *wk0 = work_matrix_0;// in [vf4:vf7]
-    sceVu0FVECTOR *wk1 = work_matrix_1;// in [vf8:vf11]
-
-    glm_mat4_mul(m0, lw, wk0);
-    glm_mat4_mul(m0, m1, wk1);
+    asm_1__CheckBoundingBox(m0, m1, lw);
 }
 
 MIKUPAN_NAMESPACE_END

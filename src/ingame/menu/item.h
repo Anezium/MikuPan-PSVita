@@ -114,6 +114,7 @@ void PutSpriteYW(u_short top_label, u_short end_label, float pos_x, float pos_y,
 void FlashStarYW(FLSH_CORE *flsh, u_char flsh_max, u_char flsh_min, u_char flsh_flm, u_char mode);
 void CLRtoRGB(int *rgb, u_char r, u_char g, u_char b);
 void RGBtoCLR(int rgb, u_char *r, u_char *g, u_char *b);
+int PutJapaneseCaptionYW(int sprite, int x, int y, int alpha, int pri);
 void PutStringYW(u_char msg_knd, u_char msg_no, short int pos_x, short int pos_y, int rgb, u_char alpha, int pri, u_char type);
 void RstMessageYW();
 u_char PutMessageYW(u_char msg_knd, u_char msg_no, short int pos_x, short int pos_y, int rgb, u_char alpha, int pri);

@@ -1,0 +1,54 @@
+/* Three active spotlights with specular, no grayscale, no branch.
+ *
+ * Same contract and same exactness argument as mesh_opaque_spot3du_f.cg;
+ * this variant keeps the strength^8 specular chain from
+ * mesh_opaque_spot_f.cg / mesh_opaque_spot2su_f.cg and is selected whenever
+ * at least one of the three packed spots has a non-zero specular colour. */
+half4 main(
+    float2 vUV : TEXCOORD0,
+    half4 vLitColor : TEXCOORD1,
+    half3 vNormalVS : TEXCOORD4,
+    float3 vViewPos : TEXCOORD5,
+    uniform sampler2D uTexture,
+    uniform float4 uFog,
+    uniform half4 uFogColor,
+    uniform half4 uBwAlpha,
+    uniform float4 uSpotPos[3],
+    uniform half4 uSpotDir[3],
+    uniform half4 uSpotDiff[3],
+    uniform half4 uSpotSpec[3],
+    uniform float4 uSpotInt[3])
+{
+    half4 texel = (half4)tex2D(uTexture, vUV);
+    half3 tex = texel.rgb;
+
+    float3 src0 = uSpotPos[0].xyz - vViewPos;
+    float3 src1 = uSpotPos[1].xyz - vViewPos;
+    float3 src2 = uSpotPos[2].xyz - vViewPos;
+    float3 dist2 = float3(dot(src0, src0), dot(src1, src1), dot(src2, src2));
+    float3 inv = rsqrt(max(dist2, 1e-6f));
+    half3 L0 = (half3)(src0 * inv.x);
+    half3 L1 = (half3)(src1 * inv.y);
+    half3 L2 = (half3)(src2 * inv.z);
+    half3 cd = max(half3(dot(L0, uSpotDir[0].xyz), dot(L1, uSpotDir[1].xyz),
+                         dot(L2, uSpotDir[2].xyz)), 0.0h);
+    half3 cut = (half3)float3(uSpotInt[0].x, uSpotInt[1].x, uSpotInt[2].x);
+    half3 gain = (half3)float3(uSpotInt[0].y, uSpotInt[1].y, uSpotInt[2].y);
+    float3 power = float3(uSpotInt[0].z, uSpotInt[1].z, uSpotInt[2].z);
+    half3 gate = saturate((cd * cd - cut) * gain);
+    half3 f = max(half3(dot(vNormalVS, L0), dot(vNormalVS, L1),
+                        dot(vNormalVS, L2)), 0.0h);
+    half3 strength = min((half3)(f * power * inv), 1.0h);
+    half3 s2 = strength * strength;
+    half3 s4 = s2 * s2;
+    half3 spec = s4 * s4;
+    half3 lightCol = vLitColor.rgb +
+                     (uSpotDiff[0].rgb * strength.x + uSpotSpec[0].rgb * spec.x) * gate.x;
+    lightCol += (uSpotDiff[1].rgb * strength.y + uSpotSpec[1].rgb * spec.y) * gate.y;
+    lightCol += (uSpotDiff[2].rgb * strength.z + uSpotSpec[2].rgb * spec.z) * gate.z;
+
+    half3 col = saturate(saturate(lightCol) * tex * 1.9921875h);
+    half fogFactor = clamp(vLitColor.w, (half)uFog.x, (half)uFog.y);
+    col = lerp(uFogColor.rgb, col, fogFactor);
+    return half4(col, texel.a * saturate(uBwAlpha.z));
+}

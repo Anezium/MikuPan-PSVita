@@ -2,6 +2,7 @@
 #include "mikupan/gameplay/mikupan_photo_capture.h"
 
 #include "common.h"
+#include "enums.h"
 #include "typedefs.h"
 
 #include "graphics/graph2d/effect_sub.h"
@@ -19,6 +20,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef MIKUPAN_USE_GXM_BACKEND
+#include <SDL3/SDL_thread.h>
+#include <errno.h>
+#include <sys/stat.h>
+#ifdef __vita__
+#include <psp2/io/fcntl.h>
+#endif
+extern "C" unsigned int MikuPan_PowerGetResumeEpoch(void);
+extern "C" int MikuPan_PowerIsSuspended(void);
+#endif
 
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -33,10 +44,8 @@ enum
 {
     PHOTO_CAPTURE_X = 128,
     PHOTO_CAPTURE_Y = 80,
-    PHOTO_CAPTURE_W = 384,
-    PHOTO_CAPTURE_H = 256,
     PHOTO_CAPTURE_FIELD_H = PHOTO_CAPTURE_H / 2,
-    PHOTO_CAPTURE_PITCH = 384,
+    PHOTO_CAPTURE_PITCH = PHOTO_CAPTURE_W,
     PHOTO_NEGATIVE_PROTECT_X = PHOTO_CAPTURE_X,
     PHOTO_NEGATIVE_PROTECT_Y = PHOTO_CAPTURE_Y,
     PHOTO_NEGATIVE_PROTECT_W = PHOTO_CAPTURE_W,
@@ -48,6 +57,8 @@ static unsigned char *g_photo_preview_rgba = NULL;
 static int g_photo_preview_w = 0;
 static int g_photo_preview_h = 0;
 static int g_photo_capture_valid = 0;
+static unsigned int g_photo_readback_token;
+static bool g_photo_compression_due;
 static int g_photo_hint3d_base_valid = 0;
 static int g_photo_frame_overlay_active = 0;
 static int g_photo_preview_drawn_this_game_frame = 0;
@@ -57,6 +68,11 @@ static void MikuPan_ClearResolvedPhotoHint3DBase(void);
 static void MikuPan_StageResolvedPhotoCaptureAsHint3DBase(void);
 static int MikuPan_EnsurePhotoPreviewBuffer(int width, int height)
 {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // A previous PNG may still be reading these pixels, even if the
+    // allocation is already large enough for the next preview.
+    MikuPan_ServiceAlbumExport(ALBUM_EXPORT_FINISH);
+#endif
     const size_t bytes = (size_t)width * (size_t)height * 4u;
 
     if (width <= 0 || height <= 0)
@@ -177,13 +193,46 @@ static void MikuPan_UpdatePhotoSaveBufferFromPreview(void)
     }
 }
 
+// Only the game thread reads the tiled target. The compressor receives a
+// private copy after that read and never touches a renderer allocation.
+static bool FinishPhotoReadback(bool wait)
+{
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    if (g_photo_readback_token)
+    {
+        const int result = MikuPan_VitaGpuReadPhoto(g_photo_readback_token,
+            PHOTO_CAPTURE_W, PHOTO_CAPTURE_H, g_photo_preview_rgba, wait);
+        if (result == 0 && !wait)
+            return false;
+        g_photo_readback_token = 0;
+        if (result <= 0)
+        {
+            g_photo_capture_valid = 0;
+            g_photo_compression_due = false;
+            return false;
+        }
+        MikuPan_UpdatePhotoSaveBufferFromPreview();
+    }
+#else
+    (void)wait;
+#endif
+    return true;
+}
+
+static void DiscardPhotoCapture()
+{
+    g_photo_capture_valid = 0;
+    g_photo_readback_token = 0;
+    g_photo_compression_due = false;
+}
+
 int MikuPan_CapturePhotoForLater(void)
 {
     int source_w;
     int source_h;
     unsigned char *rgba;
 
-    g_photo_capture_valid = 0;
+    DiscardPhotoCapture();
     g_photo_frame_overlay_active = 0;
 
     if (MikuPan_EnsurePhotoPreviewBuffer(PHOTO_CAPTURE_W, PHOTO_CAPTURE_H) &&
@@ -191,19 +240,20 @@ int MikuPan_CapturePhotoForLater(void)
             PHOTO_CAPTURE_X, PHOTO_CAPTURE_Y,
             PHOTO_CAPTURE_W, PHOTO_CAPTURE_H,
             PHOTO_CAPTURE_W, PHOTO_CAPTURE_H,
-            g_photo_preview_rgba))
+            g_photo_preview_rgba, &g_photo_readback_token))
     {
         MikuPan_CapturePhotoFramebuffer();
         MikuPan_SetPhotoNegativeSourceTextureReference(
             MikuPan_GetPhotoFramebufferTextureId(),
             MikuPan_GetPhotoFramebufferWidth(),
             MikuPan_GetPhotoFramebufferHeight());
-        MikuPan_UpdatePhotoSaveBufferFromPreview();
+        if (!g_photo_readback_token)
+        {
+            MikuPan_UpdatePhotoSaveBufferFromPreview();
+            MikuPan_UpdatePhotoPreviewTextureRGBA(
+                g_photo_preview_w, g_photo_preview_h, g_photo_preview_rgba);
+        }
         g_photo_capture_valid = 1;
-        MikuPan_UpdatePhotoPreviewTextureRGBA(
-            g_photo_preview_w,
-            g_photo_preview_h,
-            g_photo_preview_rgba);
         MikuPan_SetPhotoCaptureScreenCopyEffectsSuppressed(0);
         return 1;
     }
@@ -288,13 +338,12 @@ static void MikuPan_ClearResolvedPhotoHint3DBase(void)
 
 static void MikuPan_StageResolvedPhotoCaptureAsHint3DBase(void)
 {
-    if (!g_photo_capture_valid || g_photo_preview_rgba == NULL)
+    if (!g_photo_capture_valid || g_photo_preview_rgba == NULL || !FinishPhotoReadback(true))
     {
         return;
     }
 
-    g_photo_hint3d_base_valid = 1;
-    MikuPan_UpdatePhotoBasePreviewTextureRGBA(
+    g_photo_hint3d_base_valid = MikuPan_UpdatePhotoBasePreviewTextureRGBA(
         g_photo_preview_w,
         g_photo_preview_h,
         g_photo_preview_rgba);
@@ -311,9 +360,14 @@ int MikuPan_HasPhotoCapture(void)
     return g_photo_capture_valid != 0;
 }
 
+int MikuPan_ResolvePhotoCapture(void)
+{
+    return g_photo_capture_valid && FinishPhotoReadback(true);
+}
+
 static void MikuPan_ClearStagedPhotoCaptureForSave(void)
 {
-    g_photo_capture_valid = 0;
+    DiscardPhotoCapture();
     MikuPan_ClearPhotoFrameOverlay();
 }
 
@@ -334,22 +388,145 @@ void MikuPan_OnHiddenFurniturePhotoStart(void)
 
 void MikuPan_TakePhotoFromResolvedScreen(void)
 {
-    if (!g_photo_capture_valid && !MikuPan_CapturePhotoForLater())
+    if ((!g_photo_capture_valid && !MikuPan_CapturePhotoForLater()) ||
+        !FinishPhotoReadback(true))
     {
         TakePhotoFromScreen();
         return;
     }
 
+    g_photo_compression_due = false;
     *(int *)MikuPan_GetHostAddress(EVENT_ADDRESS) = 0x18000;
     memcpy((u_char *)MikuPan_GetHostAddress(EVENT_ADDRESS) + 16,
            g_photo_capture_555,
            sizeof(g_photo_capture_555));
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // Every successful capture has already supplied this exact preview.
+    // Retry if the first allocation failed or the renderer was reset.
+    if (MikuPan_HasPhotoPreviewTexture(g_photo_preview_w, g_photo_preview_h))
+        return;
+#endif
     MikuPan_UpdatePhotoPreviewTextureRGBA(
         g_photo_preview_w,
         g_photo_preview_h,
         g_photo_preview_rgba);
 }
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+// The capture buffer is private to this file. From a successful
+// FinishPhotoReadback(true) until the next EnsurePhotoPreviewBuffer it
+// is read-only. A single export can borrow it for that interval without
+// another 384 KiB allocation or a copy on the commit frame.
+struct AlbumExport
+{
+    SDL_Thread *thread;
+    const unsigned char *pixels;
+    int width, height;
+    unsigned int epoch;
+    bool retry;
+    char path[1024];
+};
+
+static AlbumExport album_export;
+
+static int SDLCALL WriteAlbumExport(void *data)
+{
+    auto &job = *static_cast<AlbumExport *>(data);
+    // Keep an incomplete write out of the list of finished images. Never
+    // reuse a name left by another capture or an interrupted export.
+    struct stat st;
+    char temporary[sizeof(job.path) + 6];
+    const int base = (int)strlen(job.path) - 4;
+    if (base < 1 || base + 8 > (int)sizeof(job.path))
+        return 0;
+    for (int i = 0; i <= 99; ++i)
+    {
+        if (i)
+            snprintf(job.path + base, sizeof(job.path) - base, "-%02d.png", i);
+        snprintf(temporary, sizeof(temporary), "%s.part", job.path);
+        if (stat(job.path, &st) == 0)
+            continue;
+        if (errno != ENOENT)
+            return 0;
+        if (stat(temporary, &st) == 0)
+            continue;
+        if (errno != ENOENT)
+            return 0;
+#ifdef __vita__
+        // Reserve the staging name before allowing the writer to truncate it.
+        const SceUID fd = sceIoOpen(temporary, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_EXCL, 0666);
+        if (fd < 0)
+            return 0;
+        const bool reserved = sceIoClose(fd) >= 0;
+#else
+        FILE *file = fopen(temporary, "wbx");
+        if (!file)
+            return 0;
+        const bool reserved = fclose(file) == 0;
+#endif
+        if (reserved && MikuPan_ScreenshotWritePng(temporary, job.pixels, job.width, job.height))
+        {
+#ifdef __vita__
+            // Vita libc rename removes the destination first.
+            if (sceIoRename(temporary, job.path) == 0)
+#else
+            if (rename(temporary, job.path) == 0)
+#endif
+                return 1;
+        }
+        remove(temporary);
+        return 0;
+    }
+    return 0;
+}
+
+static void ReportAlbumExport(int ok)
+{
+    if (ok)
+        info_log("Album photo exported: %s (%dx%d)", album_export.path,
+                 album_export.width, album_export.height);
+    else
+        info_log("Album photo export: failed to write %s", album_export.path);
+}
+
+void MikuPan_ServiceAlbumExport(MikuPan_AlbumExportAction action)
+{
+    SDL_Thread *thread = album_export.thread;
+    if (!thread && !album_export.retry)
+        return;
+    // Power callbacks run on a different thread. Only the game thread
+    // services the worker, including across a suspend with no SDL event.
+    const bool finish = action == ALBUM_EXPORT_FINISH;
+    if (!finish && MikuPan_PowerIsSuspended())
+        return;
+    if (thread && action == ALBUM_EXPORT_POLL && SDL_GetThreadState(thread) != SDL_THREAD_COMPLETE)
+        return;
+    int ok = 0;
+    if (thread)
+    {
+        SDL_WaitThread(thread, &ok);
+        album_export.thread = nullptr;
+    }
+    // The device may have suspended while SDL_WaitThread was running.
+    // A replacement or quit must always end the loan of the preview.
+    album_export.retry = !ok && !finish && MikuPan_PowerIsSuspended();
+    if (album_export.retry)
+        return;
+    if (!ok && album_export.epoch != MikuPan_PowerGetResumeEpoch() && !MikuPan_PowerIsSuspended())
+    {
+        album_export.epoch = MikuPan_PowerGetResumeEpoch();
+        if (!finish)
+        {
+            album_export.thread = SDL_CreateThread(WriteAlbumExport, "photo-png", &album_export);
+            if (album_export.thread)
+                return;
+        }
+        ok = WriteAlbumExport(&album_export);
+    }
+    ReportAlbumExport(ok);
+}
+#endif
 
 void MikuPan_ExportAlbumPhotoPng(int slot_no)
 {
@@ -358,7 +535,7 @@ void MikuPan_ExportAlbumPhotoPng(int slot_no)
         return;
     }
 
-    if (!g_photo_capture_valid || g_photo_preview_rgba == NULL)
+    if (!g_photo_capture_valid || g_photo_preview_rgba == NULL || !FinishPhotoReadback(true))
     {
         return;
     }
@@ -384,6 +561,17 @@ void MikuPan_ExportAlbumPhotoPng(int slot_no)
         return;
     }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    MikuPan_ServiceAlbumExport(ALBUM_EXPORT_FINISH);
+    album_export.pixels = g_photo_preview_rgba;
+    album_export.width = g_photo_preview_w;
+    album_export.height = g_photo_preview_h;
+    memcpy(album_export.path, path, strlen(path) + 1);
+    album_export.epoch = MikuPan_PowerGetResumeEpoch();
+    album_export.thread = SDL_CreateThread(WriteAlbumExport, "photo-png", &album_export);
+    if (!album_export.thread)
+        ReportAlbumExport(WriteAlbumExport(&album_export));
+#else
     if (MikuPan_ScreenshotWritePng(path, g_photo_preview_rgba,
                                    g_photo_preview_w, g_photo_preview_h))
     {
@@ -394,11 +582,14 @@ void MikuPan_ExportAlbumPhotoPng(int slot_no)
     {
         info_log("Album photo export: failed to write %s", path);
     }
+#endif
 }
 
 void MikuPan_QueueResolvedPhotoPreview(void)
 {
-    if (!g_photo_preview_drawn_this_game_frame)
+    // A raw fallback writes only to the album work area. A previous
+    // photo can still own the renderer texture at this point.
+    if (MikuPan_UsePhotoFrameOverlay() && !g_photo_preview_drawn_this_game_frame)
     {
         MikuPan_SetPhotoPreviewOverlayActiveForFrame(
             PHOTO_CAPTURE_X, PHOTO_CAPTURE_Y,
@@ -461,8 +652,28 @@ void MikuPan_ActivatePhotoFramePreview(void)
 
 void MikuPan_ActivatePhotoFrameOverlays(void)
 {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // ReqSavePicture sets this flag once after pending hint loads. Hidden
+    // furniture clears the first capture and comes back here with its replacement.
+    if (photo_wrk.mode == PHOTO_MODE_MAKE_DISP && pic_save_flag == 1 && g_photo_capture_valid)
+        g_photo_compression_due = true;
+    if (g_photo_compression_due && FinishPhotoReadback(false))
+    {
+        g_photo_compression_due = false;
+        MikuPan_PreparePhotoCompression(g_photo_capture_555, sizeof(g_photo_capture_555));
+    }
+#endif
+    // The hidden-furniture reveal also needs the visible base.
+    // If either upload failed, keep the game's original GS sprites.
+    if (!g_photo_capture_valid ||
+        !MikuPan_HasPhotoPreviewTexture(g_photo_preview_w, g_photo_preview_h) ||
+        (hint_3d && !g_photo_hint3d_base_valid))
+    {
+        MikuPan_ClearPhotoFrameOverlay();
+        return;
+    }
     g_photo_preview_drawn_this_game_frame = 0;
-    g_photo_frame_overlay_active = g_photo_capture_valid != 0;
+    g_photo_frame_overlay_active = 1;
 
     MikuPan_ActivatePhotoFramePreview();
     MikuPan_ActivateResolvedPhotoNegative();
@@ -480,7 +691,7 @@ void MikuPan_ClearPhotoFrameOverlay(void)
 void MikuPan_ResetPhotoFrameOverlay(void)
 {
     MikuPan_SetPhotoCaptureScreenCopyEffectsSuppressed(0);
-    g_photo_capture_valid = 0;
+    DiscardPhotoCapture();
     MikuPan_ClearResolvedPhotoHint3DBase();
     MikuPan_ClearPhotoFrameOverlay();
 }

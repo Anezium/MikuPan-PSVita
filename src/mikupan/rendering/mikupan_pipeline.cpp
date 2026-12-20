@@ -60,7 +60,8 @@ static u_int g_bound_vao = 0;
 static u_int g_bound_array_buffer = 0;
 static u_int g_bound_element_buffer = 0;
 static u_int g_active_texture_unit = GL_TEXTURE0;
-static u_int g_bound_texture_2d[2] = {0, 0};
+/* Slot 2 carries the V plane of the GPU YUV movie path. */
+static u_int g_bound_texture_2d[3] = {0, 0, 0};
 static int g_viewport[4] = {-1, -1, -1, -1};
 
 MikuPan_PipelineInfo pipelines[MAX_NUMBER_OF_PIPELINES] = {0};
@@ -439,6 +440,20 @@ void MikuPan_ActiveTextureCached(u_int unit)
     g_active_texture_unit = unit;
 }
 
+void MikuPan_BindTextureSlotCached(int slot, u_int texture)
+{
+    if (slot < 0 || slot > 2)
+    {
+        return;
+    }
+
+    if (texture != g_bound_texture_2d[slot])
+    {
+        MikuPan_GPUBindTextureSlot(slot, texture);
+        g_bound_texture_2d[slot] = texture;
+    }
+}
+
 void MikuPan_BindTexture2DCached(u_int texture)
 {
     int slot = 0;
@@ -451,11 +466,7 @@ void MikuPan_BindTexture2DCached(u_int texture)
         slot = 0;
     }
 
-    if (texture != g_bound_texture_2d[slot])
-    {
-        MikuPan_GPUBindTextureSlot(slot, texture);
-        g_bound_texture_2d[slot] = texture;
-    }
+    MikuPan_BindTextureSlotCached(slot, texture);
 }
 
 void MikuPan_SetViewportCached(int x, int y, int w, int h)
@@ -479,6 +490,7 @@ void MikuPan_ResetGLBindCache(void)
     g_active_texture_unit = GL_TEXTURE0;
     g_bound_texture_2d[0] = 0;
     g_bound_texture_2d[1] = 0;
+    g_bound_texture_2d[2] = 0;
     g_viewport[0] = -1;
     g_viewport[1] = -1;
     g_viewport[2] = -1;

@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Read-only checks for a standard extracted MikuPan Vita installation."""
+# SPDX-License-Identifier: AGPL-3.0-only
+import argparse
+import configparser
+from contextlib import ExitStack
+import hashlib
+import importlib.util
+import mmap
+from pathlib import Path
+import struct
+import sys
+
+HD, BD = "IMG_HD.BIN", "IMG_BD.BIN"
+KIT = Path(__file__).resolve().parent
+UNDUB_TOOL = KIT / "make_undub_pack.py"
+if not UNDUB_TOOL.is_file() and (KIT.parent / "make_undub_pack.py").is_file():
+    UNDUB_TOOL = KIT.parent / "make_undub_pack.py"
+EU_UNDUB = "IMG_TEX_EU_UNDUB.BIN"
+JP_TEXT = "JapaneseText.bin"
+JP_TEXT_SHA256 = "7a1b5019506622da4406a068dc920dc69a9e304d3b843d490149dd5921fa10ad"
+# Index records, message bank index, pack, disc, bubble
+REGIONS = {"EU": (2169, 40, "IMG_TEX_EU.BIN", "SLES-50821", "PZEROEU01"),
+           "US": (1897, 20, "IMG_TEX.BIN", "SLUS-20388", "FFVSUS001")}
+HEADER = struct.Struct("<4sIQIIQQQIIQQQQIIQQQII")
+INDEX = struct.Struct("<II")
+TEXTURE = struct.Struct("<QHHI")
+OVERRIDE = struct.Struct("<QII")
+TEX2D = struct.Struct("<QQHHIII")
+DERIVED = struct.Struct("<QIIII")
+PATCH = struct.Struct("<II16s16s")
+UINT = struct.Struct("<I")
+
+
+class InvalidData(ValueError):
+    """The supplied data cannot be validated for a standard installation."""
+
+
+def require(condition, detail):
+    if not condition:
+        raise InvalidData(detail)
+
+
+def movie_paths(region):
+    """Loose cutscene paths in graphics/mov/movie.cpp, excluding disc padding."""
+    early = "0010 0031 1000 1031 1101 1240 1300 1331 1332 2010 2050 2061 2071 2091 2110 2131 2142 2143 2171 9000 9001 9100 9200"
+    late = "3010 3040 3080 3081 3090 4010 4031 4041 4060 4080 4090 4100 4110 4120 5010 5020"
+    for suffix in (("", "P") if region == "EU" else ("",)):
+        first, second = ("MOVIE3", "MOVIE4") if suffix else ("MOVIE", "MOVIE2")
+        yield f"{first}/TECMO{suffix}.PSS"
+        for folder, scenes in ((first, early), (second, late)):
+            for scene in scenes.split():
+                yield f"{folder}/SCN{scene}{suffix}.PSS"
+        if region == "EU":
+            for language in "EFGSI":
+                yield f"MOVIE5/SCN900{language}{suffix}.PSS"
+
+
+def identify(size, expected=None):
+    for region, (count, _, _, disc, _) in REGIONS.items():
+        if size == count * INDEX.size:
+            require(expected in (None, region), f"Found {region} ({disc}), expected {expected}. Use the matching VPK.")
+            return region
+    raise InvalidData(f"{HD} has {size} bytes. Expected 17352 (EU) or 15176 (US).")
+
+
+def check_archives(folder, expected=None):
+    """Mirror CheckGameData in mikupan/host/asset_check.cpp."""
+    hd, bd = folder / HD, folder / BD
+    region = identify(hd.stat().st_size, expected)
+    size = bd.stat().st_size
+    require(size > 0, f"{BD} is empty.")
+    raw = hd.read_bytes()
+    require(len(raw) == REGIONS[region][0] * INDEX.size, f"{HD} changed during the check.")
+    entries = list(INDEX.iter_unpack(raw))
+    for i, (sector, length) in enumerate(entries):
+        require(sector * 2048 + length <= size, f"{HD} entry {i} extends beyond {BD}. Check the disc pair.")
+    sector, length = entries[REGIONS[region][1]]
+    with bd.open("rb") as stream:
+        stream.seek(sector * 2048)
+        table = stream.read(min(512, length))
+    require(len(table) >= 4, "Missing message bank in IMG_BD.BIN.")
+    first = UINT.unpack_from(table)[0]
+    require(200 <= first <= len(table) and first % 4 == 0, "Invalid message bank. Check that the archives match.")
+    for (offset,) in UINT.iter_unpack(table[:first]):
+        require(first <= offset <= length, "Message bank offset out of range. Check that the archives match.")
+    return region, raw, entries
+
+
+def check_pack(pack, bd, raw, entries, japanese_bd=None, jp_offset=None):
+    """Mirror the v4 OpenPack metadata and BD probes, without loading pixels."""
+    size = pack.stat().st_size
+    require(size >= HEADER.size, f"{pack.name} is incomplete.")
+    with pack.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data, ExitStack() as stack:
+        local = stack.enter_context(bd.open("rb"))
+        local_size = bd.stat().st_size
+        expected_size = local_size
+        if japanese_bd is not None:
+            require(jp_offset is not None and local_size <= jp_offset, "Invalid archive boundary.")
+            japanese = stack.enter_context(japanese_bd.open("rb"))
+            expected_size = jp_offset + japanese_bd.stat().st_size
+        (magic, version, _, textures, count, tex, overrides, index, hd_size, _, bd_size,
+         pack_size, probes, sprites, nsprites, nderived, derived, patches, ranges, npatches, _) = HEADER.unpack_from(data)
+        require(magic == b"MPTX" and version == 4, f"{pack.name} is not MPTX v4. Bake it again.")
+        require(pack_size == size, f"{pack.name} size mismatch. Check the transfer.")
+        require(count == len(entries) and hd_size == len(raw) and bd_size == expected_size,
+                f"{pack.name} was baked for a different disc pair.")
+        tables = ((index, hd_size, 1), (tex, textures, TEXTURE.size), (overrides, count, OVERRIDE.size),
+                  (probes, count, 16), (sprites, nsprites, TEX2D.size), (derived, nderived, DERIVED.size),
+                  (patches, npatches, PATCH.size), (ranges, count, INDEX.size))
+        for start, n, stride in tables:
+            require(start + n * stride <= size, f"Table outside {pack.name} at offset {start}.")
+        require(data[index:index + hd_size] == raw, f"{pack.name} contains a different {HD}. Bake it again.")
+        for i in range(textures):
+            off, w, h, owner = TEXTURE.unpack_from(data, tex + TEXTURE.size * i)
+            require(owner < textures and off + 4 * w * h <= size, f"Invalid texture {i}.")
+            root = TEXTURE.unpack_from(data, tex + TEXTURE.size * owner)
+            require((root[0], root[3]) == (off, owner), f"Invalid texture owner for {i}.")
+        checked = 0
+        for i, (sector, length) in enumerate(entries):
+            off, n, _ = OVERRIDE.unpack_from(data, overrides + i * OVERRIDE.size)
+            if n:
+                require(n == length and off + n <= size, f"Invalid pack override {i}.")
+                middle = ((n // 2) & ~15) if n >= 32 else 0
+                position = sector * 2048
+                source = local
+                if japanese_bd is not None and position >= jp_offset:
+                    source = japanese
+                    position -= jp_offset
+                source.seek(position + middle)
+                sample = source.read(min(16, n))
+                pos = probes + 16 * i
+                require(len(sample) == min(16, n) and sample.ljust(16, b"\0") == data[pos:pos + 16],
+                        f"{BD} probe {i} differs. Bake the pack from this exact disc pair.")
+                checked += 1
+            first, total = INDEX.unpack_from(data, ranges + INDEX.size * i)
+            require(first + total <= npatches, f"Invalid patch range {i}.")
+            for j in range(first, first + total):
+                offset = UINT.unpack_from(data, patches + j * PATCH.size)[0]
+                require(offset + 16 <= length, f"Patch {j} extends beyond archive entry {i}.")
+        for i in range(nsprites):
+            off, _, w, h, first, n, _ = TEX2D.unpack_from(data, sprites + TEX2D.size * i)
+            require(1 <= w <= 4096 and 1 <= h <= 4096 and (not off or off + 4 * w * h <= size)
+                    and first + n <= nderived, f"Invalid 2D texture {i}.")
+        for i in range(nderived):
+            ref = DERIVED.unpack_from(data, derived + i * DERIVED.size)[1]
+            require(ref < nsprites and TEX2D.unpack_from(data, sprites + ref * TEX2D.size)[0] != 0,
+                    f"Invalid derived texture {i}.")
+    return checked
+
+
+def nonempty(path):
+    return path.is_file() and path.stat().st_size > 0
+
+
+def check_japanese(root, folder, raw, require_movies):
+    """Reconstruct the runtime directory in memory and probe both original archives."""
+    require(UNDUB_TOOL.is_file(), "Missing make_undub_pack.py. Extract the complete data kit.")
+    spec = importlib.util.spec_from_file_location("make_undub_pack", UNDUB_TOOL)
+    undub = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(undub)
+    try:
+        count, rows = undub.load_undub_table(undub.DATA_HEADER)
+        names = undub.load_name_tables(undub.NAMES_HEADER)
+        pairs = undub.resolve_undub_pairs(rows, names["EU"], "EU")
+    except SystemExit as exc:
+        raise InvalidData(str(exc)) from exc
+    jp = root / "undub"
+    pack = root / EU_UNDUB
+    require(nonempty(jp / HD) and nonempty(jp / BD), "Missing Japanese archives in undub/.")
+    require(nonempty(pack), f"Missing {EU_UNDUB}. Prepare it from both discs.")
+    require((jp / HD).stat().st_size == count * INDEX.size, "Wrong Japanese disc index. Expected SLPS-25074.")
+    jp_hd = (jp / HD).read_bytes()
+    size = (jp / BD).stat().st_size
+    require(undub.JP_OFFSET + size <= undub.MAX_ARCHIVE_SIZE, "Japanese archive is too large.")
+    combined = bytearray(raw)
+    for local_id, jp_id in pairs:
+        sector, length = INDEX.unpack_from(jp_hd, jp_id * INDEX.size)
+        require(length and sector * 2048 + length <= size, f"Missing or incomplete Japanese entry {jp_id}.")
+        INDEX.pack_into(combined, local_id * INDEX.size, sector + undub.JP_SECTOR_BASE, length)
+    probes = check_pack(pack, folder / BD, combined, list(INDEX.iter_unpack(combined)), jp / BD, undub.JP_OFFSET)
+    # Japanese cutscenes use the original unsuffixed names in MOVIE and MOVIE2.
+    movies = list(movie_paths("US"))
+    missing = [p for p in movies if not nonempty(jp / p)]
+    warnings = []
+    if missing:
+        message = f"{len(missing)} Japanese movies missing or empty, including " + ", ".join(missing[:3])
+        require(not require_movies, message)
+        warnings.append(message)
+    return [f"{pack} / {len(pairs)} Japanese mappings / {probes} BD probes",
+            f"{len(movies) - len(missing)}/{len(movies)} Japanese cutscenes present and nonempty"], warnings
+
+
+def configuration_warnings(root, japanese=False):
+    # Never follow paths read from mikupan.ini on a host computer.
+    ini = root / "mikupan.ini"
+    if ini.is_file():
+        cfg = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            with ini.open("r", encoding="utf-8-sig") as src:
+                cfg.read_file(src)
+            base = cfg.get("paths", "data_folder", fallback="").rstrip("/").lower()
+            if base not in ("", "ux0:data/mikupan") or any(
+                    cfg.get("paths", key, fallback="").strip() for key in ("iso_path", "img_hd_path", "img_bd_path")):
+                yield "Custom [paths] in mikupan.ini may override this folder. This check covers the standard layout."
+            if not japanese and cfg.getboolean("undub", "enabled", fallback=False):
+                yield "Undub is enabled. This check only verifies the standard disc and pack."
+        except (ValueError, configparser.Error):
+            yield "Could not parse mikupan.ini. This check covers the standard layout."
+    if (root / "autotest.cfg").is_file() or (root / "run_diag.flag").is_file():
+        yield "Test or diagnostic flags present. Move them aside for a normal launch."
+
+
+def check_japanese_text(path):
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size == 662118 and
+            hashlib.sha256(path.read_bytes()).hexdigest() == JP_TEXT_SHA256,
+            f"Invalid {path}. Regenerate it with make_japanese_text.py from the Japanese disc.")
+
+
+def check_folder(root, expected=None, archives_only=False, require_movies=False, japanese=False):
+    require(root.is_dir(), f"Expected an extracted data directory at {root}.")
+    warnings = list(configuration_warnings(root, japanese))
+    folders = (root, root / "game")
+    pairs = [p for p in folders if nonempty(p / HD) and nonempty(p / BD)]
+    require(pairs, f"Put both {HD} and {BD} in the same folder, at the root or inside game/.")
+    folder = pairs[0]
+    if len(pairs) > 1:
+        warnings.append("Two disc pairs found. The root pair takes priority over game/.")
+    region, raw, entries = check_archives(folder, expected)
+    require(not japanese or (region == "EU" and not archives_only),
+            "Japanese pack checks require the European game and both texture packs.")
+    _, _, name, disc, title_id = REGIONS[region]
+    result = [f"{region} / {disc} / {title_id} / {len(entries)} entries in {folder}"]
+    text = folder / JP_TEXT
+    if region == "EU" and not archives_only and (text.exists() or text.is_symlink()):
+        check_japanese_text(text)
+        result.append(f"{text} / Japanese messages and original fonts verified")
+    if not archives_only:
+        packs = [p / name for p in folders if (p / name).is_file()]
+        require(packs, f"Missing {name}. Bake it from this disc on a computer.")
+        if len(packs) > 1:
+            warnings.append(f"Two copies of {name}. The root pack takes priority over game/.")
+        probes = check_pack(packs[0], folder / BD, raw, entries)
+        result.append(f"{packs[0]} / MPTX v4 / {probes} BD probes")
+    movies = list(movie_paths(region))
+    missing = [p for p in movies if not nonempty(folder / p)]
+    result.append(f"{len(movies) - len(missing)}/{len(movies)} cutscene files present and nonempty")
+    if missing:
+        detail = f"{len(missing)} missing or empty cutscene files including " + ", ".join(missing[:3])
+        require(not require_movies, detail)
+        warnings.append(detail)
+    if japanese:
+        jp_result, jp_warnings = check_japanese(root, folder, raw, require_movies)
+        result.extend(jp_result)
+        warnings.extend(jp_warnings)
+    return result, warnings
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path, help="Local copy of ux0:data/MikuPan/")
+    parser.add_argument("--region", type=str.upper, choices=["EU"], default="EU", help="European Project Zero, SLES-50821")
+    parser.add_argument("--japanese", action="store_true", help="Also check the Japanese voice pack and cutscenes")
+    parser.add_argument("--archives-only", action="store_true", help="Skip pack checks before baking")
+    parser.add_argument("--require-movies", action="store_true", help="Fail if any cutscene file is missing or empty")
+    args = parser.parse_args()
+    try:
+        result, warnings = check_folder(args.folder, args.region, args.archives_only, args.require_movies, args.japanese)
+    except (OSError, InvalidData, OverflowError) as error:
+        print(f"ERROR  {error}", file=sys.stderr)
+        return 1
+    for line in result:
+        print(f"OK     {line}")
+    for warning in warnings:
+        print(f"WARN   {warning}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

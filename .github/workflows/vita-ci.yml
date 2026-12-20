@@ -103,7 +103,7 @@ jobs:
           set -euo pipefail
           bash tools/fetch-vita-deps.sh
           bash tools/build-ffmpeg-vita.sh
-          if [ -f tools/build-vita-updater-deps.sh ]; then
+          if [ -f tools/build-vita-updater-deps.sh ] && { [ ! -f "$FFV_DEPS_DIR/vita-updater/lib/libcurl.a" ] || [ ! -f "$FFV_DEPS_DIR/vita-updater/lib/libzip.a" ]; }; then
             bash tools/build-vita-updater-deps.sh
           fi
 

@@ -10,6 +10,23 @@
 
 MIKUPAN_NAMESPACE_BEGIN
 
+/// Worker threads that shade queued meshes of the light prepass. 0 keeps the
+/// prepass on the calling thread. Defined in sglight.cpp; the platform layer
+/// sets it from its startup configuration.
+#ifndef MIKUPAN_SG_LIGHT_POOL_WORKERS
+#ifdef __vita__
+#define MIKUPAN_SG_LIGHT_POOL_WORKERS 2
+#else
+#define MIKUPAN_SG_LIGHT_POOL_WORKERS 0
+#endif
+#endif
+extern int MikuPan_SgLightPoolWorkers;
+
+/// Waits for every mesh of the current SgPreRender() walk and runs the
+/// original calculation for any mesh the workers rejected. Called by
+/// SgPreRender(); exported for the shutdown path.
+void SgFlushLightPool(void);
+
 void SgPreRenderDbgOn();
 void SgPreRenderDbgOff();
 void QueSetMatrix(sceVu0FMATRIX m, int que, sceVu0FVECTOR v);
@@ -24,6 +41,9 @@ void SetBWLight(sceVu0FVECTOR col);
 void SetMaterialPointer();
 void ClearMaterialCache(HeaderSection *hs);
 void SetMaterialDataVU(u_int *prim);
+#ifdef MIKUPAN_VITA_EXTEND_PRESET_RUNS
+bool SgMaterialRepeatIsNoop(const u_int *prim, int preceding_meshes);
+#endif
 void SetMaterialPointerCoord();
 void SetMaterialPointerCoordVU();
 void SetMaterialDataPrerender();
@@ -31,6 +51,7 @@ void SetMaterialData(u_int *prim);
 void SetPointGroup();
 void SetSpotGroup(sceVu0FMATRIX wlmtx);
 void SetLightData(SgCOORDUNIT *cp0, SgCOORDUNIT *cp1);
+void SetDrawLightData(SgCOORDUNIT *cp);
 void SgSetInfiniteLights(sceVu0FVECTOR eye, SgLIGHT *lights, int num);
 void SgSetPointLights(SgLIGHT *lights, int num);
 void SgSetSpotLights(SgLIGHT *lights, int num);
@@ -51,6 +72,7 @@ void SgPreRender(void *sgd_top, int pnum); /// Initially not there, added after
 void ClearPreRenderMeshData(u_int *prim);
 void SgClearPreRenderPrim(u_int *prim);
 void SgClearPreRender(void *sgd_top, int pnum);
+void SgResetPreRender(void *sgd_top);
 
 
 MIKUPAN_NAMESPACE_END

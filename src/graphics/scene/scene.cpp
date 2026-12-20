@@ -862,7 +862,10 @@ void SceneScenePrerender()
 
     disp_room = sc->room_no;
 
-    if (disp_room == 0xff && room_addr_tbl[disp_room].near_sgd != 0)
+    // A cutscene can switch palettes before its room is loaded. Lights can
+    // be embedded in the model or supplied in a separate pack.
+    if ((unsigned)disp_room >= sizeof(room_addr_tbl) / sizeof(room_addr_tbl[0]) ||
+        (!room_addr_tbl[disp_room].near_sgd && !room_addr_tbl[disp_room].lit_data))
     {
         return;
     }
@@ -877,17 +880,15 @@ void SceneScenePrerender()
 
     tmpModelp = room_addr_tbl[disp_room].near_sgd;
 
-    if (disp_room != 0xff && tmpModelp != NULL)
+    if (tmpModelp != NULL)
     {
-        SgClearPreRender(tmpModelp, -1);
-        SgPreRender(tmpModelp, -1);
+        SgResetPreRender(tmpModelp);
 
         tmpModelp = room_addr_tbl[disp_room].ss_sgd;
 
         if (tmpModelp != NULL)
         {
-            SgClearPreRender(tmpModelp, -1);
-            SgPreRender(tmpModelp, -1);
+            SgResetPreRender(tmpModelp);
         }
     }
 
@@ -898,8 +899,7 @@ void SceneScenePrerender()
 
         if (tmpModelp != NULL)
         {
-            SgClearPreRender(tmpModelp, -1);
-            SgPreRender(tmpModelp, -1);
+            SgResetPreRender(tmpModelp);
         }
     }
 
@@ -910,8 +910,7 @@ void SceneScenePrerender()
 
         if (tmpModelp != NULL)
         {
-            SgClearPreRender(tmpModelp, -1);
-            SgPreRender(tmpModelp, -1);
+            SgResetPreRender(tmpModelp);
         }
     }
 }

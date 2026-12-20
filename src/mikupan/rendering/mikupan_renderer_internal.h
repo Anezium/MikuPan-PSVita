@@ -19,6 +19,13 @@ typedef struct
 
 extern MikuPan_RenderWindow mikupan_render;
 extern MikuPan_MsaaBufferObject render_back_msaa;
+#ifdef MIKUPAN_USE_GXM_BACKEND
+extern "C" void MikuPan_VitaGpuPrepareRenderTarget(unsigned int texture_id);
+const MikuPan_TextureInfo *MikuPan_GetPhotoFadeTarget();
+void MikuPan_ReferencePhotoPreview(unsigned int id, int width, int height);
+unsigned int MikuPan_PhotoReviewBlackSerial();
+void MikuPan_VitaPrepareScreenCopyTarget(int width, int height);
+#endif
 
 extern mat4 WorldClipView;
 extern mat4 WorldView;
@@ -41,6 +48,7 @@ void MikuPan_SetViewProjectionMatrices(float *view_matrix,
                                        float *projection_matrix);
 void MikuPan_SetWorldSpaceModelTransform(void);
 void MikuPan_InvalidateModelTransformCache(void);
+void MikuPan_InvalidateLightView(void);
 void MikuPan_ShadowDebugBeginFrame(void);
 void MikuPan_ShadowDebugRecordCasterMeshType(int mesh_type);
 void MikuPan_ShadowDebugRecordReceiverMeshType(int mesh_type);

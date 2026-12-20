@@ -17,7 +17,13 @@
 #include "graphics/graph3d/sglib.h"
 #include "graphics/graph3d/sglight.h"
 #include "graphics/graph3d/sg_skin_inline.h"
+#ifdef __vita__
+#include "graphics/graph3d/sg_skinpool.h"
+#endif
 #include "main/glob.h"
+#ifdef __vita__
+#include "ingame/event/ev_load.h"
+#endif
 #include "mikupan/debug/mikupan_logging_c.h"
 #include "mikupan/rendering/mikupan_baked_texture.h"
 #include "mikupan/rendering/mikupan_profiler.h"
@@ -42,10 +48,13 @@ extern SgSourceChainTag SgSu_dma_starts();
 #define Q12_4(i, f) (((i) << 4) | ((f) & 0xF))
 #define SCRATCHPAD ((u_int *) ps2_virtual_scratchpad)
 
+extern int disp_frame_counter;
+
 static int write_flg = 0;
 static int write_counter = 0;
 static int dbg_flg = 0;
 static int debug_sign = 0;
+static bool g_vn_pose_reuse_copy = false;
 static int o0 = 0;
 static int o1 = 0;
 sceVu0FVECTOR work_vf18;
@@ -123,6 +132,8 @@ void PutDebugSign()
 
 void SgSetVNBuffer(sceVu0FVECTOR *vnarray, int size)
 {
+    MikuPan_SgInvalidateVnBuffer();
+    MikuPan_SgBumpRigidPoseEpoch();
     vertex_buffer = vnarray;
     normal_buffer = vnarray + size / 2;
     vnbuf_size = size / 2;
@@ -198,6 +209,11 @@ label:
 
 void SetVU1Header()
 {
+#if MIKUPAN_VITA_HARDWARE
+    // The host renderer never consumes the emulated VU1 header. Keeping the
+    // 47-qword DMA write here also forced a mid-frame model-cache flush.
+    return;
+#else
     sceVu0FVECTOR *svec;
     sceVu0FVECTOR *dvec;
     int i;
@@ -226,106 +242,1239 @@ void SetVU1Header()
 
     AppendDmaBuffer(47);
     FlushModel(0);
+#endif
 }
 
-void CalcVertexBuffer(u_int *prim)
+// Only the final list's work registers survive CalcVertexBuffer. The
+// packet builders read the two output arrays after the lists are complete.
+template<bool normals>
+static void SkinWeightedListsDirect(const VERTEXLIST *lists, sceVu0FVECTOR *dst,
+                                    const sceVu0FVECTOR *src, const SgCOORDUNIT *coord)
 {
+    for (int i = 0; i < lists->list_num; ++i)
+    {
+        const ONELIST &bones = lists->lists[i];
+        SgSkinCalcList<normals>(dst, src, bones.vIdx,
+                                coord[bones.cn0].lwmtx, coord[bones.cn1].lwmtx);
+        dst += bones.vIdx;
+        src += 2 * bones.vIdx;
+    }
+}
+
+template<bool normals>
+static void SkinWeightedLists(const VERTEXLIST *lists, sceVu0FVECTOR *dst, u_int source)
+{
+    const sceVu0FVECTOR *src = (const sceVu0FVECTOR *) MikuPan_GetHostPointer(source);
+    SkinWeightedListsDirect<normals>(lists, dst, src, lcp);
+}
+
+static const void *g_vn_owner_sgd = NULL;
+static u_int *g_vn_owner_prim = NULL;
+static int g_vn_owner_frame = -1;
+static SgCOORDUNIT *g_vn_owner_lcp = NULL;
+static PHEAD *g_vn_owner_lphead = NULL;
+static int g_vn_owner_blocks = 0;
+static int g_vn_owner_bones = 0;
+static u_int g_vn_owner_weighted_list = 0;
+static u_int g_vn_owner_weighted_vertex = 0;
+static u_int g_vn_owner_weighted_normal = 0;
+static unsigned int g_vn_owner_generation = 0;
+static unsigned int g_vn_generation_counter = 0;
+static unsigned char *g_vn_owner_lwmtx = NULL;
+static size_t g_vn_owner_lwmtx_capacity = 0;
+static sceVu0FMATRIX g_vn_owner_work_matrix_0 = {0};
+static sceVu0FMATRIX g_vn_owner_work_matrix_1 = {0};
+static void (*g_vn_async_join)(void) = NULL;
+
+#define VN_POSE_TABLE_SIZE 16
+#define VN_SKELETON_POOL_SIZE 12
+
+typedef struct VnSkeletonSnapshot
+{
+    int frame;
+    SgCOORDUNIT *lcp;
+    int blocks;
+    unsigned int refs;
+    unsigned char *lwmtx;
+    size_t capacity;
+} VnSkeletonSnapshot;
+
+typedef struct VnPoseEntry
+{
+    const void *sgd;
+    u_int *prim;
+    int frame;
+    SgCOORDUNIT *lcp;
+    PHEAD *lphead;
+    int blocks;
+    u_int weighted_list;
+    u_int weighted_vertex;
+    u_int weighted_normal;
+    unsigned int generation;
+    unsigned int age;
+    int skeleton;
+    int bones;
+    sceVu0FMATRIX work_matrix_0;
+    sceVu0FMATRIX work_matrix_1;
+} VnPoseEntry;
+
+static VnSkeletonSnapshot g_vn_skeletons[VN_SKELETON_POOL_SIZE];
+static VnPoseEntry g_vn_pose_table[VN_POSE_TABLE_SIZE];
+static int g_vn_pose_frame = -1;
+static unsigned int g_vn_pose_age = 0;
+
+static u_int *g_vn_deferred_prim = NULL;
+static const void *g_vn_deferred_sgd = NULL;
+static int g_vn_deferred_frame = -1;
+static SgCOORDUNIT *g_vn_deferred_lcp = NULL;
+static PHEAD *g_vn_deferred_lphead = NULL;
+static int g_vn_deferred_blocks = 0;
+static int g_vn_deferred_bones = 0;
+static u_int g_vn_deferred_weighted_list = 0;
+static u_int g_vn_deferred_weighted_vertex = 0;
+static u_int g_vn_deferred_weighted_normal = 0;
+static unsigned int g_vn_deferred_generation = 0;
+static int g_vn_deferred_skeleton = -1;
+static sceVu0FMATRIX g_vn_deferred_work_matrix_0 = {0};
+static sceVu0FMATRIX g_vn_deferred_work_matrix_1 = {0};
+
+static const void *g_vn_active_sgd = NULL;
+static unsigned int g_vn_active_generation = 0;
+static int g_vn_active_frame = -1;
+
+static unsigned int g_rigid_pose_epoch = 1;
+
+#define VN_SKELETON_MAX_BLOCKS 64
+unsigned int MikuPan_SgGetRigidPoseEpoch(void)
+{
+    return __atomic_load_n(&g_rigid_pose_epoch, __ATOMIC_ACQUIRE);
+}
+
+void MikuPan_SgBumpRigidPoseEpoch(void)
+{
+    unsigned int v = __atomic_add_fetch(&g_rigid_pose_epoch, 1u, __ATOMIC_ACQ_REL);
+    if (v == 0)
+    {
+        unsigned int expected = 0;
+        __atomic_compare_exchange_n(&g_rigid_pose_epoch, &expected, 1u, false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    }
+}
+
+static unsigned int VnNextGeneration(void)
+{
+    ++g_vn_generation_counter;
+    if (g_vn_generation_counter == 0)
+    {
+        g_vn_generation_counter = 1;
+    }
+    return g_vn_generation_counter;
+}
+
+static void VnPosePrepareFrame(void)
+{
+    if (g_vn_pose_frame == disp_frame_counter)
+    {
+        return;
+    }
+
+    memset(g_vn_pose_table, 0, sizeof(g_vn_pose_table));
+    for (int i = 0; i < VN_SKELETON_POOL_SIZE; i++)
+    {
+        g_vn_skeletons[i].frame = -1;
+        g_vn_skeletons[i].lcp = NULL;
+        g_vn_skeletons[i].blocks = 0;
+        g_vn_skeletons[i].refs = 0;
+    }
+    g_vn_pose_frame = disp_frame_counter;
+    g_vn_pose_age = 0;
+    g_vn_deferred_prim = NULL;
+    g_vn_deferred_generation = 0;
+    g_vn_deferred_skeleton = -1;
+    g_vn_active_sgd = NULL;
+    g_vn_active_generation = 0;
+    g_vn_active_frame = -1;
+}
+
+static void VnPoseActivate(const void *sgd, unsigned int generation)
+{
+    if (sgd == NULL || generation == 0)
+    {
+        return;
+    }
+    g_vn_active_sgd = sgd;
+    g_vn_active_generation = generation;
+    g_vn_active_frame = disp_frame_counter;
+}
+
+// Compare packed snapshots against the strided live matrices without a
+// libc call and a NEON-to-ARM reduction for every bone. Include W and NaN bits.
+static bool VnSkeletonBytesMatch(const unsigned char *packed, const SgCOORDUNIT *coord, int blocks)
+{
+#if SG_SKIN_USE_NEON
+    static_assert(sizeof(sceVu0FMATRIX) == 64);
+    uint8x16_t a = vdupq_n_u8(0), b = a;
+    for (int i = 0; i < blocks; ++i, packed += 64)
+    {
+        const auto x = vld1q_u8_x4(packed);
+        const auto y = vld1q_u8_x4((const unsigned char *)coord[i].lwmtx);
+        a = vorrq_u8(a, vorrq_u8(veorq_u8(x.val[0], y.val[0]), veorq_u8(x.val[1], y.val[1])));
+        b = vorrq_u8(b, vorrq_u8(veorq_u8(x.val[2], y.val[2]), veorq_u8(x.val[3], y.val[3])));
+    }
+    const auto d = vreinterpretq_u32_u8(vorrq_u8(a, b));
+    const auto pair = vorr_u32(vget_low_u32(d), vget_high_u32(d));
+    return vget_lane_u32(vpmax_u32(pair, pair), 0) == 0;
+#else
+    for (int i = 0; i < blocks; ++i, packed += sizeof(sceVu0FMATRIX))
+        if (memcmp(packed, coord[i].lwmtx, sizeof(sceVu0FMATRIX))) return false;
+    return true;
+#endif
+}
+
+static void VnSkeletonCopyFromCoord(unsigned char *dst, const SgCOORDUNIT *coord, int blocks)
+{
+    for (int i = 0; i < blocks; i++)
+    {
+#if SG_SKIN_USE_NEON
+        vst1q_u8_x4(dst + (size_t)i * 64, vld1q_u8_x4((const unsigned char *)coord[i].lwmtx));
+#else
+        memcpy(dst + (size_t)i * sizeof(sceVu0FMATRIX),
+               coord[i].lwmtx, sizeof(sceVu0FMATRIX));
+#endif
+    }
+}
+
+static int VnSkeletonStoreSnapshot(int slot, SgCOORDUNIT *coord, int blocks, int frame)
+{
+    if (slot < 0 || slot >= VN_SKELETON_POOL_SIZE || coord == NULL || blocks <= 0)
+    {
+        return 0;
+    }
+
+    VnSkeletonSnapshot *snapshot = &g_vn_skeletons[slot];
+    const size_t bytes = (size_t)blocks * sizeof(sceVu0FMATRIX);
+    if (bytes > snapshot->capacity)
+    {
+        unsigned char *grown = (unsigned char *) realloc(snapshot->lwmtx, bytes);
+        if (grown == NULL)
+        {
+            return 0;
+        }
+        snapshot->lwmtx = grown;
+        snapshot->capacity = bytes;
+    }
+
+    VnSkeletonCopyFromCoord(snapshot->lwmtx, coord, blocks);
+    snapshot->frame = frame;
+    snapshot->lcp = coord;
+    snapshot->blocks = blocks;
+    return 1;
+}
+
+static int VnSkeletonMatches(int slot, const SgCOORDUNIT *coord, int blocks, int frame)
+{
+    if (slot < 0 || slot >= VN_SKELETON_POOL_SIZE || coord == NULL)
+    {
+        return 0;
+    }
+
+    const VnSkeletonSnapshot *snapshot = &g_vn_skeletons[slot];
+    if (snapshot->frame != frame || snapshot->lcp != coord ||
+        snapshot->blocks < blocks || snapshot->lwmtx == NULL)
+    {
+        return 0;
+    }
+
+    return VnSkeletonBytesMatch(snapshot->lwmtx, coord, blocks);
+}
+
+static int VnSkeletonAcquireFor(SgCOORDUNIT *coord, int blocks, int frame)
+{
+    VnPosePrepareFrame();
+    if (coord == NULL || blocks <= 0)
+    {
+        return -1;
+    }
+
+    int free_slot = -1;
+    int reusable_mismatch = -1;
+    for (int i = 0; i < VN_SKELETON_POOL_SIZE; i++)
+    {
+        VnSkeletonSnapshot *snapshot = &g_vn_skeletons[i];
+        if (snapshot->frame == frame && snapshot->lcp == coord && snapshot->blocks >= blocks)
+        {
+            if (VnSkeletonMatches(i, coord, blocks, frame))
+            {
+                return i;
+            }
+            if (snapshot->refs == 0 && reusable_mismatch < 0)
+            {
+                reusable_mismatch = i;
+            }
+            continue;
+        }
+        if (snapshot->refs == 0 && free_slot < 0)
+        {
+            free_slot = i;
+        }
+    }
+
+    const int slot = reusable_mismatch >= 0 ? reusable_mismatch : free_slot;
+    if (slot < 0 || !VnSkeletonStoreSnapshot(slot, coord, blocks, frame))
+    {
+        return -1;
+    }
+    return slot;
+}
+
+static void VnPoseReleaseSkeleton(VnPoseEntry *entry)
+{
+    if (entry == NULL || entry->skeleton < 0 || entry->skeleton >= VN_SKELETON_POOL_SIZE)
+    {
+        return;
+    }
+    VnSkeletonSnapshot *snapshot = &g_vn_skeletons[entry->skeleton];
+    if (snapshot->refs != 0)
+    {
+        --snapshot->refs;
+    }
+    entry->skeleton = -1;
+}
+
+static int VnPoseKeyMatches(const VnPoseEntry *entry, const void *sgd, u_int *prim,
+                            int frame, const SgCOORDUNIT *coord, const PHEAD *phead,
+                            int blocks)
+{
+    return entry != NULL && entry->generation != 0 &&
+        entry->sgd == sgd && entry->prim == prim && entry->frame == frame &&
+        entry->lcp == coord && entry->lphead == phead && entry->blocks == blocks &&
+        phead != NULL &&
+        entry->weighted_list == phead->pWeightedList &&
+        entry->weighted_vertex == phead->pWeightedVertex &&
+        entry->weighted_normal == phead->pWeightedNormal;
+}
+
+static VnPoseEntry *VnPoseFindExact(const void *sgd, u_int *prim, int frame,
+                                    const SgCOORDUNIT *coord, const PHEAD *phead,
+                                    int blocks)
+{
+    for (int i = 0; i < VN_POSE_TABLE_SIZE; i++)
+    {
+        if (VnPoseKeyMatches(&g_vn_pose_table[i], sgd, prim, frame, coord, phead, blocks))
+        {
+            return &g_vn_pose_table[i];
+        }
+    }
+    return NULL;
+}
+
+static VnPoseEntry *VnPoseFindCertified(u_int *prim)
+{
+    VnPosePrepareFrame();
+    VnPoseEntry *entry = VnPoseFindExact(
+        sgd_top_addr, prim, disp_frame_counter, lcp, lphead, blocksm);
+    if (entry == NULL || !VnSkeletonMatches(entry->skeleton, lcp, entry->bones, disp_frame_counter))
+    {
+        return NULL;
+    }
+    entry->age = ++g_vn_pose_age;
+    return entry;
+}
+
+static void VnPosePublishContext(const void *sgd, u_int *prim, int frame,
+                                 SgCOORDUNIT *coord, PHEAD *phead, int blocks,
+                                 u_int weighted_list, u_int weighted_vertex,
+                                 u_int weighted_normal, unsigned int generation,
+                                 const sceVu0FVECTOR *work0,
+                                 const sceVu0FVECTOR *work1)
+{
+    if (sgd == NULL || prim == NULL || coord == NULL || phead == NULL || generation == 0)
+    {
+        return;
+    }
+
+    const int skeleton = VnSkeletonAcquireFor(coord, g_vn_owner_bones, frame);
+    if (skeleton < 0)
+    {
+        return;
+    }
+
+    VnPoseEntry *entry = VnPoseFindExact(sgd, prim, frame, coord, phead, blocks);
+    if (entry == NULL)
+    {
+        unsigned int oldest = 0xffffffffu;
+        for (int i = 0; i < VN_POSE_TABLE_SIZE; i++)
+        {
+            if (g_vn_pose_table[i].generation == 0)
+            {
+                entry = &g_vn_pose_table[i];
+                break;
+            }
+            if (entry == NULL || g_vn_pose_table[i].age < oldest)
+            {
+                oldest = g_vn_pose_table[i].age;
+                entry = &g_vn_pose_table[i];
+            }
+        }
+    }
+    if (entry == NULL)
+    {
+        return;
+    }
+
+    VnPoseReleaseSkeleton(entry);
+    entry->sgd = sgd;
+    entry->prim = prim;
+    entry->frame = frame;
+    entry->lcp = coord;
+    entry->lphead = phead;
+    entry->blocks = blocks;
+    entry->bones = g_vn_owner_bones;
+    entry->weighted_list = weighted_list;
+    entry->weighted_vertex = weighted_vertex;
+    entry->weighted_normal = weighted_normal;
+    entry->generation = generation;
+    entry->age = ++g_vn_pose_age;
+    entry->skeleton = skeleton;
+    memcpy(entry->work_matrix_0, work0, sizeof(sceVu0FMATRIX));
+    memcpy(entry->work_matrix_1, work1, sizeof(sceVu0FMATRIX));
+    ++g_vn_skeletons[skeleton].refs;
+}
+
+static void VnDeferredClear(void)
+{
+    if (g_vn_deferred_skeleton >= 0 && g_vn_deferred_skeleton < VN_SKELETON_POOL_SIZE)
+    {
+        VnSkeletonSnapshot *snapshot = &g_vn_skeletons[g_vn_deferred_skeleton];
+        if (snapshot->refs != 0)
+        {
+            --snapshot->refs;
+        }
+    }
+    g_vn_deferred_prim = NULL;
+    g_vn_deferred_sgd = NULL;
+    g_vn_deferred_frame = -1;
+    g_vn_deferred_lcp = NULL;
+    g_vn_deferred_lphead = NULL;
+    g_vn_deferred_blocks = 0;
+    g_vn_deferred_weighted_list = 0;
+    g_vn_deferred_weighted_vertex = 0;
+    g_vn_deferred_weighted_normal = 0;
+    g_vn_deferred_generation = 0;
+    g_vn_deferred_skeleton = -1;
+}
+
+static void VnPoseDefer(VnPoseEntry *entry)
+{
+    if (entry == NULL)
+    {
+        return;
+    }
+
+    VnDeferredClear();
+    g_vn_deferred_prim = entry->prim;
+    g_vn_deferred_sgd = entry->sgd;
+    g_vn_deferred_frame = entry->frame;
+    g_vn_deferred_lcp = entry->lcp;
+    g_vn_deferred_lphead = entry->lphead;
+    g_vn_deferred_blocks = entry->blocks;
+    g_vn_deferred_bones = entry->bones;
+    g_vn_deferred_weighted_list = entry->weighted_list;
+    g_vn_deferred_weighted_vertex = entry->weighted_vertex;
+    g_vn_deferred_weighted_normal = entry->weighted_normal;
+    g_vn_deferred_generation = entry->generation;
+    g_vn_deferred_skeleton = entry->skeleton;
+    memcpy(g_vn_deferred_work_matrix_0, entry->work_matrix_0, sizeof(sceVu0FMATRIX));
+    memcpy(g_vn_deferred_work_matrix_1, entry->work_matrix_1, sizeof(sceVu0FMATRIX));
+    if (entry->skeleton >= 0 && entry->skeleton < VN_SKELETON_POOL_SIZE)
+    {
+        ++g_vn_skeletons[entry->skeleton].refs;
+    }
+    VnPoseActivate(entry->sgd, entry->generation);
+}
+
+void MikuPan_SgEnsureVnMaterialized(void);
+
+void MikuPan_SgInvalidateVnBuffer(void)
+{
+    if (g_vn_async_join != NULL)
+    {
+        g_vn_async_join();
+    }
+    VnDeferredClear();
+    g_vn_owner_sgd = NULL;
+    g_vn_owner_prim = NULL;
+    g_vn_owner_frame = -1;
+    g_vn_owner_lcp = NULL;
+    g_vn_owner_lphead = NULL;
+    g_vn_owner_blocks = 0;
+    g_vn_owner_weighted_list = 0;
+    g_vn_owner_weighted_vertex = 0;
+    g_vn_owner_weighted_normal = 0;
+    g_vn_owner_generation = 0;
+    g_vn_active_sgd = NULL;
+    g_vn_active_generation = 0;
+    g_vn_active_frame = -1;
+}
+
+static int VnOwnerEnsureLwmtx(int blocks)
+{
+    if (blocks <= 0)
+    {
+        return 0;
+    }
+
+    const size_t bytes = (size_t)blocks * sizeof(sceVu0FMATRIX);
+    if (bytes > g_vn_owner_lwmtx_capacity)
+    {
+        unsigned char *grown = (unsigned char *) realloc(g_vn_owner_lwmtx, bytes);
+        if (grown == NULL)
+        {
+            return 0;
+        }
+        g_vn_owner_lwmtx = grown;
+        g_vn_owner_lwmtx_capacity = bytes;
+    }
+    return 1;
+}
+
+static int VnOwnerStoreLwmtxCoord(const SgCOORDUNIT *coord, int blocks)
+{
+    if (coord == NULL || !VnOwnerEnsureLwmtx(blocks))
+    {
+        return 0;
+    }
+    VnSkeletonCopyFromCoord(g_vn_owner_lwmtx, coord, blocks);
+    return 1;
+}
+
+static int VnOwnerStoreLwmtxSnapshot(const unsigned char *snapshot, int blocks)
+{
+    if (snapshot == NULL || !VnOwnerEnsureLwmtx(blocks))
+    {
+        return 0;
+    }
+    memcpy(g_vn_owner_lwmtx, snapshot, (size_t)blocks * sizeof(sceVu0FMATRIX));
+    return 1;
+}
+
+static int VnOwnerLwmtxMatches(void)
+{
+    if (g_vn_owner_lwmtx == NULL || lcp == NULL)
+    {
+        return 0;
+    }
+
+    return VnSkeletonBytesMatch(g_vn_owner_lwmtx, lcp, g_vn_owner_bones);
+}
+
+static int VnOwnerMatches(u_int *prim)
+{
+    return g_vn_owner_generation != 0 &&
+        g_vn_owner_sgd == sgd_top_addr &&
+        g_vn_owner_prim == prim &&
+        g_vn_owner_frame == disp_frame_counter &&
+        g_vn_owner_lcp == lcp &&
+        g_vn_owner_lphead == lphead &&
+        g_vn_owner_blocks == blocksm &&
+        lphead != NULL &&
+        g_vn_owner_weighted_list == lphead->pWeightedList &&
+        g_vn_owner_weighted_vertex == lphead->pWeightedVertex &&
+        g_vn_owner_weighted_normal == lphead->pWeightedNormal &&
+        VnOwnerLwmtxMatches();
+}
+
+static void VnOwnerAssign(const void *sgd, u_int *prim, int frame,
+                          SgCOORDUNIT *coord, PHEAD *phead, int blocks,
+                          u_int weighted_list, u_int weighted_vertex,
+                          u_int weighted_normal, unsigned int generation,
+                          const sceVu0FVECTOR *work0,
+                          const sceVu0FVECTOR *work1)
+{
+    g_vn_owner_sgd = sgd;
+    g_vn_owner_prim = prim;
+    g_vn_owner_frame = frame;
+    g_vn_owner_lcp = coord;
+    g_vn_owner_lphead = phead;
+    g_vn_owner_blocks = blocks;
+    g_vn_owner_weighted_list = weighted_list;
+    g_vn_owner_weighted_vertex = weighted_vertex;
+    g_vn_owner_weighted_normal = weighted_normal;
+    memcpy(g_vn_owner_work_matrix_0, work0, sizeof(sceVu0FMATRIX));
+    memcpy(g_vn_owner_work_matrix_1, work1, sizeof(sceVu0FMATRIX));
+    g_vn_owner_generation = generation;
+}
+
+// Block zero contains setup, and sub-objects can borrow a larger skeleton.
+// Keep the packet count in the cache key, but snapshot just the prefix used
+// by both weighted lists, including both indices of the final matrix pair.
+static int VnWeightedBoneCount(u_int weighted_list)
+{
+    const auto *list = (const VERTEXLIST *)MikuPan_GetHostPointer(weighted_list);
+    if (!list) return 0;
+    int highest = -1;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        if (list->list_num < 0) return 0;
+        for (int i = 0; i < list->list_num; ++i)
+        {
+            const ONELIST &item = list->lists[i];
+            if (item.cn0 < 0 || item.cn1 < 0) return 0;
+            if (item.cn0 > highest) highest = item.cn0;
+            if (item.cn1 > highest) highest = item.cn1;
+        }
+        if (!pass) list = (const VERTEXLIST *)&list->lists[list->list_num];
+    }
+    return highest + 1;
+}
+
+static unsigned int VnOwnerPublishSkinned(const void *sgd, u_int *prim, int frame,
+                                          SgCOORDUNIT *coord, PHEAD *phead, int blocks,
+                                          u_int weighted_list, u_int weighted_vertex,
+                                          u_int weighted_normal,
+                                          const sceVu0FVECTOR *work0,
+                                          const sceVu0FVECTOR *work1)
+{
+    const int bones = VnWeightedBoneCount(weighted_list);
+    if (sgd == NULL || prim == NULL || coord == NULL || phead == NULL ||
+        !VnOwnerStoreLwmtxCoord(coord, bones))
+    {
+        return 0;
+    }
+
+    g_vn_owner_bones = bones;
+    const unsigned int generation = VnNextGeneration();
+    VnOwnerAssign(sgd, prim, frame, coord, phead, blocks,
+                  weighted_list, weighted_vertex, weighted_normal,
+                  generation, work0, work1);
+    VnPosePublishContext(sgd, prim, frame, coord, phead, blocks,
+                         weighted_list, weighted_vertex, weighted_normal,
+                         generation, work0, work1);
+    return generation;
+}
+
+template<bool normals>
+static void SkinWeightedListsSnapshot(const VERTEXLIST *lists, sceVu0FVECTOR *dst,
+                                      u_int source, const unsigned char *snapshot)
+{
+    const sceVu0FVECTOR *src = (const sceVu0FVECTOR *) MikuPan_GetHostPointer(source);
+    for (int i = 0; i < lists->list_num; ++i)
+    {
+        const ONELIST &bones = lists->lists[i];
+        const sceVu0FVECTOR *m0 = (const sceVu0FVECTOR *)
+            (snapshot + (size_t)bones.cn0 * sizeof(sceVu0FMATRIX));
+        const sceVu0FVECTOR *m1 = (const sceVu0FVECTOR *)
+            (snapshot + (size_t)bones.cn1 * sizeof(sceVu0FMATRIX));
+        SgSkinCalcList<normals>(dst, src, bones.vIdx, m0, m1);
+        dst += bones.vIdx;
+        src += 2 * bones.vIdx;
+    }
+}
+
+void MikuPan_SgEnsureVnMaterialized(void)
+{
+    if (g_vn_deferred_prim == NULL)
+    {
+        return;
+    }
+    VnPosePrepareFrame();
+    if (g_vn_async_join != NULL)
+    {
+        g_vn_async_join();
+    }
+    if (g_vn_deferred_prim == NULL)
+    {
+        return;
+    }
+
+    u_int *prim = g_vn_deferred_prim;
+    const void *sgd = g_vn_deferred_sgd;
+    const int frame = g_vn_deferred_frame;
+    SgCOORDUNIT *coord = g_vn_deferred_lcp;
+    PHEAD *phead = g_vn_deferred_lphead;
+    const int blocks = g_vn_deferred_blocks;
+    const u_int weighted_list = g_vn_deferred_weighted_list;
+    const u_int weighted_vertex = g_vn_deferred_weighted_vertex;
+    const u_int weighted_normal = g_vn_deferred_weighted_normal;
+    const unsigned int generation = g_vn_deferred_generation;
+    const int skeleton = g_vn_deferred_skeleton;
+    sceVu0FMATRIX work0;
+    sceVu0FMATRIX work1;
+    memcpy(work0, g_vn_deferred_work_matrix_0, sizeof(sceVu0FMATRIX));
+    memcpy(work1, g_vn_deferred_work_matrix_1, sizeof(sceVu0FMATRIX));
+
+    if (frame != disp_frame_counter || phead == NULL || coord == NULL ||
+        skeleton < 0 || skeleton >= VN_SKELETON_POOL_SIZE ||
+        g_vn_skeletons[skeleton].lwmtx == NULL ||
+        vertex_buffer == NULL || normal_buffer == NULL)
+    {
+        VnDeferredClear();
+        return;
+    }
+
+    const VERTEXLIST *positions =
+        (const VERTEXLIST *) MikuPan_GetHostPointer(weighted_list);
+    if (positions == NULL ||
+        MikuPan_GetHostPointer(weighted_vertex) == NULL ||
+        MikuPan_GetHostPointer(weighted_normal) == NULL)
+    {
+        VnDeferredClear();
+        return;
+    }
+    const VERTEXLIST *normals =
+        (const VERTEXLIST *) &positions->lists[positions->list_num];
+    const unsigned char *snapshot = g_vn_skeletons[skeleton].lwmtx;
+
+    SkinWeightedListsSnapshot<false>(positions, vertex_buffer, weighted_vertex, snapshot);
+    SkinWeightedListsSnapshot<true>(normals, normal_buffer, weighted_normal, snapshot);
+
+    if (!VnOwnerStoreLwmtxSnapshot(snapshot, g_vn_deferred_bones))
+    {
+        VnDeferredClear();
+        MikuPan_SgInvalidateVnBuffer();
+        return;
+    }
+    g_vn_owner_bones = g_vn_deferred_bones;
+    VnOwnerAssign(sgd, prim, frame, coord, phead, blocks,
+                  weighted_list, weighted_vertex, weighted_normal,
+                  generation, work0, work1);
+    VnPoseActivate(sgd, generation);
+    VnDeferredClear();
+}
+
+unsigned int MikuPan_SgGetVnSkinGeneration(const void *sgd_top)
+{
+    VnPosePrepareFrame();
 #ifdef __vita__
     if (mikupan_hidden_game_tick)
     {
-        // Only the packet builders read the vertex/normal scratch data.
-        // Leave the shared matrices as if both lists had been processed.
-        if (prim[3] != 0 && lphead->pWeightedList != 0)
+        return 0;
+    }
+#endif
+    if (sgd_top == NULL)
+    {
+        return 0;
+    }
+    if (sgd_top == g_vn_active_sgd && g_vn_active_frame == disp_frame_counter)
+    {
+        return g_vn_active_generation;
+    }
+    if (sgd_top == g_vn_owner_sgd && g_vn_owner_frame == disp_frame_counter)
+    {
+        return g_vn_owner_generation;
+    }
+    if (sgd_top == g_vn_deferred_sgd && g_vn_deferred_frame == disp_frame_counter)
+    {
+        return g_vn_deferred_generation;
+    }
+
+    unsigned int generation = 0;
+    unsigned int newest = 0;
+    for (int i = 0; i < VN_POSE_TABLE_SIZE; i++)
+    {
+        const VnPoseEntry *entry = &g_vn_pose_table[i];
+        if (entry->sgd == sgd_top && entry->frame == disp_frame_counter &&
+            entry->generation != 0 && entry->age >= newest)
         {
-            const VERTEXLIST *positions =
-                (const VERTEXLIST *) MikuPan_GetHostPointer(lphead->pWeightedList);
-            const VERTEXLIST *normals =
-                (const VERTEXLIST *) &positions->lists[positions->list_num];
-            const VERTEXLIST *last = normals->list_num > 0 ? normals : positions;
-            if (last->list_num > 0)
+            newest = entry->age;
+            generation = entry->generation;
+        }
+    }
+    return generation;
+}
+
+
+#ifdef __vita__
+#define SG_ENEMY_ASYNC_SKIN_MAX_ENTRIES 8
+#define SG_ENEMY_ASYNC_SKIN_MAX_VERTICES 4000
+
+typedef struct SgEnemyAsyncSkinEntry
+{
+    const void *sgd;
+    u_int *prim;
+    int frame;
+    SgCOORDUNIT *coord;
+    PHEAD *phead;
+    int blocks;
+    u_int weighted_list;
+    u_int weighted_vertex;
+    u_int weighted_normal;
+    int pos_offset;
+    int pos_count;
+    int nrm_offset;
+    int nrm_count;
+    sceVu0FMATRIX work_matrix_0;
+    sceVu0FMATRIX work_matrix_1;
+    sceVu0FMATRIX lwmtx[VN_SKELETON_MAX_BLOCKS];
+    unsigned int ready;
+} SgEnemyAsyncSkinEntry;
+
+alignas(16) static sceVu0FVECTOR g_enemy_async_pos[SG_ENEMY_ASYNC_SKIN_MAX_VERTICES];
+alignas(16) static sceVu0FVECTOR g_enemy_async_nrm[SG_ENEMY_ASYNC_SKIN_MAX_VERTICES];
+static SgEnemyAsyncSkinEntry g_enemy_async_entries[SG_ENEMY_ASYNC_SKIN_MAX_ENTRIES];
+static int g_enemy_async_entry_count = 0;
+static int g_enemy_async_pos_cursor = 0;
+static int g_enemy_async_nrm_cursor = 0;
+
+static u_int *SgFindWeightedSkinPrim(HeaderSection *hs)
+{
+    u_int *prim = GetTopProcUnitHeaderPtr(hs, hs->blocks - 1);
+    u_int *target_prim = NULL;
+
+    while (prim != NULL && prim[0] != 0)
+    {
+        if (prim[1] == VUPROG_SG_SHADOW)
+        {
+            if (prim[3] != 0)
             {
-                const ONELIST &bones = last->lists[last->list_num - 1];
-                load_matrix_0(lcp[bones.cn0].lwmtx);
-                load_matrix_1(lcp[bones.cn1].lwmtx);
+                target_prim = prim;
+            }
+            break;
+        }
+        prim = GetNextProcUnitHeaderPtr(prim);
+    }
+    return target_prim;
+}
+
+static int SgWeightedListVertexCount(const VERTEXLIST *lists, unsigned int bone_count)
+{
+    int total = 0;
+
+    if (lists == NULL || lists->list_num < 0)
+    {
+        return -1;
+    }
+    for (int i = 0; i < lists->list_num; i++)
+    {
+        const int count = lists->lists[i].vIdx;
+        if ((unsigned int)lists->lists[i].cn0 >= bone_count ||
+            (unsigned int)lists->lists[i].cn1 >= bone_count)
+            return -1;
+        if (count < 0 || total > SG_ENEMY_ASYNC_SKIN_MAX_VERTICES - count)
+        {
+            return -1;
+        }
+        total += count;
+    }
+    return total;
+}
+
+void MikuPan_SgResetAsyncEnemyWeightedSkin(void)
+{
+    for (int i = 0; i < SG_ENEMY_ASYNC_SKIN_MAX_ENTRIES; i++)
+    {
+        __atomic_store_n(&g_enemy_async_entries[i].ready, 0u, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&g_enemy_async_entry_count, 0, __ATOMIC_RELEASE);
+    g_enemy_async_pos_cursor = 0;
+    g_enemy_async_nrm_cursor = 0;
+}
+
+void MikuPan_SgPrepAsyncEnemyWeightedSkin(void *sgd_top, SgCOORDUNIT *coord, int frame)
+{
+    if (mikupan_hidden_game_tick || sgd_top == NULL || coord == NULL ||
+        ((uintptr_t)coord & 0xfu) != 0)
+    {
+        return;
+    }
+
+    HeaderSection *hs = (HeaderSection *)sgd_top;
+    if ((hs->kind & 1) != 0 || hs->blocks < 2 || hs->blocks > VN_SKELETON_MAX_BLOCKS)
+    {
+        return;
+    }
+
+    PHEAD *ph = (PHEAD *)MikuPan_GetHostAddress(hs->phead);
+    if (ph == NULL || ph->pWeightedList == 0 ||
+        ph->pWeightedVertex == 0 || ph->pWeightedNormal == 0)
+    {
+        return;
+    }
+
+    u_int *target_prim = SgFindWeightedSkinPrim(hs);
+    if (target_prim == NULL)
+    {
+        return;
+    }
+
+    const VERTEXLIST *positions =
+        (const VERTEXLIST *)MikuPan_GetHostPointer(ph->pWeightedList);
+    if (positions == NULL)
+    {
+        return;
+    }
+    const unsigned int bone_count = hs->blocks - 1;
+    const int pos_count = SgWeightedListVertexCount(positions, bone_count);
+    if (pos_count <= 0)
+        return;
+    const VERTEXLIST *normals =
+        (const VERTEXLIST *)&positions->lists[positions->list_num];
+    const int nrm_count = SgWeightedListVertexCount(normals, bone_count);
+    if (nrm_count < 0 ||
+        pos_count > SG_ENEMY_ASYNC_SKIN_MAX_VERTICES - g_enemy_async_pos_cursor ||
+        nrm_count > SG_ENEMY_ASYNC_SKIN_MAX_VERTICES - g_enemy_async_nrm_cursor ||
+        __atomic_load_n(&g_enemy_async_entry_count, __ATOMIC_RELAXED) >= SG_ENEMY_ASYNC_SKIN_MAX_ENTRIES)
+    {
+        return;
+    }
+
+    const sceVu0FVECTOR *src_pos =
+        (const sceVu0FVECTOR *)MikuPan_GetHostPointer(ph->pWeightedVertex);
+    const sceVu0FVECTOR *src_nrm =
+        (const sceVu0FVECTOR *)MikuPan_GetHostPointer(ph->pWeightedNormal);
+    if (src_pos == NULL || src_nrm == NULL)
+    {
+        return;
+    }
+
+    const int slot = __atomic_load_n(&g_enemy_async_entry_count, __ATOMIC_RELAXED);
+    SgEnemyAsyncSkinEntry *entry = &g_enemy_async_entries[slot];
+    const int pos_offset = g_enemy_async_pos_cursor;
+    const int nrm_offset = g_enemy_async_nrm_cursor;
+    g_enemy_async_pos_cursor += pos_count;
+    g_enemy_async_nrm_cursor += nrm_count;
+
+    entry->sgd = sgd_top;
+    entry->prim = target_prim;
+    entry->frame = frame;
+    entry->coord = coord;
+    entry->phead = ph;
+    entry->blocks = hs->blocks;
+    entry->weighted_list = ph->pWeightedList;
+    entry->weighted_vertex = ph->pWeightedVertex;
+    entry->weighted_normal = ph->pWeightedNormal;
+    entry->pos_offset = pos_offset;
+    entry->pos_count = pos_count;
+    entry->nrm_offset = nrm_offset;
+    entry->nrm_count = nrm_count;
+
+    SkinWeightedListsDirect<false>(positions, g_enemy_async_pos + pos_offset, src_pos, coord);
+    SkinWeightedListsDirect<true>(normals, g_enemy_async_nrm + nrm_offset, src_nrm, coord);
+
+    const VERTEXLIST *last = normals->list_num > 0 ? normals : positions;
+    const ONELIST &bones = last->lists[last->list_num - 1];
+    memcpy(entry->work_matrix_0, coord[bones.cn0].lwmtx, sizeof(sceVu0FMATRIX));
+    memcpy(entry->work_matrix_1, coord[bones.cn1].lwmtx, sizeof(sceVu0FMATRIX));
+    VnSkeletonCopyFromCoord((unsigned char *)entry->lwmtx, coord, bone_count);
+    __atomic_store_n(&entry->ready, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_enemy_async_entry_count, slot + 1, __ATOMIC_RELEASE);
+}
+
+static int SgEnemyAsyncSkinConsume(u_int *prim)
+{
+    const int entry_count = __atomic_load_n(&g_enemy_async_entry_count, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < entry_count; i++)
+    {
+        SgEnemyAsyncSkinEntry *entry = &g_enemy_async_entries[i];
+        if (__atomic_load_n(&entry->ready, __ATOMIC_ACQUIRE) == 0 ||
+            entry->sgd != sgd_top_addr || entry->prim != prim ||
+            entry->frame != disp_frame_counter || entry->coord != lcp ||
+            entry->phead != lphead || entry->blocks != blocksm || lphead == NULL ||
+            entry->weighted_list != lphead->pWeightedList ||
+            entry->weighted_vertex != lphead->pWeightedVertex ||
+            entry->weighted_normal != lphead->pWeightedNormal)
+        {
+            continue;
+        }
+
+#if SG_SKIN_USE_NEON
+        const bool skeleton_matches = VnSkeletonBytesMatch(
+            (const unsigned char *)entry->lwmtx, lcp, blocksm - 1);
+#else
+        int skeleton_matches = 1;
+        for (int bone = 0; bone < blocksm - 1; bone++)
+        {
+            if (memcmp(entry->lwmtx[bone], lcp[bone].lwmtx, sizeof(sceVu0FMATRIX)) != 0)
+            {
+                skeleton_matches = 0;
+                break;
             }
         }
+#endif
+        if (!skeleton_matches)
+        {
+            continue;
+        }
+
+        VnDeferredClear();
+        memcpy(vertex_buffer, g_enemy_async_pos + entry->pos_offset,
+               (size_t)entry->pos_count * sizeof(sceVu0FVECTOR));
+        memcpy(normal_buffer, g_enemy_async_nrm + entry->nrm_offset,
+               (size_t)entry->nrm_count * sizeof(sceVu0FVECTOR));
+        memcpy(work_matrix_0, entry->work_matrix_0, sizeof(sceVu0FMATRIX));
+        memcpy(work_matrix_1, entry->work_matrix_1, sizeof(sceVu0FMATRIX));
+
+        const unsigned int generation = VnOwnerPublishSkinned(
+            sgd_top_addr, prim, disp_frame_counter, lcp, lphead, blocksm,
+            lphead->pWeightedList, lphead->pWeightedVertex, lphead->pWeightedNormal,
+            work_matrix_0, work_matrix_1);
+        if (generation != 0)
+        {
+            VnPoseActivate(sgd_top_addr, generation);
+        }
+        else
+        {
+            MikuPan_SgInvalidateVnBuffer();
+        }
+        return 1;
+    }
+    return 0;
+}
+#else
+void MikuPan_SgResetAsyncEnemyWeightedSkin(void) {}
+void MikuPan_SgPrepAsyncEnemyWeightedSkin(void *sgd_top, SgCOORDUNIT *coord, int frame)
+{
+    (void)sgd_top;
+    (void)coord;
+    (void)frame;
+}
+#endif
+
+void CalcVertexBuffer(u_int *prim)
+{
+    if (g_vn_async_join != NULL)
+    {
+        g_vn_async_join();
+    }
+    if (prim[3] == 0 || lphead->pWeightedList == 0)
+        return;
+
+    const VERTEXLIST *positions =
+        (const VERTEXLIST *) MikuPan_GetHostPointer(lphead->pWeightedList);
+    const VERTEXLIST *normals =
+        (const VERTEXLIST *) &positions->lists[positions->list_num];
+    const VERTEXLIST *last = normals->list_num > 0 ? normals : positions;
+    if (last->list_num > 0)
+    {
+        const ONELIST &bones = last->lists[last->list_num - 1];
+        load_matrix_0(lcp[bones.cn0].lwmtx);
+        load_matrix_1(lcp[bones.cn1].lwmtx);
+    }
+
+#ifdef __vita__
+    if (mikupan_hidden_game_tick)
+    {
+        MikuPan_SgInvalidateVnBuffer();
+        return;
+    }
+#endif
+    if (VnOwnerMatches(prim))
+    {
+        // A -> deferred B -> A: the next RAM consumer needs A, not B.
+        VnDeferredClear();
+        memcpy(work_matrix_0, g_vn_owner_work_matrix_0, sizeof(sceVu0FMATRIX));
+        memcpy(work_matrix_1, g_vn_owner_work_matrix_1, sizeof(sceVu0FMATRIX));
+        VnPoseActivate(sgd_top_addr, g_vn_owner_generation);
+        return;
+    }
+
+    VnPoseEntry *certified = VnPoseFindCertified(prim);
+    if (certified != NULL)
+    {
+        VnPoseDefer(certified);
+        memcpy(work_matrix_0, certified->work_matrix_0, sizeof(sceVu0FMATRIX));
+        memcpy(work_matrix_1, certified->work_matrix_1, sizeof(sceVu0FMATRIX));
+        return;
+    }
+
+#ifdef __vita__
+    if (SgEnemyAsyncSkinConsume(prim))
+    {
         return;
     }
 #endif
 
+    MikuPan_SgEnsureVnMaterialized();
+    VnDeferredClear();
     MikuPan_VitaSectionTimer vita_sect_sv_calc(MIKUPAN_VITA_SECT_SV_CALC);
-    int i;
-    int j;
-    sceVu0FVECTOR *vpd;
-    sceVu0FVECTOR *vps;
-    VERTEXLIST *vli;
-
-    if (prim[3] == 0)
+    SkinWeightedLists<false>(positions, vertex_buffer, lphead->pWeightedVertex);
+    SkinWeightedLists<true>(normals, normal_buffer, lphead->pWeightedNormal);
+    const unsigned int generation = VnOwnerPublishSkinned(
+        sgd_top_addr, prim, disp_frame_counter, lcp, lphead, blocksm,
+        lphead->pWeightedList, lphead->pWeightedVertex, lphead->pWeightedNormal,
+        work_matrix_0, work_matrix_1);
+    if (generation != 0)
     {
-        return;
+        VnPoseActivate(sgd_top_addr, generation);
     }
-
-    //vli = (VERTEXLIST *)lphead->pWeightedList;
-    vli = (VERTEXLIST *) MikuPan_GetHostPointer(lphead->pWeightedList);
-
-    //if (vli == NULL)
-    if (lphead->pWeightedList == 0)
+    else
     {
-        return;
-    }
-
-    //vps = lphead->pWeightedVertex;
-    vps = (sceVu0FVECTOR *) MikuPan_GetHostPointer(lphead->pWeightedVertex);
-    vpd = vertex_buffer;
-
-    /// Bone matrices live in locals for the inner loops (see
-    /// sg_skin_inline.h); work_matrix_0/1 are still loaded per list so they
-    /// end up holding what the original per-vertex calls left there.
-    sceVu0FMATRIX bm0;
-    sceVu0FMATRIX bm1;
-
-    for (i = 0; i < vli->list_num; i++)
-    {
-        load_matrix_0(lcp[vli->lists[i].cn0].lwmtx);
-        load_matrix_1(lcp[vli->lists[i].cn1].lwmtx);
-        //load_matrix_0(lcp[vli->lists[i].cn0].workm);
-        //load_matrix_1(lcp[vli->lists[i].cn1].workm);
-        memcpy(bm0, work_matrix_0, sizeof(bm0));
-        memcpy(bm1, work_matrix_1, sizeof(bm1));
-
-        for (j = 0; j < vli->lists[i].vIdx; j++, vpd += 1, vps += 2)
-        {
-            SgSkinCalcPosition(*vpd, vps, bm0, bm1);
-        }
-    }
-
-    //vps = lphead->pWeightedNormal;
-    vps = (sceVu0FVECTOR *) MikuPan_GetHostPointer(lphead->pWeightedNormal);
-    vpd = normal_buffer;
-
-    vli = (VERTEXLIST *) &vli->lists[vli->list_num];
-
-    for (i = 0; i < vli->list_num; i++)
-    {
-        load_matrix_0(lcp[vli->lists[i].cn0].lwmtx);
-        load_matrix_1(lcp[vli->lists[i].cn1].lwmtx);
-        //load_matrix_0(lcp[vli->lists[i].cn0].workm);
-        //load_matrix_1(lcp[vli->lists[i].cn1].workm);
-        memcpy(bm0, work_matrix_0, sizeof(bm0));
-        memcpy(bm1, work_matrix_1, sizeof(bm1));
-
-        for (j = 0; j < vli->lists[i].vIdx; j++, vpd += 1, vps += 2)
-        {
-            SgSkinCalcNormal(*vpd, vps, bm0, bm1);
-        }
+        MikuPan_SgInvalidateVnBuffer();
     }
 }
 
 extern int MikuPan_IsShadowPassActive(void);
+
+#ifdef __vita__
+struct SgAsyncWeightedSkinJob
+{
+    void *sgd_top;
+    u_int *prim;
+    int frame;
+    SgCOORDUNIT *coord;
+    PHEAD *phead;
+    int blocks;
+    u_int weighted_list;
+    u_int weighted_vertex;
+    u_int weighted_normal;
+    const VERTEXLIST *positions;
+    const VERTEXLIST *normals;
+    const sceVu0FVECTOR *src_pos;
+    const sceVu0FVECTOR *src_nrm;
+    sceVu0FVECTOR *dst_pos;
+    sceVu0FVECTOR *dst_nrm;
+    sceVu0FMATRIX wm0;
+    sceVu0FMATRIX wm1;
+};
+
+static SgAsyncWeightedSkinJob g_async_skin_job;
+
+static void RunSgAsyncWeightedSkinJob(void *ctx)
+{
+    SgAsyncWeightedSkinJob *job = (SgAsyncWeightedSkinJob *)ctx;
+    SkinWeightedListsDirect<false>(job->positions, job->dst_pos, job->src_pos, job->coord);
+    SkinWeightedListsDirect<true>(job->normals, job->dst_nrm, job->src_nrm, job->coord);
+}
+
+static void SgAsyncSkinJoinAndPublish(void)
+{
+    g_vn_async_join = NULL;
+    MikuPanSkinPool::Wait();
+
+    SgAsyncWeightedSkinJob &job = g_async_skin_job;
+    if (job.blocks <= 0 || job.coord == NULL)
+    {
+        MikuPan_SgInvalidateVnBuffer();
+        return;
+    }
+
+    const unsigned int generation = VnOwnerPublishSkinned(
+        job.sgd_top, job.prim, job.frame, job.coord, job.phead, job.blocks,
+        job.weighted_list, job.weighted_vertex, job.weighted_normal,
+        job.wm0, job.wm1);
+    if (generation == 0)
+    {
+        MikuPan_SgInvalidateVnBuffer();
+    }
+    else
+    {
+        VnPoseActivate(job.sgd_top, generation);
+    }
+}
+
+void MikuPan_SgBeginAsyncWeightedSkin(void *sgd_top)
+{
+    if (mikupan_hidden_game_tick || g_vn_async_join != NULL ||
+        sgd_top == NULL || vertex_buffer == NULL || normal_buffer == NULL)
+    {
+        return;
+    }
+
+    HeaderSection *hs = (HeaderSection *)sgd_top;
+    if ((hs->kind & 1) != 0 || hs->blocks < 2)
+    {
+        return;
+    }
+
+    SgCOORDUNIT *coord = GetCoordP(hs);
+    if (coord == NULL || ((uintptr_t)coord & 0xfu) != 0)
+    {
+        return;
+    }
+
+    PHEAD *ph = (PHEAD *)MikuPan_GetHostAddress(hs->phead);
+    if (ph == NULL || ph->pWeightedList == 0 ||
+        ph->pWeightedVertex == 0 || ph->pWeightedNormal == 0)
+    {
+        return;
+    }
+
+    u_int *target_prim = SgFindWeightedSkinPrim(hs);
+    if (target_prim == NULL)
+    {
+        return;
+    }
+
+    const VERTEXLIST *positions =
+        (const VERTEXLIST *)MikuPan_GetHostPointer(ph->pWeightedList);
+    if (positions == NULL)
+    {
+        return;
+    }
+    const VERTEXLIST *normals =
+        (const VERTEXLIST *)&positions->lists[positions->list_num];
+    const VERTEXLIST *last = normals->list_num > 0 ? normals : positions;
+    if (last->list_num <= 0)
+    {
+        return;
+    }
+
+    const sceVu0FVECTOR *src_pos =
+        (const sceVu0FVECTOR *)MikuPan_GetHostPointer(ph->pWeightedVertex);
+    const sceVu0FVECTOR *src_nrm =
+        (const sceVu0FVECTOR *)MikuPan_GetHostPointer(ph->pWeightedNormal);
+    if (src_pos == NULL || src_nrm == NULL)
+    {
+        return;
+    }
+
+    if (!MikuPanSkinPool::Start())
+    {
+        return;
+    }
+
+    MikuPan_SgInvalidateVnBuffer();
+
+    g_async_skin_job.sgd_top = sgd_top;
+    g_async_skin_job.prim = target_prim;
+    g_async_skin_job.frame = disp_frame_counter;
+    g_async_skin_job.coord = coord;
+    g_async_skin_job.phead = ph;
+    g_async_skin_job.blocks = hs->blocks;
+    g_async_skin_job.weighted_list = ph->pWeightedList;
+    g_async_skin_job.weighted_vertex = ph->pWeightedVertex;
+    g_async_skin_job.weighted_normal = ph->pWeightedNormal;
+    g_async_skin_job.positions = positions;
+    g_async_skin_job.normals = normals;
+    g_async_skin_job.src_pos = src_pos;
+    g_async_skin_job.src_nrm = src_nrm;
+    g_async_skin_job.dst_pos = vertex_buffer;
+    g_async_skin_job.dst_nrm = normal_buffer;
+    const ONELIST &bones = last->lists[last->list_num - 1];
+    memcpy(g_async_skin_job.wm0, coord[bones.cn0].lwmtx, sizeof(sceVu0FMATRIX));
+    memcpy(g_async_skin_job.wm1, coord[bones.cn1].lwmtx, sizeof(sceVu0FMATRIX));
+
+    if (MikuPanSkinPool::Submit(RunSgAsyncWeightedSkinJob, &g_async_skin_job))
+    {
+        g_vn_async_join = SgAsyncSkinJoinAndPublish;
+    }
+}
+
+void MikuPan_SgFinishAsyncWeightedSkin(void)
+{
+    if (g_vn_async_join != NULL)
+    {
+        g_vn_async_join();
+    }
+}
+#else
+void MikuPan_SgBeginAsyncWeightedSkin(void *sgd_top) { (void)sgd_top; }
+void MikuPan_SgFinishAsyncWeightedSkin(void) {}
+#endif
 extern int MikuPan_IsShadowReceiverPassActive(void);
+extern int MikuPan_IsMirrorReflectionPass(void);
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+extern bool MikuPan_MeshPoseReuseQuery(const void *vuvn, const void *mesh, int post);
+#endif
 
 static int g_gpu_skin_enabled = 1;
 static int g_gpu_weighted_skin_enabled = 1;
+/* Backend ceiling on the bone count of one draw (0 = unlimited). GXM sets it
+ * to the length of its vertex-uniform bone palette. */
+static int g_gpu_skin_max_bones = 0;
+/* Whether the most recent SkinPrepare* attempt failed because of that ceiling.
+ * SkinReset() clears it so it never leaks across packets. */
+static int g_skin_reject_bone_limit = 0;
 static int g_skin_mode = 0;
 static int g_skin_vcount = 0;
 static int g_skin_vtype = 0;
@@ -353,6 +1502,7 @@ static VERTEXLIST *g_skin_weighted_normal_list = NULL;
 static void SkinReset(void)
 {
     g_skin_mode = 0;
+    g_skin_reject_bone_limit = 0;
     g_skin_vcount = 0;
     g_skin_vtype = 0;
     g_skin_mesh_b0 = 0;
@@ -397,7 +1547,19 @@ static int SkinAllowed(void)
 {
     return g_gpu_skin_enabled
         && !MikuPan_IsShadowPassActive()
-        && !MikuPan_IsShadowReceiverPassActive();
+        && !MikuPan_IsShadowReceiverPassActive()
+#ifdef __vita__
+        /* On Vita viewProj is not flipped per-model in the reflection pass,
+         * so vertex-stage skinning would draw the character unmirrored. */
+        && !MikuPan_IsMirrorReflectionPass()
+#endif
+        ;
+}
+
+/* The palette holds more bones than the backend program can index. */
+static int SkinBoneLimitHit(void)
+{
+    return g_gpu_skin_max_bones > 0 && g_skin_palette_bones > g_gpu_skin_max_bones;
 }
 
 static int SkinAllowedForMeshType(int mtype)
@@ -413,6 +1575,25 @@ static int SkinAllowedForMeshType(int mtype)
         return 1;
     }
     return 0;
+}
+
+int MikuPan_SgPostVtypeCanBatchCpu(int vtype, int mesh_type)
+{
+    return vtype == 4 || ((vtype == 2 || vtype == 3) &&
+        !(SkinAllowedForMeshType(mesh_type) && SkinAllowed()));
+}
+
+int MikuPan_SgPostVtypeUsesWeightedCopy(int vtype, int mesh_type)
+{
+    return vtype == 4 || (lphead != NULL && lphead->pWeightedList != 0 &&
+        MikuPan_SgPostVtypeCanBatchCpu(vtype, mesh_type));
+}
+
+static int g_vuvn_post_pass = 0;
+
+int MikuPan_SgPostPassActive(void)
+{
+    return g_vuvn_post_pass;
 }
 
 static int SkinGpuRejectReason(int mesh_allowed, int weighted, int prepare_failed)
@@ -433,9 +1614,19 @@ static int SkinGpuRejectReason(int mesh_allowed, int weighted, int prepare_faile
     {
         return MIKUPAN_PERF_SKIN_REJECT_RECEIVER_PASS;
     }
+#ifdef __vita__
+    if (MikuPan_IsMirrorReflectionPass())
+    {
+        return MIKUPAN_PERF_SKIN_REJECT_MIRROR_PASS;
+    }
+#endif
     if (weighted && !g_gpu_weighted_skin_enabled)
     {
         return MIKUPAN_PERF_SKIN_REJECT_WEIGHTED_DISABLED;
+    }
+    if (g_skin_reject_bone_limit)
+    {
+        return MIKUPAN_PERF_SKIN_REJECT_BONE_LIMIT;
     }
     if (prepare_failed)
     {
@@ -570,6 +1761,12 @@ static int SkinPreparePlain(u_int *loop_prim, int vnum, int vtype)
         SkinReset();
         return 0;
     }
+    if (SkinBoneLimitHit())
+    {
+        SkinReset();
+        g_skin_reject_bone_limit = 1;
+        return 0;
+    }
 
     g_skin_mode = vtype;
     return 1;
@@ -670,6 +1867,12 @@ static int SkinPrepareWeighted(u_int *loop_prim, int vnum, int vtype)
         SkinReset();
         return 0;
     }
+    if (SkinBoneLimitHit())
+    {
+        SkinReset();
+        g_skin_reject_bone_limit = 1;
+        return 0;
+    }
 
     g_skin_mode = vtype;
     return 1;
@@ -678,7 +1881,76 @@ static int SkinPrepareWeighted(u_int *loop_prim, int vnum, int vtype)
 /// The per-vertex skinning loops below run on every animated mesh, every
 /// pass, every frame. They use the inline helpers of sg_skin_inline.h (same
 /// math, same results) with the bone matrices held in locals.
-static void SkinCopyLoop(sceVu0FVECTOR *vp, u_int *prim, int vnum)
+#if SG_SKIN_USE_NEON
+static __attribute__((noinline, cold)) void SkinResolveTaggedPair(
+    u_int a, u_int b, const float *&p, const float *&n)
+{
+    p = (const float *) SgSkinHostPtr(a);
+    n = (const float *) SgSkinHostPtr(b);
+}
+
+// MappingVUVNData writes untagged offsets. Subtracting one rejects null.
+// The unsigned OR is >= either operand, so the common check can only
+// reject extra pairs. Tagged offsets still use the standard translator.
+static inline void SkinResolvePair(const u_int *prim, const float *&p, const float *&n)
+{
+    const u_int a = prim[0], b = prim[1];
+    if (__builtin_expect(((a - 1u) | (b - 1u)) < SG_SKIN_PS2_RAM_BYTES - 1u, 1))
+    {
+        p = (const float *)(ps2_virtual_ram + a);
+        n = (const float *)(ps2_virtual_ram + b);
+        return;
+    }
+    SkinResolveTaggedPair(a, b, p, n);
+}
+
+// Keeping the two visible kernels out of SetVUVNDataPost avoids saving
+// their NEON registers on the weighted, copy-only and hidden paths.
+template<bool per_vertex>
+static __attribute__((noinline)) void SkinCalcLoopNeon(sceVu0FVECTOR *vp, const u_int *prim, int vnum)
+{
+    if (vnum <= 0)
+        return;
+
+    SgSkinBone bm0, bm1;
+    int loaded0 = 256, loaded1 = 256; // outside either signed or unsigned char
+    if (!per_vertex)
+    {
+        bm0 = SgSkinLoadBone(work_matrix_0);
+        bm1 = SgSkinLoadBone(work_matrix_1);
+    }
+    for (int i = 0; i < vnum; i++, vp += 2, prim += 2)
+    {
+        const float *p, *n;
+        SkinResolvePair(prim, p, n);
+        if (per_vertex)
+        {
+            const char *cn = (const char *)p;
+            const int c0 = cn[0x1c], c1 = cn[0x1d];
+            if (c0 != loaded0)
+            {
+                bm0 = SgSkinLoadBone(lcp[c0].lwmtx);
+                loaded0 = c0;
+            }
+            if (c1 != loaded1)
+            {
+                bm1 = SgSkinLoadBone(lcp[c1].lwmtx);
+                loaded1 = c1;
+            }
+        }
+        SgSkinCalcData(vp, p, n, bm0, bm1);
+    }
+
+    // Only the final matrices are observed outside the type 3 loop.
+    if (per_vertex)
+    {
+        SgSkinStoreBone(work_matrix_0, bm0);
+        SgSkinStoreBone(work_matrix_1, bm1);
+    }
+}
+#endif
+
+static void SkinCopyLoop(sceVu0FVECTOR *vp, u_int *prim, int vnum, bool *same = nullptr)
 {
 #ifdef __vita__
     // Keep the packet header, trailer and DMA write position, not the vertex payload.
@@ -687,12 +1959,88 @@ static void SkinCopyLoop(sceVu0FVECTOR *vp, u_int *prim, int vnum)
         return;
     }
 #endif
+#if SG_SKIN_USE_NEON
+    // Establish a range for all the pairs before grouping both vectors
+    // into one write. Unusual pointers and overlapping packets use the
+    // standard address checks below, in original read/write order.
+    if (vnum >= 32)
+    {
+        const unsigned words = (unsigned)vnum * 2u;
+        uint32x4_t lo = vdupq_n_u32(~0u), hi = vdupq_n_u32(0);
+        const u_int *end = prim + words;
+        // An overlapping first block handles a partial group with no
+        // scalar tail and no load beyond the final offset.
+        unsigned step = 2u * (((vnum - 1u) & 7u) + 1u);
+        const u_int *it = prim;
+        do
+        {
+            const auto v = vld1q_u32_x4(it);
+            lo = vminq_u32(lo, vminq_u32(vminq_u32(v.val[0], v.val[1]), vminq_u32(v.val[2], v.val[3])));
+            hi = vmaxq_u32(hi, vmaxq_u32(vmaxq_u32(v.val[0], v.val[1]), vmaxq_u32(v.val[2], v.val[3])));
+            it += step;
+            step = 16;
+        } while (it != end);
+        auto l = vmin_u32(vget_low_u32(lo), vget_high_u32(lo));
+        auto h = vmax_u32(vget_low_u32(hi), vget_high_u32(hi));
+        unsigned first = vget_lane_u32(vpmin_u32(l, l), 0);
+        unsigned last = vget_lane_u32(vpmax_u32(h, h), 0);
+        const uintptr_t dst = (uintptr_t)vp, limit = dst + words * sizeof(*vp);
+        const uintptr_t ram = (uintptr_t)ps2_virtual_ram;
+        if (first && last <= SG_SKIN_PS2_RAM_BYTES - sizeof(*vp)
+            && ((uintptr_t)end <= dst || (uintptr_t)prim >= limit)
+            && (ram + first >= limit || ram + last + sizeof(*vp) <= dst))
+        {
+            // Test the packet already at this exact destination.
+            // Compare all 32 bytes including W, signed zeros and NaN bits.
+            // On a miss recopy this whole packet. Earlier matches need no
+            // repair, even if a later upload fails and falls back to singles.
+            if (same && *same)
+            {
+                const uint8_t *old = (const uint8_t *)vp;
+                uint8x16_t a = vdupq_n_u8(0), b = a;
+                for (const u_int *p = prim; p != end; p += 2, old += 32)
+                {
+                    const auto prev = vld1q_u8_x2(old);
+                    a = vorrq_u8(a, veorq_u8(prev.val[0], vld1q_u8(ps2_virtual_ram + p[0])));
+                    b = vorrq_u8(b, veorq_u8(prev.val[1], vld1q_u8(ps2_virtual_ram + p[1])));
+                }
+                const auto d = vreinterpretq_u32_u8(vorrq_u8(a, b));
+                const auto pair = vorr_u32(vget_low_u32(d), vget_high_u32(d));
+                if (!vget_lane_u32(vpmax_u32(pair, pair), 0)) return;
+                *same = false;
+            }
+            // The checks above prove neither source nor the offset table
+            // aliases the output. Issue four independent loads per pair of vertices.
+            const uint8_t *base = ps2_virtual_ram;
+            for (; end - prim >= 4; prim += 4, vp += 4)
+            {
+                const uint8x16x4_t out = {{vld1q_u8(base + prim[0]), vld1q_u8(base + prim[1]),
+                                           vld1q_u8(base + prim[2]), vld1q_u8(base + prim[3])}};
+                vst1q_u8_x4((uint8_t *)vp, out);
+            }
+            if (prim != end)
+            {
+                const uint8x16x2_t out = {{vld1q_u8(base + prim[0]), vld1q_u8(base + prim[1])}};
+                vst1q_u8_x2((uint8_t *)vp, out);
+            }
+            return;
+        }
+    }
+#endif
+    if (same) *same = false;
     for (int i = 0; i < vnum; i++, vp += 2, prim += 2)
     {
+#if SG_SKIN_USE_NEON
+        const float *p, *n;
+        SkinResolvePair(prim, p, n);
+        vst1q_u8((uint8_t *)vp[0], vld1q_u8((const uint8_t *)p));
+        vst1q_u8((uint8_t *)vp[1], vld1q_u8((const uint8_t *)n));
+#else
         const void *s0 = SgSkinHostPtr(prim[0]);
         const void *s1 = SgSkinHostPtr(prim[1]);
         memcpy(vp[0], s0, sizeof(sceVu0FVECTOR));
         memcpy(vp[1], s1, sizeof(sceVu0FVECTOR));
+#endif
     }
 }
 
@@ -709,6 +2057,9 @@ static void SkinCalcLoopType2(sceVu0FVECTOR *vp, u_int *prim, int vnum)
     }
 #endif
 
+#if SG_SKIN_USE_NEON
+    SkinCalcLoopNeon<false>(vp, prim, vnum);
+#else
     sceVu0FMATRIX bm0;
     sceVu0FMATRIX bm1;
     memcpy(bm0, work_matrix_0, sizeof(bm0));
@@ -719,6 +2070,7 @@ static void SkinCalcLoopType2(sceVu0FVECTOR *vp, u_int *prim, int vnum)
         SgSkinCalcData(vp, (const float *) SgSkinHostPtr(prim[0]),
                        (const float *) SgSkinHostPtr(prim[1]), bm0, bm1);
     }
+#endif
 }
 
 static void SkinCalcLoopType3(sceVu0FVECTOR *vp, u_int *prim, int vnum)
@@ -737,6 +2089,9 @@ static void SkinCalcLoopType3(sceVu0FVECTOR *vp, u_int *prim, int vnum)
     }
 #endif
 
+#if SG_SKIN_USE_NEON
+    SkinCalcLoopNeon<true>(vp, prim, vnum);
+#else
     /// Each vertex names its own bone pair, usually the same as the previous
     /// vertex: reload the matrices only when the pair changes. lcp does not
     /// change during the loop, and work_matrix_0/1 still end up holding the
@@ -769,6 +2124,7 @@ static void SkinCalcLoopType3(sceVu0FVECTOR *vp, u_int *prim, int vnum)
         SgSkinCalcData(vp, (const float *) cn,
                        (const float *) SgSkinHostPtr(prim[1]), bm0, bm1);
     }
+#endif
 }
 
 static int SkinTryGpuWeighted(u_int *prim, int vnum, int vtype, int mesh_allowed)
@@ -823,6 +2179,21 @@ void MikuPan_SetGpuWeightedSkinningEnabled(int enabled)
     {
         SkinReset();
     }
+}
+
+void MikuPan_SetGpuSkinMaxBones(int bones)
+{
+    g_gpu_skin_max_bones = bones > 0 ? bones : 0;
+    if (g_gpu_skin_max_bones == 0 || SkinBoneLimitHit())
+    {
+        SkinReset();
+        g_skin_reject_bone_limit = SkinBoneLimitHit();
+    }
+}
+
+int MikuPan_GpuSkinMaxBones(void)
+{
+    return g_gpu_skin_max_bones;
 }
 
 int MikuPan_SkinMode(void)
@@ -920,7 +2291,7 @@ const void *MikuPan_SkinPalette(int *out_bones)
     return g_skin_palette;
 }
 
-u_int *SetVUVNData(u_int *prim)
+u_int *SetVUVNData(u_int *prim, float *staged, bool *same)
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_SKIN_PREP);
     VUVN_PRIM *vh;
@@ -938,15 +2309,31 @@ u_int *SetVUVNData(u_int *prim)
     prim += 12;
 
     void* bak = vp;
+#if MIKUPAN_VITA_HARDWARE
+    const bool reuse_vn_copy = g_vn_pose_reuse_copy;
+    g_vn_pose_reuse_copy = false;
+#else
+    const bool reuse_vn_copy = false;
+#endif
     /* Rigid meshes copy every vertex here each pass: use the inlined copy
      * loop (same host-pointer mapping, same bytes) instead of two out-of-line
      * calls per vertex. */
-    SkinCopyLoop(vp, prim, vh->vnum);
+    // A grouped draw consumes the gathered vectors directly. The host DMA
+    // shim never reads this vertex payload. Keep both packet headers, tags,
+    // buffer offsets and FlushModel calls on the original path.
+    if (!reuse_vn_copy)
+    {
+        SkinCopyLoop(staged ? (sceVu0FVECTOR *)staged : vp, prim, vh->vnum, same);
+    }
 
     return (u_int *) bak;
 }
 
-u_int *SetVUVNDataPost(u_int *prim, int allow_gpu_skin)
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+u_int *SetVUVNDataPost(u_int *prim, int allow_gpu_skin, float *staged, bool grouped_copy)
+#else
+u_int *SetVUVNDataPost(u_int *prim, int allow_gpu_skin, float *staged)
+#endif
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_SKIN_PREP);
     MikuPan_VitaSectionTimer vita_sect_sv_copy(MIKUPAN_VITA_SECT_SV_COPY);
@@ -963,41 +2350,76 @@ u_int *SetVUVNDataPost(u_int *prim, int allow_gpu_skin)
 
     void *bak = vp;
     SkinReset();
+    const bool reuse_vn_copy = g_vn_pose_reuse_copy;
+    g_vn_pose_reuse_copy = false;
 
     switch (vh->vtype)
     {
         case VUPROG_SG_PRESET2:
-            if (lphead->pWeightedList != 0)
+            if (lphead != NULL && lphead->pWeightedList != 0)
             {
-                if (!SkinTryGpuWeighted(prim, vh->vnum, 2, allow_gpu_skin))
+                if (!(allow_gpu_skin && SkinAllowed()))
                 {
-                    SkinCopyLoop(vp, prim, vh->vnum);
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+                    if (grouped_copy) break;
+#endif
+                    if (reuse_vn_copy) break;
+                    MikuPan_SgEnsureVnMaterialized();
+                    SkinCopyLoop(staged ? (sceVu0FVECTOR *)staged : vp, prim, vh->vnum);
+                }
+                else if (!SkinTryGpuWeighted(prim, vh->vnum, 2, allow_gpu_skin))
+                {
+                    MikuPan_SgEnsureVnMaterialized();
+                    SkinCopyLoop(staged ? (sceVu0FVECTOR *)staged : vp, prim, vh->vnum);
                 }
             }
-            else if (!SkinTryGpuPlain(prim, vh->vnum, 2, allow_gpu_skin))
+            else
             {
-                SkinCalcLoopType2(vp, prim, vh->vnum);
+                if (!SkinTryGpuPlain(prim, vh->vnum, 2, allow_gpu_skin))
+                {
+                    SkinCalcLoopType2(staged ? (sceVu0FVECTOR *)staged : vp, prim, vh->vnum);
+                }
             }
             break;
 
         case VUPROG_SG_SHADOW:
-            if (lphead->pWeightedList != 0)
+            if (lphead != NULL && lphead->pWeightedList != 0)
             {
-                if (!SkinTryGpuWeighted(prim, vh->vnum, 3, allow_gpu_skin))
+                if (!(allow_gpu_skin && SkinAllowed()))
                 {
-                    SkinCopyLoop(vp, prim, vh->vnum);
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+                    if (grouped_copy) break;
+#endif
+                    if (reuse_vn_copy) break;
+                    MikuPan_SgEnsureVnMaterialized();
+                    SkinCopyLoop(staged ? (sceVu0FVECTOR *)staged : vp, prim, vh->vnum);
+                }
+                else if (!SkinTryGpuWeighted(prim, vh->vnum, 3, allow_gpu_skin))
+                {
+                    MikuPan_SgEnsureVnMaterialized();
+                    SkinCopyLoop(staged ? (sceVu0FVECTOR *)staged : vp, prim, vh->vnum);
                 }
             }
-            else if (!SkinTryGpuPlain(prim, vh->vnum, 3, allow_gpu_skin))
+            else
             {
-                SkinCalcLoopType3(vp, prim, vh->vnum);
+                if (!SkinTryGpuPlain(prim, vh->vnum, 3, allow_gpu_skin))
+                {
+                    SkinCalcLoopType3(staged ? (sceVu0FVECTOR *)staged : vp, prim, vh->vnum);
+                }
             }
             break;
 
         default:
             MikuPan_PerfRecordSkinPath(vh->vtype, MIKUPAN_PERF_SKIN_COPY, allow_gpu_skin, vh->vnum);
             MikuPan_PerfRecordSkinReject(vh->vtype, MIKUPAN_PERF_SKIN_REJECT_UNSUPPORTED_VTYPE, vh->vnum);
-            SkinCopyLoop(vp, prim, vh->vnum);
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+            // The caller gathers the verified group once. Header, SkinReset,
+            // tags, write position and FlushModel still execute per packet.
+            if (grouped_copy) break;
+#endif
+            if (reuse_vn_copy) break;
+            MikuPan_SgEnsureVnMaterialized();
+            SkinCopyLoop(staged ? (sceVu0FVECTOR *)staged : vp, prim, vh->vnum);
             break;
     }
 
@@ -1013,11 +2435,26 @@ void printTEX0(sceGsTex0 *tex0)
              tex0->CBP, tex0->CPSM, tex0->CSM, tex0->CSA, tex0->CLD);
 }
 
-void SetVUMeshData(u_int *prim)
+int SgShouldPrepareMesh(void)
+{
+#ifdef __vita__
+    // LoadUncoverCtrl waits for mesh cache inserts to settle. Let the hidden
+    // tick populate the cache while the fade is pending. In normal gameplay
+    // geometry and materials are bound on the immediately following draw.
+    return !mikupan_hidden_game_tick || LoadUncoverPending();
+#else
+    return 1;
+#endif
+}
+
+void SetVUMeshData(u_int *prim, int prepare_mesh, float *staged, bool *same, bool force_pose_reuse)
 {
     int mtype;
+
+    g_vuvn_post_pass = 0;
     u_int *read_p;
 
+    (void)force_pose_reuse;
     mtype = ((char *) prim)[13];
 
     switch (mtype & (0x1 | 0x2 | 0x10 | 0x40 | 0x80))// 0xd3
@@ -1025,6 +2462,7 @@ void SetVUMeshData(u_int *prim)
         case VUPROG_SG:
             read_p = SetVUVNData(vuvnprim);
 
+#if !MIKUPAN_VITA_HARDWARE
             read_p[0] = 0x14000000 | ((u_int) DRAWTYPE0 >> 3);
             read_p[1] = 0x17000000;
             read_p[2] = 0x11000000;
@@ -1033,11 +2471,18 @@ void SetVUMeshData(u_int *prim)
             AppendDmaTag((u_int) &prim[4], prim[2]);
             AppendDmaBuffer(((u_char *) vuvnprim)[12]);
             FlushModel(0);
+#endif
             break;
         case VUPROG_SG_PRESET2:
-            read_p = SetVUVNData(vuvnprim);
-            MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER*)vuvnprim, (SGDPROCUNITHEADER*)prim, (float*)read_p);
+#if MIKUPAN_VITA_HARDWARE && defined(MIKUPAN_VITA_MESH_REFRESH)
+            g_vn_pose_reuse_copy = force_pose_reuse ||
+                (prepare_mesh && MikuPan_MeshPoseReuseQuery(vuvnprim, prim, 0));
+#endif
+            read_p = SetVUVNData(vuvnprim, staged, same);
+            if (prepare_mesh)
+                MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER*)vuvnprim, (SGDPROCUNITHEADER*)prim, (float*)read_p);
 
+#if !MIKUPAN_VITA_HARDWARE
             read_p[0] = 0x14000000 | ((u_int) DRAWTYPE2 >> 3);
             read_p[1] = 0x17000000;
             read_p[2] = 0x11000000;
@@ -1046,9 +2491,11 @@ void SetVUMeshData(u_int *prim)
             AppendDmaTag((u_int) &prim[4], prim[2]);
             AppendDmaBuffer(((u_char *) vuvnprim)[12]);
             FlushModel(0);
+#endif
             break;
         case 0x80:
             //MikuPan_RenderMeshType0x82(vuvnprim, prim);
+#if !MIKUPAN_VITA_HARDWARE
             AppendDmaTag((u_int) &prim[4], prim[2]);
             AppendDmaTag((u_int) & ((u_char *) vuvnprim)[16],
                          ((u_char *) vuvnprim)[12]);
@@ -1062,10 +2509,13 @@ void SetVUMeshData(u_int *prim)
 
             AppendDmaBuffer(1);
             FlushModel(0);
+#endif
             break;
         case 0x82:
-            MikuPan_RenderMeshType0x82(vuvnprim, prim);
+            if (prepare_mesh)
+                MikuPan_RenderMeshType0x82(vuvnprim, prim);
 
+#if !MIKUPAN_VITA_HARDWARE
             AppendDmaTag((u_int) &prim[4], prim[2]);
             AppendDmaTag((u_int) & ((u_char *) vuvnprim)[16],
                          ((u_char *) vuvnprim)[12]);
@@ -1079,8 +2529,10 @@ void SetVUMeshData(u_int *prim)
 
             AppendDmaBuffer(1);
             FlushModel(0);
+#endif
             break;
         case 0x42:
+#if !MIKUPAN_VITA_HARDWARE
             AppendDmaTag((u_int) &prim[4], prim[2]);
 
             read_p = (u_int *) getObjWrk();
@@ -1092,6 +2544,7 @@ void SetVUMeshData(u_int *prim)
 
             AppendDmaBuffer(1);
             FlushModel(0);
+#endif
             break;
 
         default:
@@ -1100,11 +2553,16 @@ void SetVUMeshData(u_int *prim)
     }
 }
 
-void SetVUMeshDataPost(u_int *prim)
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+void SetVUMeshDataPost(u_int *prim, int prepare_mesh, float *staged, bool grouped_copy)
+#else
+void SetVUMeshDataPost(u_int *prim, int prepare_mesh, float *staged)
+#endif
 {
     int mtype;
     u_int *read_p;
 
+    g_vuvn_post_pass = 1;
     mtype = ((char *) prim)[13];
 
     switch (mtype & (0x1 | 0x2 | 0x10 | 0x40))// 0x53
@@ -1114,6 +2572,7 @@ void SetVUMeshDataPost(u_int *prim)
 
             //MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER*)vuvnprim, (SGDPROCUNITHEADER*)prim, (float*)read_p);
 
+#if !MIKUPAN_VITA_HARDWARE
             read_p[0] = 0x14000000 | ((u_int) DRAWTYPE0 >> 3);
             read_p[1] = 0x17000000;
             read_p[2] = 0x11000000;
@@ -1122,13 +2581,24 @@ void SetVUMeshDataPost(u_int *prim)
             AppendDmaTag((u_int) &prim[4], prim[2]);
             AppendDmaBuffer(((u_char *) vuvnprim)[12]);
             FlushModel(0);
+#endif
             break;
         case VUPROG_SG_PRESET2:
-            read_p = SetVUVNDataPost(vuvnprim, SkinAllowedForMeshType(mtype));
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+            g_vn_pose_reuse_copy = prepare_mesh &&
+                MikuPan_MeshPoseReuseQuery(vuvnprim, prim, 1);
+#endif
+#ifdef MIKUPAN_VITA_INDEX_ACTORS
+            read_p = SetVUVNDataPost(vuvnprim, SkinAllowedForMeshType(mtype), staged, grouped_copy);
+#else
+            read_p = SetVUVNDataPost(vuvnprim, SkinAllowedForMeshType(mtype), staged);
+#endif
 
-            /// Needs to be its own function since the actual type is 0x10
-            MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER *)vuvnprim, (SGDPROCUNITHEADER *)prim, (float *)read_p);
+            // SetVUVNDataPost above also updates shared bone matrices on hidden ticks.
+            if (prepare_mesh)
+                MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER *)vuvnprim, (SGDPROCUNITHEADER *)prim, (float *)read_p);
 
+#if !MIKUPAN_VITA_HARDWARE
             read_p[0] = 0x14000000 | ((u_int) DRAWTYPE2W >> 3);
             read_p[1] = 0x17000000;
             read_p[2] = 0x11000000;
@@ -1137,8 +2607,10 @@ void SetVUMeshDataPost(u_int *prim)
             AppendDmaTag((u_int) &prim[4], prim[2]);
             AppendDmaBuffer(((u_char *) vuvnprim)[12]);
             FlushModel(0);
+#endif
             break;
         case 0x42:
+#if !MIKUPAN_VITA_HARDWARE
             AppendDmaTag((u_int) &prim[4], prim[2]);
 
             read_p = (u_int *) getObjWrk();
@@ -1150,31 +2622,32 @@ void SetVUMeshDataPost(u_int *prim)
 
             AppendDmaBuffer(1);
             FlushModel(0);
+#endif
             break;
         default:
             info_log("Illegal Packet %d", mtype);
             break;
     }
+    g_vuvn_post_pass = 0;
 }
 
 void SetCoordData(u_int *prim)
 {
-    int j;
-    float abs;
-    SgCOORDUNIT *llp;
-
     if (prim[3] == 0)
     {
         return;
     }
 
-    for (j = 1; j < blocksm - 1; j++)
+#ifndef __vita__
+    // Only the old VU path needs inverse bone scales in workm. The Vita
+    // skin loops read lwmtx, and lighting below still runs on both ticks.
+    for (int j = 1; j < blocksm - 1; j++)
     {
-        llp = &lcp[j];
+        SgCOORDUNIT *llp = &lcp[j];
 
         Vu0CopyMatrix(llp->workm, llp->lwmtx);
 
-        abs = SgCalcLen(llp->workm[0][0], llp->workm[1][0], llp->workm[2][0]);
+        float abs = SgCalcLen(llp->workm[0][0], llp->workm[1][0], llp->workm[2][0]);
         abs += SgCalcLen(llp->workm[0][1], llp->workm[1][1], llp->workm[2][1]);
         abs += SgCalcLen(llp->workm[0][2], llp->workm[1][2], llp->workm[2][2]);
 
@@ -1186,6 +2659,7 @@ void SetCoordData(u_int *prim)
 
         llp->workm[3][3] = 3.0f / abs;
     }
+#endif
 
     SetLightData(&lcp[prim[2]], &lcp[prim[2]]);
 }
@@ -1197,6 +2671,8 @@ void SgSortUnitPrim(u_int *prim)
         return;
     }
 
+    const int prepare_mesh = SgShouldPrepareMesh();
+
     while (prim[0] != 0)
     {
         switch (prim[1])
@@ -1205,24 +2681,39 @@ void SgSortUnitPrim(u_int *prim)
                 vuvnprim = prim;
                 break;
             case VUPROG_SG_PRESET0:
-                SetVUMeshData(prim);
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+                if (prepare_mesh)
+                {
+                    if (auto *last = MikuPan_TryCharacterRun(vuvnprim, prim, false))
+                    {
+                        prim = last;
+                        break;
+                    }
+                }
+#endif
+                SetVUMeshData(prim, prepare_mesh);
                 break;
             case VUPROG_SG_PRESET2:
-                SetMaterialDataVU(prim);
+                if (prepare_mesh)
+                    SetMaterialDataVU(prim);
                 break;
             case 4:
                 if (CheckBoundingBox(prim) == 0)
                 {
+#ifdef __vita__
+                    // A local-space mesh in the post block can inherit this
+                    // transform even when the last rigid bounds are rejected.
+                    MikuPan_SetModelTransformMatrix(lcp[prim[2]].lwmtx);
+#endif
                     return;
                 }
 
                 write_coord++;
 
-                SetMaterialPointerCoordVU();
-
                 if (CheckCoordCache(prim[2]) == 0)
                 {
-                    SetLightData(&lcp[prim[2]], NULL);
+                    SetMaterialPointerCoordVU();
+                    SetDrawLightData(&lcp[prim[2]]);
                     SetVU1Header();
                 }
                 break;
@@ -1242,6 +2733,8 @@ void SgSortUnitPrimPost(u_int *prim)
         return;
     }
 
+    const int prepare_mesh = SgShouldPrepareMesh();
+
     while (prim[0] != 0)
     {
         switch (prim[1])
@@ -1250,10 +2743,21 @@ void SgSortUnitPrimPost(u_int *prim)
                 vuvnprim = prim;
                 break;
             case VUPROG_SG_PRESET0:
-                SetVUMeshDataPost(prim);
+#ifdef MIKUPAN_VITA_MESH_REFRESH
+                if (prepare_mesh)
+                {
+                    if (auto *last = MikuPan_TryCharacterRun(vuvnprim, prim, true))
+                    {
+                        prim = last;
+                        break;
+                    }
+                }
+#endif
+                SetVUMeshDataPost(prim, prepare_mesh);
                 break;
             case VUPROG_SG_PRESET2:
-                SetMaterialDataVU(prim);
+                if (prepare_mesh)
+                    SetMaterialDataVU(prim);
                 break;
             case VUPROG_SG_SHADOW:
                 SetMaterialPointerCoordVU();
@@ -1332,6 +2836,9 @@ void AppendVUProgTag(u_int *prog)
 
 void LoadSgProg(int load_prog)
 {
+#if MIKUPAN_VITA_HARDWARE
+    vu_prog_num = load_prog;
+#else
     static u_int pk[4] = {
         0x0,
         0x0,
@@ -1366,11 +2873,14 @@ void LoadSgProg(int load_prog)
     vu_prog_num = load_prog;
 
     FlushModel(0);
+#endif
 }
 
 void SetUpSortUnit()
 {
+#if !MIKUPAN_VITA_HARDWARE
     u_int *datap;
+#endif
 
     ccahe.cache_on = -1;
 
@@ -1392,6 +2902,7 @@ void SetUpSortUnit()
         SgSpotGroupNum = 0;
     }
 
+#if !MIKUPAN_VITA_HARDWARE
     SCRATCHPAD[0] = 0;
     SCRATCHPAD[1] = 0x11000000;
     SCRATCHPAD[2] = 0x01000404;
@@ -1444,6 +2955,7 @@ void SetUpSortUnit()
     datap[6] = 0;
     datap[7] = 0;
     AppendDmaBuffer(2);
+#endif
 }
 
 void SgSortUnit(void *sgd_top, int pnum)

@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "ee/kernel.h"
 #include "sce/libgraph.h"
@@ -14,6 +15,9 @@
 #include "graphics/graph3d/libsg.h"
 #include "graphics/graph3d/sglib.h"
 #include "graphics/graph3d/sgsu.h"
+#ifdef __vita__
+#include "main/glob.h"
+#endif
 #include "mikupan/gameplay/mikupan_graph3d_compat.h"
 #include "mikupan/debug/mikupan_logging_c.h"
 #include "mikupan/mikupan_types.h"
@@ -152,8 +156,9 @@ void AppendDmaBuffer(int size)
     ptag->pad[0] = ptag->pad[1] = 0;
 
     ((int *)ptag)[0] = size | 0x30000000;
-    *(uint64_t*)&((int *)ptag)[1] = ((uint64_t)&objwork[sbuffer_p]);
-    //((int *)ptag)[1] = (u_int)(&objwork[sbuffer_p]) & 0xfffffff;
+    // The address starts at byte four of the tag, even on a 64-bit host.
+    const uint64_t address = (uintptr_t)&objwork[sbuffer_p];
+    memcpy((unsigned char *)ptag + sizeof(u_int), &address, sizeof(address));
 
     sbuffer_p += size;
     vu1tag_num++;
@@ -250,7 +255,11 @@ void InitialDmaBuffer()
 
 void GsImageProcess(u_int *prim)
 {
+#ifdef __vita__
+    (void)prim;
+#else
     AppendDmaTag((u_int)&prim[4], prim[2]);
+#endif
 }
 
 void SgTEXTransEnable()
@@ -265,11 +274,13 @@ void SgTEXTransDisenable()
 
 void LoadTRI2Files(u_int *prim)
 {
+#ifndef __vita__
     int i;
     int pads;
     int tnum;
     int tri2size;
     u_int *read_p;
+#endif
 
     if (prim == previous_tri2_prim || loadtri2_flg == 0)
     {
@@ -278,6 +289,9 @@ void LoadTRI2Files(u_int *prim)
 
     previous_tri2_prim = prim;
 
+#ifdef __vita__
+    return;
+#else
     tnum = prim[2];
     pads = prim[3];
 
@@ -310,6 +324,7 @@ void LoadTRI2Files(u_int *prim)
 
     AppendDmaBuffer(3);
     FlushModel(0);
+#endif
 }
 
 void RebuildTRI2Files(u_int *prim)
@@ -520,8 +535,104 @@ void SelectTextureAnimationFrame(u_int *prim)
     }
 }
 
+#ifdef __vita__
+// Block zero can be visited by several passes, or skipped on a hidden
+// game tick. Store the tick beside the frame in TextureListHeader::reserved
+// so replacement packets start clean even when the arena address is reused.
+static void AdvanceTextureAnimation(TextureAnimation &a, u_int *list, u_int tick)
+{
+    if (!a.AnmON)
+    {
+        // Furniture scripts can set a frame directly, even within a tick.
+        list[6] = a.AnmCnt;
+        list[7] = 0;
+        return;
+    }
+
+    constexpr u_int valid = 0x80000000u;
+    u_int elapsed = list[7] & valid ? (tick - list[7]) & (valid - 1) : 1;
+    if (!elapsed)
+        return;
+    if (elapsed >= valid / 2) // game counter reset
+        elapsed = 1;
+    list[7] = tick | valid;
+
+    const unsigned step = a.AnmStep ? a.AnmStep : 16;
+    unsigned counter = a.AnmCnt;
+    if (elapsed > 1)
+    {
+        // The original loop spends a tick displaying frame 0 on reset,
+        // then displays it again at counter 0. A byte counter may wrap
+        // before the end is reachable, even for a non-looping animation.
+        const unsigned end = (a.TexNum * 16u + step - 1) / step;
+        if (end >= 256)
+            counter = (counter + elapsed - 1) & 255;
+        else
+        {
+            const unsigned untilReset = counter < end ? end - counter : 0;
+            if (elapsed - 1 > untilReset)
+            {
+                if (!a.AnmLoop)
+                {
+                    a.AnmON = a.AnmCnt = 0;
+                    list[6] = list[7] = 0;
+                    return;
+                }
+                counter = (elapsed - 2 - untilReset) % (end + 1);
+            }
+            else
+                counter += elapsed - 1;
+        }
+    }
+    unsigned frame = counter * step / 16;
+    if (frame >= a.TexNum)
+    {
+        if (!a.AnmLoop)
+            a.AnmON = 0;
+        a.AnmCnt = 0;
+        frame = 0;
+    }
+    else
+        a.AnmCnt = (u_char)(counter + 1);
+    list[6] = frame;
+}
+
+// DrawOneRoom only sorts the near model during hidden ticks. Advance
+// its companion's animation without selecting textures or issuing draws.
+void AdvanceHiddenRoomAnimations(HeaderSection *hs)
+{
+    for (u_int *p = GetTopProcUnitHeaderPtr(hs, 0); p && p[0]; p = GetNextProcUnitHeaderPtr(p))
+    {
+        if (p[1] != 12)
+            continue;
+        auto &a = *(TextureAnimation *)&p[2];
+        u_int *list = p + 4 + a.pads / 4;
+        if (MikuPan_BakedTexture_IsList(list))
+            AdvanceTextureAnimation(a, list, (u_int)sys_wrk.count);
+    }
+}
+#endif
+
 void LoadTextureAnimation(u_int *prim)
 {
+#ifdef __vita__
+    auto &a = *(TextureAnimation *)&prim[2];
+    u_int *list = prim + 4 + a.pads / 4;
+    if (MikuPan_BakedTexture_IsList(list))
+    {
+        const u_int tick = (u_int)sys_wrk.count;
+        if (a.AnmON && list[7] == (tick | 0x80000000u))
+        {
+            // Same tick, different pass. The texture bind can recreate
+            // an evicted frame on demand without walking the whole list.
+            MikuPan_BakedTexture_SetAnimationFrame((int)list[6]);
+            return;
+        }
+        AdvanceTextureAnimation(a, list, tick);
+        MikuPan_BakedTexture_SetAnimationFrame((int)list[6]);
+        MikuPan_BakedTexture_LoadList(list);
+    }
+#else
     TextureAnimation *pta;
     int i;
     int tnum;
@@ -595,6 +706,7 @@ void LoadTextureAnimation(u_int *prim)
 
     AppendDmaBuffer(3);
     FlushModel(0);
+#endif
 }
 
 MIKUPAN_NAMESPACE_END

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 
-SRC = Path(__file__).resolve().parents[1] / "engine/MikuPan/src"
+SRC = Path(__file__).resolve().parents[1] / "src"
 RENDER = SRC / "mikupan/rendering"
 GRAPH = SRC / "graphics/graph3d"
 

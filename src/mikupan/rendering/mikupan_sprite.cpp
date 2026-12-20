@@ -1165,7 +1165,7 @@ void MikuPan_RenderSprite3DWithStateGSAlpha(sceGsTex0* tex, float* buffer,
 static float *ExpandScreenCopy(const float *buffer, const uint16_t *indices, int count);
 
 static void RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex_count,
-                                      const uint16_t *indices, int index_count)
+                                      const uint16_t *indices, int index_count, bool homogeneous_clip_space)
 {
     if (vertex_count <= 0)
     {
@@ -1195,7 +1195,8 @@ static void RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex_
     MikuPan_SetRenderStateSprite3D();
     MikuPan_GPUSetDepthWrite(0);
     MikuPan_GPUSetDepthFunc(GL_LEQUAL);
-    MikuPan_NormalizeTexturedTriangleDepths(buffer, vertex_count);
+    if (!homogeneous_clip_space)
+        MikuPan_NormalizeTexturedTriangleDepths(buffer, vertex_count);
 
     MikuPan_StreamUploadFull(
         GL_ARRAY_BUFFER,
@@ -1221,18 +1222,19 @@ static void RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex_
     MikuPan_ResetRenderStateCache();
 }
 
-void MikuPan_RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex_count)
+void MikuPan_RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex_count,
+                                      bool homogeneous_clip_space)
 {
-    RenderTexturedTriangles3D(tex, buffer, vertex_count, NULL, 0);
+    RenderTexturedTriangles3D(tex, buffer, vertex_count, NULL, 0, homogeneous_clip_space);
 }
 
 #ifdef __vita__
 void MikuPan_RenderWaterGrid(sceGsTex0 *tex, float *buffer, int vertex_count,
-                             const uint16_t *indices, int index_count)
+                             const uint16_t *indices, int index_count, bool homogeneous_clip_space)
 {
     if (!indices || index_count <= 0 || index_count > MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES)
         return;
-    RenderTexturedTriangles3D(tex, buffer, vertex_count, indices, index_count);
+    RenderTexturedTriangles3D(tex, buffer, vertex_count, indices, index_count, homogeneous_clip_space);
 }
 #endif
 

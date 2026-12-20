@@ -2363,7 +2363,27 @@ void MikuPan_RenderMeshType0x82(unsigned int *pVUVN, unsigned int *pPUHead)
     }
 }
 
-void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUHead, float* vertices)
+// The courtyard rope uses a raw T word of 1 (ADC) to skip a triangle.
+// Read it before fixing UVs and preserve strip parity across gaps.
+static int CourtyardRopeIndices(int *indices, const float *uv, int count, int offset)
+{
+    int written = 0;
+    for (int j = 2; j < count; ++j)
+    {
+        uint32_t t;
+        memcpy(&t, uv + 2 * j + 1, sizeof(t));
+        if (t == 1)
+            continue;
+        const int first = offset + j - 2;
+        indices[written++] = first + (j & 1);
+        indices[written++] = first + 1 - (j & 1);
+        indices[written++] = first + 2;
+    }
+    return written;
+}
+
+void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUHead,
+                              const float *vertices, bool rope_gaps)
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_MESH_RENDER);
     MikuPan_VitaSectionLeafScope vita_sect_mesh_3d(MIKUPAN_VITA_SECT_MESH_3D);
@@ -2562,13 +2582,10 @@ void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUH
         {
             int vertex_count = pMeshInfo[i].uiPointNum;
 
-            if (pPUHead->VUMeshDesc.MeshType.TEX == 1)
+            if (!rope_gaps && pPUHead->VUMeshDesc.MeshType.TEX == 1)
             {
                 MikuPan_FixUV((float*)&sgdMeshData->astData, vertex_count);
             }
-
-            index_write_offset += MikuPan_SetTriangleIndex(
-                g_mesh_buffers_0x2.indices, vertex_count, vertex_offset, index_write_offset);
 
 #if defined(__vita__) && defined(MIKUPAN_VITA_MESH_REFRESH)
             // Exceptionally large standalone UV arrays may reach the tail.
@@ -2576,9 +2593,21 @@ void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUH
                 kRigidBegin * sizeof(float))
                 memset(g_rigid, 0, sizeof(g_rigid));
 #endif
-            memcpy((char *)g_mesh_buffers_0x2.uvs + vertex_offset * pipeline->buffers[1].attributes[0].stride,
-                   sgdMeshData->astData,
-                   (size_t)vertex_count * pipeline->buffers[1].attributes[0].stride);
+            const int stride = pipeline->buffers[1].attributes[0].stride;
+            auto *uv = (float *)((char *)g_mesh_buffers_0x2.uvs + vertex_offset * stride);
+            memcpy(uv, sgdMeshData->astData, (size_t)vertex_count * stride);
+            if (rope_gaps)
+            {
+                index_write_offset += CourtyardRopeIndices(g_mesh_buffers_0x2.indices + index_write_offset,
+                                                          uv, vertex_count, vertex_offset);
+                // Only repair the copy so cache eviction cannot erase the ADC markers.
+                MikuPan_FixUV(uv, vertex_count);
+            }
+            else
+            {
+                index_write_offset += MikuPan_SetTriangleIndex(
+                    g_mesh_buffers_0x2.indices, vertex_count, vertex_offset, index_write_offset);
+            }
 
             sgdMeshData = (SGDVUMESHSTDATA *) &sgdMeshData->astData[vertex_count];
             vertex_offset += vertex_count;

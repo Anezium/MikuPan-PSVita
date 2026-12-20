@@ -1463,21 +1463,25 @@ int main()
 ''')
 
 
+def source_bytes(path):
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
+
 def check(root):
-    src = root / "engine/MikuPan/src"
+    src = root / "src"
     graph = src / "graphics/graph3d"
     render = src / "mikupan/rendering/mikupan_mesh_render.cpp"
     cache_cpp = src / "mikupan/rendering/mikupan_meshcache.cpp"
     motion = src / "graphics/motion/mdlwork.cpp"
-    sgsu = (graph / "sgsu.cpp").read_bytes()
-    sgsu_h = (graph / "sgsu.h").read_bytes()
-    gra3d = (graph / "gra3d.cpp").read_bytes()
-    shadow = (graph / "shadow.cpp").read_bytes()
-    draw = render.read_bytes()
-    meshcache = cache_cpp.read_bytes()
-    meshcache_h = (src / "mikupan/rendering/mikupan_meshcache.h").read_bytes()
-    mdlwork = motion.read_bytes()
-    cache_harness = (root / "tools/test_vita_meshcache.cpp").read_bytes()
+    sgsu = source_bytes(graph / "sgsu.cpp")
+    sgsu_h = source_bytes(graph / "sgsu.h")
+    gra3d = source_bytes(graph / "gra3d.cpp")
+    shadow = source_bytes(graph / "shadow.cpp")
+    draw = source_bytes(render)
+    meshcache = source_bytes(cache_cpp)
+    meshcache_h = source_bytes(src / "mikupan/rendering/mikupan_meshcache.h")
+    mdlwork = source_bytes(motion)
+    cache_harness = source_bytes(root / "tools/test_vita_meshcache.cpp")
     cache_harness = cache_harness.replace(
         b"Room, Sprite, POSITION3_NORMAL3_UV2, POSITION3_NORMAL3_UV2_SOA, MAX_NUMBER_OF_PIPELINES",
         b"Room, Sprite, POSITION3_NORMAL3_UV2, POSITION3_NORMAL3_UV2_SOA, POSITION4_NORMAL4_UV2, MAX_NUMBER_OF_PIPELINES",
@@ -1516,12 +1520,12 @@ def check(root):
         b"\nstatic int g_vuvn_post_pass")
     post_impl = function(sgsu, b"#ifdef MIKUPAN_VITA_INDEX_ACTORS" + bytes([10]) + b"u_int *SetVUVNDataPost(")
 
-    inline = (graph / "sg_skin_inline.h").read_bytes()
+    inline = source_bytes(graph / "sg_skin_inline.h")
     scalar = inline[inline.index(b"/* calc_skinned_data() with the two bone matrices passed in."):]
     post_impl = (function(scalar, b"static inline void SgSkinCalcData(")
                  + between(sgsu, b"static void SkinCalcLoopType2(", b"static int SkinTryGpuWeighted(")
                  + post_impl)
-    utils = (src / "mikupan/mikupan_utils.cpp").read_bytes()
+    utils = source_bytes(src / "mikupan/mikupan_utils.cpp")
     run_impl = (between(draw, b"struct RoomNode\n", b"static inline int RoomColorOffset(")
                 + function(draw, b"static const unsigned char *CharacterTexture(")
                 + function(draw, b"static int CharacterVertexCount(")
@@ -1633,7 +1637,7 @@ def check(root):
     case4 = between(prim, b"case 4:", b"break;")
     assert case4.index(b"MikuPan_SetModelTransformMatrix(lcp[prim[2]].lwmtx);") < case4.index(b"#if !MIKUPAN_VITA_HARDWARE")
     assert b"AppendDmaBuffer(5);" in case4
-    mesh = between(shadow_lf, b"void ShadowModelMesh", b"\nvoid DrawShadowModelPrim")
+    mesh = between(shadow_lf, b"void ShadowModelMesh", b"\nstatic void DrawShadowModelPrim")
     assert mesh.index(b"MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER *) vuvnprim") < mesh.index(b"#if !MIKUPAN_VITA_HARDWARE", mesh.index(b"case 2:"))
     assert mesh.count(b"#if !MIKUPAN_VITA_HARDWARE") >= 4
     assert b"AppendDmaBuffer(tmp[4] + 3);" in mesh

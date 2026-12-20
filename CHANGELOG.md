@@ -2,6 +2,19 @@
 
 All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) are documented here.
 
+## v1.2.1 Beta (`APP_VER 01.21`)
+
+- **Optional Japanese game text (`Options → Special → Japanese Text`):** Display original Japanese dialogue, documents, item descriptions, calendar dates, map labels, and menu captions on the EU build independently of the voice language. Timed cutscene subtitles, port settings, and entries without a verified match remain in your selected European language.
+- **Automatic first-launch text delivery (transition builds 1.2.1–1.2.3):** The single EU release VPK (`Project-Zero-EU-25th.vpk`) embeds `JapaneseText.bin` (`662 118` bytes) and writes + SHA-256 verifies it to `ux0:data/MikuPan/JapaneseText.bin` on first launch if missing (leaving any existing file untouched). Future updates (`1.2.4+`) can drop the embedded installer while preserving the installed file and toggle. Updated `VitaDataKit` scripts and EU data packs also include `JapaneseText.bin`, plus a single-file `Data-JP-Text.zip` recovery option.
+- **Borderless LiveArea (`ad0`) refresh & legacy protection:** On launch, requests the complete borderless blue-logo LiveArea page when verified EU artwork is present. If an older revision-1 (`a1`) bubble refuses layout promotion, the original LiveArea is left intact instead of falling back to a stretched logo in the silver button; installing the VPK once over the existing `PZEROEU01` bubble with VitaShell switches to the borderless logo without losing saves or data.
+- **Round 11 rendering & battle CPU optimizations:** Incorporates the measured Round 11 Vita rendering baseline (tighter shadow-receiver screen-space scissor clipping, GXM/IG2 batching and skinning pool refinements, pushing Prologue monochrome from ~49.4 to **59.9 FPS** in 60 FPS Experimental while holding **59.9 FPS** in the Night 1 Entrance Hall, Finder, and Mirror) plus separable corner-Q validation on Vita distortion grids (-0.113 ms/frame on battle grid effects).
+
+### Upgrade notes
+
+- **Updating from v1.1.0, v1.1.1, or v1.2.0 Beta:** Use the native in-game auto-updater from the title screen. Launch once so `JapaneseText.bin` is installed automatically, then enable **Options → Special → Japanese Text** and restart if you want Japanese text.
+- **Switching from the silver Start button (`a1`) to the borderless blue logo (`ad0`):** Install `Project-Zero-EU-25th.vpk` once **over the existing `PZEROEU01` bubble** with VitaShell (do not uninstall the bubble; all saves, photos, settings, and data remain intact).
+- **Updating from v1.00 Beta:** Install `Project-Zero-EU-25th.vpk` over your existing bubble with VitaShell.
+
 ## v1.2.0 Beta (`APP_VER 01.20`)
 
 - **Runtime 3D Resolution (`Options → Display → 3D Resolution`):** Switch the 3D scene resolution on the fly without restarting — **Native (960 × 544)**, **Balanced (768 × 448)**, **Performance (672 × 384)**, or **Compact (576 × 320)**. Keeps the HUD and menus crisp at 960 × 544 while freeing up to **6.4 MiB** of CDRAM in lower presets.

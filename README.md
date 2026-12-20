@@ -1,13 +1,13 @@
 # Project Zero (Fatal Frame) for PS Vita
 
-**v1.2.0 Beta · European edition · `PZEROEU01`**
+**v1.2.1 Beta · European edition · `PZEROEU01`**
 
 Explore Himuro Mansion with the Camera Obscura. This unofficial port by
 [Anezium](https://github.com/Anezium) runs directly on PS Vita at **960 × 544**.
 It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) and
 [Himuro](https://github.com/Mikompilation/Himuro) by the Mikompilation team.
 
-[Download v1.2.0 Beta](https://github.com/Anezium/MikuPan-PSVita/releases/tag/v1.2.0-beta) · [Changelog](https://github.com/Anezium/MikuPan-PSVita/blob/v1.2.0-beta/CHANGELOG.md) · [Install](#installation) · [Japanese voices](#japanese-voices-and-movies) · [Controls](#controls) · [Report a problem](#beta-testing)
+[Download v1.2.1 Beta](https://github.com/Anezium/MikuPan-PSVita/releases/tag/v1.2.1-beta) · [Changelog](https://github.com/Anezium/MikuPan-PSVita/blob/v1.2.1-beta/CHANGELOG.md) · [Install](#installation) · [Japanese voices](#japanese-voices-and-movies) · [Controls](#controls) · [Report a problem](#beta-testing)
 
 <p>
   <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png" alt="A spirit caught in the blue ring of the Camera Obscura"></a>
@@ -20,6 +20,19 @@ It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) and
 
 ## What’s new
 
+- **Optional Japanese game text (v1.2.1).** Launch once to automatically install
+  and verify `ux0:data/MikuPan/JapaneseText.bin`, then enable **Settings →
+  Special → Japanese Text** and restart to display original Japanese dialogue,
+  documents, item descriptions, calendar dates, map labels, and menu captions
+  using the original PS2 font — independent of voice language and timed
+  subtitles.
+- **Borderless LiveArea protection & Round 11 rendering optimizations (v1.2.1).**
+  Preserves legacy revision-1 LiveArea pages cleanly on in-game updates (install
+  the VPK once over your existing `PZEROEU01` bubble in VitaShell for the
+  borderless blue logo), and includes the Round 11 Vita rendering baseline
+  (tighter shadow-receiver scissor clipping, GXM/IG2 batching, Prologue
+  monochrome up to **59.9 FPS** in 60 FPS Experimental) plus faster battle
+  distortion-grid Q validation.
 - **Native 960 × 544 + Runtime 3D Resolution (v1.2.0).** The 3D scene fills
   the Vita screen at its native resolution by default using `sceGxm` directly
   (70 compiled shaders: 60 in the VPK + 10 embedded in `eboot.bin`). In
@@ -71,9 +84,9 @@ the Vita, or **7 GB** with the optional Japanese pack.
 album and settings. If you already have working EU data, install the new VPK
 with VitaShell. It keeps your current frame rate selection.
 
-1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.0-beta/Project-Zero-EU-25th.vpk)
-   for the Vita and [VitaDataKit-EU-25th.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.0-beta/VitaDataKit-EU-25th.zip)
-   for your computer. The [installation guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.0-beta/INSTALL.md)
+1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.1-beta/Project-Zero-EU-25th.vpk)
+   for the Vita and [VitaDataKit-EU-25th.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.1-beta/VitaDataKit-EU-25th.zip)
+   for your computer. The [installation guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.1-beta/INSTALL.md)
    is available in English and French.
 2. Extract the kit and install Python 3.10 or later. A texture tool is included
    for Windows x64. On macOS or Linux, install CMake 3.20+ and a C++17

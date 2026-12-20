@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from audit_vita_release import EU_ASSET, release_vpk
+from audit_vita_release import EU_ASSET, EU_VERSION, TEXT_INSTALLER_VERSIONS, release_vpk
 
 
 def run(root, folder, *options, expected=0, message=None):
@@ -31,12 +31,14 @@ def run(root, folder, *options, expected=0, message=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("."))
-    parser.add_argument("release", type=Path, help="directory with the final EU 01.21 VPK")
-    parser.add_argument("reader_only", type=Path, help="EU 01.21 test VPK built without the installer")
-    parser.add_argument("--after", type=Path, help="optional EU 01.24 test VPK without the installer")
+    parser.add_argument("release", type=Path,
+                        help=f"directory with the final EU {EU_VERSION} VPK")
+    parser.add_argument("--transition", type=Path,
+                        help="optional EU 01.21–01.23 VPK with embedded Japanese text installer")
     args = parser.parse_args()
+    expect_embedded = EU_VERSION in TEXT_INSTALLER_VERSIONS
     shipped = run(args.root, args.release)
-    assert shipped["embedded_japanese_text"] and not shipped["private_qa"]
+    assert bool(shipped["embedded_japanese_text"]) is expect_embedded and not shipped["private_qa"]
     with tempfile.TemporaryDirectory() as td:
         folder = Path(td)
         target = folder / EU_ASSET
@@ -54,14 +56,16 @@ def main():
         run(args.root, folder, "--private-qa", expected=2, message="standalone EU release")
         run(args.root, folder, "--update-list", str(extra), expected=2, message="standalone EU release")
         assert not extra.exists()
-        run(args.root, folder, "--version", "01.24", expected=1, message="unexpected embedded")
-        shutil.copyfile(args.reader_only, target)
-        missing = run(args.root, folder, expected=1, message="expected exactly one verified")
-        assert missing["errors"] == ["expected exactly one verified Japanese text payload"]
-        if args.after:
-            shutil.copyfile(args.after, target)
-            final = run(args.root, folder, "--version", "01.24")
-            assert not final["embedded_japanese_text"] and not final["private_qa"]
+        if expect_embedded:
+            run(args.root, folder, "--version", "02.00", expected=1, message="unexpected embedded")
+        else:
+            run(args.root, folder, "--version", "01.21", expected=1,
+                message="expected exactly one verified")
+        if args.transition:
+            shutil.copyfile(args.transition, target)
+            run(args.root, folder, expected=1, message="unexpected embedded")
+            old = run(args.root, folder, "--version", "01.21")
+            assert old["embedded_japanese_text"] and not old["private_qa"]
     print("Single EU release VPK, installer policy and rejection cases passed")
 
 

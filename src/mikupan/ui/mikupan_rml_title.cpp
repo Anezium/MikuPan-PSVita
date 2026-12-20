@@ -217,11 +217,11 @@ static void MikuPan_RmlTitleUpdateBuildInfo(void)
 #ifdef MIKUPAN_VITA_PORT_VERSION
     // Keep each link below its credit in the lower-left title block.
     std::snprintf(buffer, sizeof(buffer),
-                  "MikuPan Build %s<br/>"
+                  "MikuPan v1.0.0+ (5a11cd66)<br/>"
                   "https://github.com/Mikompilation/MikuPan<br/>"
-                  "PSVita Port by Anezium v%s Beta<br/>"
+                  "PSVita Port by Anezium v%s<br/>"
                   "https://github.com/Anezium/MikuPan-PSVita",
-                  MIKUPAN_BUILD_DATE, MIKUPAN_VITA_PORT_VERSION);
+                  MIKUPAN_VITA_PORT_VERSION);
 #else
     std::snprintf(buffer,
                   sizeof(buffer),

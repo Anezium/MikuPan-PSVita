@@ -47,6 +47,16 @@ class VitaTitle(unittest.TestCase):
                 self.assertIn("Project Zero EU (SLES-50821)", matches[0])
         self.assertIn('msgstr "Nativ (960 x 544)"', read("resources/lang/de.po"))
 
+    def test_vita_release_version_and_title_credit(self):
+        cmake = read("vita/CMakeLists.txt")
+        audit = read("tools/audit_vita_release.py")
+        title = read("src/mikupan/ui/mikupan_rml_title.cpp")
+        self.assertIn('set(VITA_VERSION "02.00")', cmake)
+        self.assertIn('EU_VERSION = "02.00"', audit)
+        self.assertIn('"MikuPan v1.0.0+ (5a11cd66)<br/>"', title)
+        self.assertIn('"PSVita Port by Anezium v%s<br/>"', title)
+        self.assertNotIn("v%s Beta", title)
+
     def test_settings_return_and_prompt(self):
         title = read("src/outgame/title.cpp")
         rml = read("src/mikupan/ui/mikupan_rml_title.cpp")

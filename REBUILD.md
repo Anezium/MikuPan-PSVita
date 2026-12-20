@@ -70,10 +70,11 @@ checks the pack again after writing a temporary file and leaves any existing
 on the user's behalf. Choose **Settings → Special → Japanese Text**, leave
 Settings and restart the game.
 
-Run `python3 -B tools/test_vita_release_folder.py ../release ../reader-only.vpk`
-to check rejection of a second VPK and a missing installer. The second
-argument is a 1.2.1 test build without the embedded text pack. The
-optional `--after /path/to/1.2.4.vpk` also tests its planned removal.
+Run `python3 -B tools/test_vita_release_folder.py ../release`
+to verify the single `Project-Zero-EU-25th.vpk` release contract, rejection of
+extra/stale VPKs, and version-gated installer policy (pass
+`--transition /path/to/1.2.1.vpk` to also verify the retired `01.21`–`01.23`
+embedded text-pack rejection/acceptance paths).
 
 The planned transition covers SFO versions `01.21` through `01.23`.
 Unset `MIKUPAN_VITA_JP_SEED` to omit the installer. The wrapper clears the

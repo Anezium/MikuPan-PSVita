@@ -1,13 +1,14 @@
 # Project Zero (Fatal Frame) for PS Vita
 
-**v1.2.1 Beta · EU only · `PZEROEU01`**
+**v2.0.0 · EU only · `PZEROEU01`**
 
 Explore Himuro Mansion with the Camera Obscura. This unofficial port by
-[Anezium](https://github.com/Anezium) runs directly on PS Vita at **960 × 544**.
-It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) and
-[Himuro](https://github.com/Mikompilation/Himuro) by the Mikompilation team.
+[Anezium](https://github.com/Anezium) runs natively on PS Vita at **960 × 544**.
+It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) (`v1.0.0+`,
+`5a11cd66`) and [Himuro](https://github.com/Mikompilation/Himuro) by the
+Mikompilation team.
 
-[Download v1.2.1 Beta](https://github.com/Anezium/MikuPan-PSVita/releases/tag/v1.2.1-beta) · [Changelog](https://github.com/Anezium/MikuPan-PSVita/blob/v1.2.1-beta/CHANGELOG.md) · [Install](#installation) · [Japanese voices](#japanese-voices-and-movies) · [Controls](#controls) · [Report a problem](#beta-testing)
+[Download v2.0.0](https://github.com/Anezium/MikuPan-PSVita/releases/tag/v2.0.0) · [Changelog](https://github.com/Anezium/MikuPan-PSVita/blob/v2.0.0/CHANGELOG.md) · [Install](#installation) · [Graphics & performance](#graphics-performance-and-platform-choices) · [Japanese voices](#japanese-voices-and-movies) · [Controls](#controls) · [Report a problem](#reporting-a-problem)
 
 <p>
   <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png" alt="A spirit caught in the blue ring of the Camera Obscura"></a>
@@ -18,61 +19,79 @@ It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) and
 
 *Captured on a PS Vita. [View all eight screenshots](https://github.com/Anezium/MikuPan-PSVita/tree/media/screenshots).*
 
-## What’s new
+## What’s new in v2.0.0
 
-- **Optional Japanese game text (v1.2.1).** Launch once to automatically install
-  and verify `ux0:data/MikuPan/JapaneseText.bin`, then enable **Settings →
-  Special → Japanese Text** and restart to display original Japanese dialogue,
-  documents, item descriptions, calendar dates, map labels, and menu captions
-  using the original PS2 font — independent of voice language and timed
-  subtitles.
-- **Borderless LiveArea protection & Round 11 rendering optimizations (v1.2.1).**
-  Preserves legacy revision-1 LiveArea pages cleanly on in-game updates (install
-  the VPK once over your existing `PZEROEU01` bubble in VitaShell for the
-  borderless blue logo), and includes the Round 11 Vita rendering baseline
-  (tighter shadow-receiver scissor clipping, GXM/IG2 batching, Prologue
-  monochrome up to **59.9 FPS** in 60 FPS Experimental) plus faster battle
-  distortion-grid Q validation.
-- **Native 960 × 544 + Runtime 3D Resolution (v1.2.0).** The 3D scene fills
-  the Vita screen at its native resolution by default using `sceGxm` directly
-  (70 compiled shaders: 60 in the VPK + 10 embedded in `eboot.bin`). In
-  **Settings → Display → 3D Resolution**, you can switch live between **Native
-  (960 × 544)**, **Balanced (768 × 448)**, **Performance (672 × 384)**, and
-  **Compact (576 × 320)** while keeping the HUD crisp at 960 × 544.
-- **Opt-in Dynamic Shadows (v1.2.0).** Enable Miku's projected silhouette
-  shadow in **Settings → Display → Dynamic Shadows** (**Off** / **Low 128px** /
-  **High 256px**). Uses a zero-split pre-scene pass (`3` GXM scenes/frame).
-- **Mirror, FMV & grading optimizations (v1.2.0).** Half-resolution
-  tile-aligned mirror target + dedicated 3-spotlight shaders raise the Night 1
-  hallway mirror to **~55.5 FPS** in 60 FPS Experimental mode; GPU YUV420p FMV
-  decoding cuts movie VRAM from 5.47 MiB to 2.05 MiB at 59–60 FPS; dedicated
-  float32 gamma/brightness/contrast shader and parallel monochrome light
-  prepass keep frame pacing smooth.
-- **30 FPS by default.** Gameplay targets 60 updates per second at normal
-  speed. Try **60 FPS (Experimental)** in **Settings → Display → Frame Rate**.
-  It can catch up after a missed refresh. Both modes use the same resolution.
-  **Uncapped** ties game speed to frame rate.
-- **Gyro aiming.** Enable **Settings → Controls → Gyro Aiming**. Use the
-  stick for a quick turn and tilt the Vita to line up a shot. You can adjust
-  sensitivity, choose yaw or roll, and invert either axis.
-- **Five languages and optional Japanese audio.** Choose English, French,
-  German, Italian or Spanish at startup. Your menus and subtitles keep that
-  language when you turn on Japanese audio.
-- **Exploration and photos.** In **Settings → Game**, try the mini map,
-  improved movement collisions, numbered buttons for door puzzles or PNG
-  copies of album photos. You can also keep the finder raised during
-  apparitions.
-- **Performance & stability fixes (v1.1.0).** Unified 3D/2D LRU texture
-  eviction keeps VRAM bounded during long sessions and cutscenes, fixing the
-  1–5 FPS drop after ~20 minutes. The Night 1 mirror now holds a locked 30 FPS
-  at native 960 × 544. The renderer also reuses more of the scene during photo
-  review and monochrome transitions, audio mixing stalls less during combat,
-  and the upstream room item fix is included.
-- **In-game PlayStation auto-updater & borderless LiveArea (v1.1.x).** Checks
-  GitHub releases at launch and shows a native Vita update dialog with release
-  notes, SHA-256 verification and automatic rollback (toggle in **Settings →
-  Special → Check for Updates**). Includes a clean borderless `ad0` LiveArea.
-  See [updater guide](https://github.com/Anezium/MikuPan-PSVita/blob/v1.2.0-beta/docs/VITA-UPDATER.md).
+- **Full MikuPan `v1.0.0+` visual & UX parity (`5a11cd66`).** Ports upstream
+  flashlight starbursts and halos (`DrawStarRay` / `SetRenzFlare`), ghost glow,
+  trails, and fade-out effects (`heat_ghost_f`), depth focus, cutscene fade
+  fixes, pond clipping, enlarged 16:9 corner mini map, and the **Original Title
+  Screen** toggle (**Settings → Game → Interface → Original Title Screen**).
+- **Late-game stability & EU album overhaul.** Fixes critical Nights 2–4
+  crashes and out-of-bounds bugs (including `PosInAreaJudge1`, Magatoki
+  animation release, floating ghost tables, enemy light counters, door loops,
+  and FMV soft-reset cleanup) plus multi-slot EU photo album loading/saving,
+  32-bit album header reads, and safe directory repair even when exported PNG
+  photos fill `ux0:data/MikuPan/`.
+- **Native 960 × 544 `sceGxm` renderer (71 compiled shaders).** Runs 60
+  packaged shaders in the VPK + 11 embedded shaders in `eboot.bin` with unified
+  3D/2D LRU VRAM eviction, hardware GPU YUV420p FMV decoding, and runtime
+  **3D Resolution** switching (**Settings → Display → 3D Resolution**: **Native
+  960 × 544**, **Balanced 768 × 448**, **Performance 672 × 384**, **Compact
+  576 × 320**) while keeping HUD and menus crisp at 960 × 544.
+- **Five languages, optional Japanese audio & optional Japanese text.** Choose
+  English, French, German, Italian, or Spanish at startup. Add optional
+  Japanese voices/movies via `VitaDataKit` (**Settings → Special → Japanese
+  Undub**) and optional original PS2 Japanese game text (**Settings → Special →
+  Japanese Text**). Players upgrading from `v1.2.1 Beta` keep their existing
+  `ux0:data/MikuPan/JapaneseText.bin`; fresh `v2.0.0` installs include it via
+  `VitaDataKit` (or `Data-JP-Text.zip`).
+- **Gyro aiming, exploration options & in-game auto-updater.** Includes gyro
+  viewfinder aiming, mini map, improved movement collisions, numbered door
+  puzzle overlay, PNG album photo export, borderless `ad0` LiveArea, and the
+  native PlayStation auto-updater (**Settings → Special → Check for Updates**,
+  [updater guide](https://github.com/Anezium/MikuPan-PSVita/blob/v2.0.0/docs/VITA-UPDATER.md)).
+
+## Graphics, performance and platform choices
+
+The Vita port is tuned around the **SGX543** tile-based GPU and 60 MiB CDRAM
+budget while keeping the PS2 atmosphere and full lighting intact:
+
+- **Why EU-only (`SLES-50821`)?** Project Zero EU includes full English (plus
+  French, German, Italian, and Spanish) alongside optional Japanese undub and
+  Japanese text. Because this is a native engine port rather than PS2
+  emulation, it runs at full **60 Hz / 30 FPS** (or **60 FPS Experimental**) in
+  16:9 with none of the original PAL 50 Hz drawbacks. Focusing on one region
+  keeps the pre-baked texture packs, updater, and maintenance clean.
+- **Full dynamic lighting & effects enabled by default.** Per-pixel spotlight
+  lighting (flashlight + up to 3 dynamic spotlights with cone attenuation and
+  specular), ambient/directional/point/ghost lights, dynamic mirror
+  reflections, pond haze, flashlight starbursts, ghost glow/trails/fade-out,
+  and depth focus all run at native **960 × 544**.
+- **Frame rate (`30 FPS` default, `60 FPS Experimental` optional).**
+  - **30 FPS (recommended default):** Runs 60 simulation ticks/s at normal
+    speed. Hardware sweep across all **5 Story Chapters**, all **20 Battle Mode
+    stages**, and all **26 playable Mansion rooms** held a locked **30.0 FPS**
+    at native `960 × 544` (`7.6–13.7 ms` CPU `work_avg` inside the `33.3 ms`
+    budget, peak CDRAM `30.9 / 60.0 MiB`).
+  - **60 FPS (Experimental):** Holds **59.9 FPS** in Prologue Monochrome, Night
+    1 Entrance Hall, Camera Obscura Finder, Night 1 Mirror Room, and Battle
+    Stage 0 start (dipping to **47.7–55.5 FPS** during heavy ghost grabs with
+    fullscreen distortion).
+  - **Uncapped:** Ties game speed to frame rate in heavy scenes.
+- **Dynamic Shadows (`Off` by default; opt-in `Player (Fast)` / `Player (Sharp)`).**
+  Enable Miku’s projected cast shadow in **Settings → Display → Dynamic
+  Shadows** (**Off** / **Player (Fast)** 128 px / **Player (Sharp)** 256 px).
+  Miku’s shadow renders in a zero-split pre-scene pass (`+0.3–0.7 ms`, staying
+  locked at 30.0 FPS). Projected **room-object/furniture** shadow casters are
+  intentionally omitted on PS Vita: the PS2 engine redraws each caster mid-frame,
+  which forces a full `960 × 544` colour+depth tile store and reload (~8.4 MiB)
+  per caster on SGX543 and drops frame rate below 25 FPS. Baked PS2 environment
+  shadows remain fully intact.
+- **Disabled PC-only post-processing.** MSAA (`SCE_GXM_MULTISAMPLE_NONE`), HDR
+  output, and the CRT filter are disabled on Vita to preserve native `960 × 544`
+  bandwidth and CDRAM headroom. Dither filtering stays on crisp PS2 Native.
+  See [docs/V30-PERFORMANCE.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.0.0/docs/V30-PERFORMANCE.md)
+  for detailed hardware profiling.
 
 ## Installation
 
@@ -80,13 +99,15 @@ The Vita port supports only the European PS2 edition of **Project Zero**
 (`SLES-50821`). Use your own disc to prepare the data for `PZEROEU01`.
 Allow **5 GB** on the Vita, or **7 GB** with the optional Japanese pack.
 
-**Already playing the EU port?** Back up `ux0:data/MikuPan/` with your saves,
-album and settings. If you already have working EU data, install the new VPK
-with VitaShell. It keeps your current frame rate selection.
+**Already playing `v1.1.0`–`v1.2.1 Beta`?** Back up `ux0:data/MikuPan/` with
+your saves, album, and settings, then update directly from the title screen via
+the **in-game PlayStation auto-updater** (or install the new VPK over your
+existing `PZEROEU01` bubble with VitaShell). Existing EU data, saves, settings,
+and `JapaneseText.bin` are preserved automatically.
 
-1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.1-beta/Project-Zero-EU-25th.vpk)
-   for the Vita and [VitaDataKit-EU-25th.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.1-beta/VitaDataKit-EU-25th.zip)
-   for your computer. The [installation guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.1-beta/INSTALL.md)
+1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.0.0/Project-Zero-EU-25th.vpk)
+   for the Vita and [VitaDataKit-EU-25th.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.0.0/VitaDataKit-EU-25th.zip)
+   for your computer. The [installation guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.0.0/INSTALL.md)
    is available in English and French.
 2. Extract the kit and install Python 3.10 or later. A texture tool is included
    for Windows x64. On macOS or Linux, install CMake 3.20+ and a C++17
@@ -147,34 +168,16 @@ Classic uses the left stick for aiming. **D-Pad Film Swap** assigns up and
 down to film changes. For gyro drift, use **Recalibrate Gyro** and rest the
 Vita on a flat surface for a moment.
 
-## Beta testing
+## Reporting a problem
 
-On a PS Vita at 444 MHz CPU and 222 MHz GPU, a 69-second Doll Room test
-averaged **29.97 FPS** at the default setting. A second run averaged
-**50.75 FPS** in experimental mode. Both averaged about 60 game updates
-per second. These samples used the third-person camera. Results vary by
-room and action. For consistent timing, start with **30 FPS**.
-
-**Night 1 mirror & long-session stability.** The original v1.00 release
-dropped to 17–20 FPS in front of the hallway mirror and could drop to 1–5 FPS
-after ~20 minutes when VRAM filled up. In **v1.2.0**, the [mirror & lighting optimizations](https://github.com/Anezium/MikuPan-PSVita/blob/v1.2.0-beta/docs/V30-PERFORMANCE.md#local-mirror-fix-after-v100-beta)
-hold **~55.5 FPS** right against the glass in 60 FPS Experimental mode (locked
-30 FPS in default mode), Battle Stage 0 runs at **56.4 FPS**, dynamic shadows
-(`High 256px`) + Gamma 1.20 hold locked **30.0 FPS** / **59.9 FPS** with zero
-mid-frame scene split, and unified 3D/2D LRU texture eviction keeps VRAM
-bounded across long room and FMV loops.
-
-We tested selected rooms, photos and cutscenes on hardware and cleared
-Mission 01 in Battle Mode. A full story run is still pending, including
-checks of every puzzle, boss, ending and save point. Keep backup saves.
-
-When reporting a problem, include the night, room, language, Japanese audio
-setting, frame rate mode and what happened. The log is at
-`ux0:data/MikuPan/logs/boot.log`.
+When reporting a problem, include the game version, night, room, language,
+Japanese audio/text setting, frame rate mode, 3D resolution, and what happened.
+Attach `ux0:data/MikuPan/logs/boot.log` if available (do not include game data
+or disc images).
 
 ## Source and credits
 
-[Download the matching source](https://github.com/Anezium/MikuPan-PSVita/releases/download/v1.2.0-beta/Project-Zero-EU-25th-Source.zip) or [browse the release tag](https://github.com/Anezium/MikuPan-PSVita/tree/v1.2.0-beta).
+[Download the matching source](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.0.0/Project-Zero-EU-25th-Source.zip) or [browse the release tag](https://github.com/Anezium/MikuPan-PSVita/tree/v2.0.0).
 The archive contains the Vita and engine sources, `REBUILD.md`, `CHANGELOG.md`
 and the hardware test results in `docs/V30-PERFORMANCE.md`.
 

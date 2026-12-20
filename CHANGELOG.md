@@ -2,6 +2,30 @@
 
 All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) are documented here.
 
+## v2.0.0 (`APP_VER 02.00`)
+
+- **Upstream MikuPan `v1.0.0+` (`5a11cd66`) visual & UX parity:**
+  - **Flashlight & ghost effects (GXM):** Ported flashlight starbursts/halos (`DrawStarRay` / `SetRenzFlare`), ghost glow/trail/fade-out (`heat_ghost_f`, now 71 compiled GXM shaders = 60 packaged + 11 embedded), dedicated `(Cs − Cd) × As` blend mode, depth focus per-vertex alpha, and `SubContrast3` untextured RGB scaling.
+  - **Original Title Screen:** Added **Settings → Game → Interface → Original Title Screen** to use the classic PS2 EU title screen (`TITLE_E_PK2`) with Vita-safe input handling (no headless ImGui exit trap on Triangle, proper EU cooldown on Settings return, clean BGM restoration).
+  - **Enlarged 16:9 corner mini map, cutscene fades & pond/courtyard polish:** Enlarged corner mini map preserving JP labels, cutscene fade fixes (`fod.cpp`), homogeneous pond clipping, courtyard rope shadows, and room-item guards.
+- **Late-game stability & crash fixes (Nights 2–4, FMV, audio):**
+  - Fixed `PosInAreaJudge1()` out-of-bounds read on `data == 0xff` (verified crash fix on Night 4 `R023_IKESU`), `GetRoomArea(0xff)` padding match, `GetPointHeight` room-index/height-zone mismatch, `MapCameraCdivideAB` pointer offset/infinite loop, `DoorCtrlNoClose` loop-variable collision, and `AreaRoomAllLoad` uninitialized index.
+  - Fixed Night 4 Magatoki raw PS2 pointer crash (`ap_zgost.cpp`), floating ghost `0xff` OOB reads (`ap_fgost.cpp`), enemy light counter underflow (`ene_ctl.cpp`), `move_ctl.cpp` `EWRK_AUTO` slot-3 static array OOBs & dangling `ResetEffects` pointers, `PhotoEventOpenJudge` OOB read, and `SetFirstDestination` sentinel handling.
+  - Fixed `InGameInit()` 60 Hz re-entry during opening FMV, `movie.cpp` decoder/ADPCM cleanup on soft-reset (`AdpcmReturnFromMovie`), `VideoDecoder::close()` pointer nulling, `FodSetEffectParam` `fade_mdl[4]` bounds, and `PL_SAVE_E_PK2` localized loading.
+- **EU Photo Album & Memory Card fixes:**
+  - Restored multi-slot EU album discovery (`BASLES-50821albm0..4`) in `MikuPan_GetListFiles()` with wildcard filtering before the 18-entry PS2 cap, deterministic ordering, and guaranteed 32-byte `EntryName` NUL-termination (fixing album loading/saving when exported PNG photos exist in `ux0:data/MikuPan/`).
+  - Fixed 32-bit PS Vita album header short-read (`44` → `48` bytes) and implemented path-validated `sceMcDelete` for corrupt slot repair.
+- **GXM, shadows & depth-query polish:**
+  - Isolated hardware depth-query selftest (`MIKUPAN_POINT_DEPTH_KEY_SELFTEST = 0x70`) from the flashlight lens flare (`kind = 5`), guarded `MikuPan_CaptureEnemyOutScreen` on hidden game ticks with physical scene allocation and alpha-independent Pass 1, restored local caster transforms after world-space shadow silhouettes, and fixed SGX543 mode-5 shader rounding / `SubBlur` UVs.
+- **EU-only cleanup & release hardening:**
+  - Removed inactive US (`FFVSUS001` / `SLUS-20388`) Vita build paths, localized the EU-only data-error prompts in `fr/de/es/it.po`, retired the temporary `01.21–01.23` embedded `JapaneseText.bin` installer (preserving any existing `ux0:data/MikuPan/JapaneseText.bin`), and expanded CI to run all 52 Vita host suites with ASan/UBSan + release EU build gates.
+
+### Upgrade notes
+
+- **Updating from `v1.1.0`, `v1.1.1`, `v1.2.0`, or `v1.2.1 Beta`:** Update directly from the title screen via the native PlayStation auto-updater (published under tag **`v2.0.0`**, `APP_VER 02.00`, keeping the exact 102-file VPK contract). Existing saves, albums, settings, and `ux0:data/MikuPan/JapaneseText.bin` are preserved untouched.
+- **Fresh `v2.0.0` installs (optional Japanese text):** The temporary embedded `JapaneseText.bin` seed ended after `01.23`; new installations get `JapaneseText.bin` from `VitaDataKit` (or `Data-JP-Text.zip`).
+- **Updating from `v1.00 Beta`:** Install `Project-Zero-EU-25th.vpk` once over your existing `PZEROEU01` bubble with VitaShell.
+
 ## v1.2.1 Beta (`APP_VER 01.21`)
 
 - **Optional Japanese game text (`Options → Special → Japanese Text`):** Display original Japanese dialogue, documents, item descriptions, calendar dates, map labels, and menu captions on the EU build independently of the voice language. Timed cutscene subtitles, port settings, and entries without a verified match remain in your selected European language.

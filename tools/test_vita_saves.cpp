@@ -17,9 +17,7 @@
 #define DEF(name) decltype(name) name{};
 DEF(mc_header) DEF(mc_ctrl) DEF(mc_game_size) DEF(mc_album_size)
 DEF(mc_msn_flg) DEF(mc_photo_num) DEF(mc_album_type)
-#ifdef BUILD_EU_VERSION
 DEF(mc_language)
-#endif
 DEF(load_dat_wrk) DEF(ap_wrk) DEF(ev_wrk) DEF(event_stts) DEF(find_stts)
 DEF(item_ap) DEF(area_wrk) DEF(furn_attr_flg) DEF(door_keep) DEF(room_pass)
 DEF(pg_wrk) DEF(f_dat_save) DEF(wander_soul_wrk) DEF(glist_index) DEF(cribo)
@@ -306,6 +304,7 @@ static void saves() {
     std::puts("PASS native album write, clear, read and compare");
     assert(tr==MikuPanSaveLoadSlotResult::InvalidSize && !shortRead);
     auto album = fs::path(MikuPan_GetRelativePath(mc_ctrl.rw.name));
+    assert(album.filename().string().starts_with("BASLES-50821albm"));
     assert(album.parent_path().parent_path()==cardRoot);
     auto prev = MikuPanSave::SaveBackupPath(album);
     auto next = MikuPanSave::SaveTemporaryPath(album);
@@ -360,7 +359,7 @@ static void check() {
 }
 
 int main() {
-    // The test runner supplies a fresh working directory per region.
+    // The test runner supplies a fresh working directory.
     assert(!fs::exists("ux0:data"));
     print_layout();
     options();

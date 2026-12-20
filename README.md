@@ -1,6 +1,6 @@
 # Project Zero (Fatal Frame) for PS Vita
 
-**v1.2.1 Beta · European edition · `PZEROEU01`**
+**v1.2.1 Beta · EU only · `PZEROEU01`**
 
 Explore Himuro Mansion with the Camera Obscura. This unofficial port by
 [Anezium](https://github.com/Anezium) runs directly on PS Vita at **960 × 544**.
@@ -76,9 +76,9 @@ It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) and
 
 ## Installation
 
-You need your own European PS2 copy of **Project Zero** (`SLES-50821`).
-Only the European edition is supported as the base game. Allow **5 GB** on
-the Vita, or **7 GB** with the optional Japanese pack.
+The Vita port supports only the European PS2 edition of **Project Zero**
+(`SLES-50821`). Use your own disc to prepare the data for `PZEROEU01`.
+Allow **5 GB** on the Vita, or **7 GB** with the optional Japanese pack.
 
 **Already playing the EU port?** Back up `ux0:data/MikuPan/` with your saves,
 album and settings. If you already have working EU data, install the new VPK

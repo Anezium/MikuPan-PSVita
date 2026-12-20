@@ -5,13 +5,12 @@ set -euo pipefail
 qa=OFF
 if [[ $# == 3 && $1 == EU && $3 == --private-qa ]]; then
     qa=ON
-elif [[ $# != 2 || ( "$1" != EU && "$1" != US ) ]]; then
-    echo "Usage: $0 EU|US OUT_OF_TREE_BUILD_DIR [--private-qa (EU only)]" >&2
+elif [[ $# != 2 || "$1" != EU ]]; then
+    echo "Usage: $0 EU OUT_OF_TREE_BUILD_DIR [--private-qa]" >&2
     exit 2
 fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-region="$1"
 out="$2"
 export VITASDK="${VITASDK:-$HOME/vitasdk}"
 export PATH="$VITASDK/bin:$PATH"
@@ -23,7 +22,7 @@ fi
 
 cmake -S "$root/vita" -B "$out" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
-    -DCMAKE_BUILD_TYPE=Release -DMIKUPAN_PLATFORM=vita -DMIKUPAN_REGION="$region" \
+    -DCMAKE_BUILD_TYPE=Release -DMIKUPAN_PLATFORM=vita -DMIKUPAN_REGION=EU \
     -DMIKUPAN_VITA_VERSION_FILE:FILEPATH="$version" \
     -DMIKUPAN_VITA_QA:BOOL="$qa" \
     -DMIKUPAN_VITA_JP_SEED:FILEPATH="${MIKUPAN_VITA_JP_SEED:-}" \
@@ -40,4 +39,4 @@ cmake -S "$root/vita" -B "$out" -G Ninja \
     -DMIKUPAN_VITA_MESH_REFRESH=ON
 
 cmake --build "$out" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}" --target check_vita_image
-printf 'Built and checked %s (%s)\n' "$out/MikuPanVita.vpk" "$region"
+printf 'Built and checked %s (EU)\n' "$out/MikuPanVita.vpk"

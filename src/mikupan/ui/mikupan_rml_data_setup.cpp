@@ -204,10 +204,12 @@ void SyncValues(bool has_problem)
 
 void SyncStatus(const std::string& problem)
 {
-    const std::string status = DataSetupText(
-        problem.empty()
-            ? "MikuPan plays Fatal Frame (NTSC-U) and Project Zero (PAL)."
-            : problem.c_str());
+#ifdef MIKUPAN_SINGLE_REGION_EU
+    const char* prompt = "Place the game data in ux0:data/MikuPan/.";
+#else
+    const char* prompt = "MikuPan plays Fatal Frame (NTSC-U) and Project Zero (PAL).";
+#endif
+    const std::string status = DataSetupText(problem.empty() ? prompt : problem.c_str());
 
     if (status != g_data_setup.shown_status)
     {

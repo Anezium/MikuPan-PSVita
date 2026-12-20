@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 TOOLS = Path(__file__).resolve().parent
-ENGINE = TOOLS.parent / "engine/MikuPan"
+ENGINE = TOOLS.parent if (TOOLS.parent / "src/mikupan").is_dir() else TOOLS.parent / "engine/MikuPan"
 SRC = ENGINE / "src"
 
 

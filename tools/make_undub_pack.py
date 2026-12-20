@@ -11,10 +11,9 @@ result passes the same checks as the whole disc and is much smaller.
 Input: the disc image (.iso) or a folder holding IMG_HD.BIN and IMG_BD.BIN.
 Output: a new or empty folder to copy to ux0:data/MikuPan/undub/.
 
-Pass --bake LOCAL_DATA to bake with sgdstitch. LOCAL_DATA is the EU or US game
-data folder (or ISO) used on the Vita. Copy IMG_TEX_EU_UNDUB.BIN (EU) or
-IMG_TEX_UNDUB.BIN (US) to ux0:data/MikuPan/. The pack matches only that game
-data and the slim folder this run writes, not the full Japanese disc.
+Pass --bake LOCAL_DATA to bake with sgdstitch. Use the Project Zero EU
+folder or ISO as LOCAL_DATA. Copy IMG_TEX_EU_UNDUB.BIN to ux0:data/MikuPan/.
+The pack matches only that game data and the slim folder this run writes.
 
 Never write the output inside a Git checkout: it is game data.
 """
@@ -46,7 +45,7 @@ if not ENGINE_SRC.is_dir():
 DATA_HEADER = ENGINE_SRC / "mikupan" / "io" / "mikupan_undub_data.h"
 NAMES_HEADER = ENGINE_SRC / "os" / "eeiop" / "cdvd" / "fnameee.h"
 MOVIE_FOLDERS = ("MOVIE", "MOVIE2")
-PACK_NAMES = {"EU": "IMG_TEX_EU_UNDUB.BIN", "US": "IMG_TEX_UNDUB.BIN"}
+PACK_NAME = "IMG_TEX_EU_UNDUB.BIN"
 
 
 def disc_name(name):
@@ -74,25 +73,19 @@ def load_undub_table(header):
     return file_count, entries
 
 
-def load_name_tables(header):
+def load_eu_names(header):
     text = header.read_text(encoding="ascii")
-    regions = re.search(r"^#ifdef[ \t]+BUILD_EU_VERSION\s*$(.*?)"
-                        r"^#else\s*$(.*?)^#endif\b", text, re.M | re.S)
-    if regions is None:
-        sys.exit(f"EU and US name tables not found in {header}")
-    tables = {}
-    for region, section in zip(("EU", "US"), regions.groups()):
-        table = re.fullmatch(r"\s*char\s*\*\s*file_name\[\]\s*=\s*\{(.*?)\};\s*",
-                             section, re.S)
-        name = r'"([^"\\\n]+)"'
-        if table is None or not re.fullmatch(
-                rf"\s*(?:{name}\s*,\s*)*{name}\s*,?\s*", table.group(1)):
-            sys.exit(f"Cannot parse the {region} name table in {header}")
-        tables[region] = re.findall(name, table.group(1))
-    return tables
+    section = re.search(r"^#ifdef[ \t]+BUILD_EU_VERSION\s*$(.*?)^#(?:else|endif)\b", text, re.M | re.S)
+    if section is None:
+        sys.exit(f"EU name table not found in {header}")
+    table = re.fullmatch(r"\s*char\s*\*\s*file_name\[\]\s*=\s*\{(.*?)\};\s*", section.group(1), re.S)
+    name = r'"([^"\\\n]+)"'
+    if table is None or not re.fullmatch(rf"\s*(?:{name}\s*,\s*)*{name}\s*,?\s*", table.group(1)):
+        sys.exit(f"Cannot parse the EU name table in {header}")
+    return re.findall(name, table.group(1))
 
 
-def resolve_undub_pairs(entries, names, region):
+def resolve_undub_pairs(entries, names):
     # The enum name is the uppercased basename with dots replaced by underscores.
     by_symbol = {}
     for no, path in enumerate(names):
@@ -103,7 +96,7 @@ def resolve_undub_pairs(entries, names, region):
     for symbol, jp, _ in entries:
         matches = by_symbol.get(symbol, [])
         if len(matches) != 1:
-            sys.exit(f"{symbol} has {len(matches)} matches in the {region} name table")
+            sys.exit(f"{symbol} has {len(matches)} matches in the EU name table")
         no = matches[0]
         if no in seen:
             sys.exit(f"{symbol} occurs more than once in the undub table")
@@ -308,19 +301,15 @@ def open_local_archive(path, output, entries, stack):
         sys.exit("IMG_HD.BIN and IMG_BD.BIN were not found in the local game data")
     if not 0 < bd.size <= JP_OFFSET:
         sys.exit(f"Local IMG_BD.BIN must be nonempty and at most {JP_OFFSET} bytes")
-    tables = load_name_tables(NAMES_HEADER)
-    regions = [region for region, names in tables.items() if hd.size == len(names) * 8]
-    if len(regions) != 1:
-        expected = ", ".join(f"{r}: {len(names)} entries" for r, names in tables.items())
-        sys.exit(f"Local IMG_HD.BIN size ({hd.size} bytes) does not identify a "
-                 f"single region ({expected})")
-    region = regions[0]
-    pairs = resolve_undub_pairs(entries, tables[region], region)
+    names = load_eu_names(NAMES_HEADER)
+    if hd.size != len(names) * 8:
+        sys.exit(f"Project Zero EU only: local IMG_HD.BIN has {hd.size} bytes, expected {len(names) * 8}.")
+    pairs = resolve_undub_pairs(entries, names)
     raw = bytearray(hd.read_at(0, hd.size))
     for no, (sector, length) in enumerate(struct.iter_unpack("<II", raw)):
         if sector * SECTOR + length > bd.size:
             sys.exit(f"Entry {no} extends beyond the local IMG_BD.BIN")
-    return region, pairs, raw, bd
+    return pairs, raw, bd
 
 
 def verify_pack(path, hd, bd_size):
@@ -349,7 +338,7 @@ def verify_pack(path, hd, bd_size):
 
 
 def bake_pack(slim, pack_out, sgdstitch, keep_merged, local_archive):
-    region, pairs, hd, local_bd = local_archive
+    pairs, hd, local_bd = local_archive
     jp_hd = (slim / "IMG_HD.BIN").read_bytes()
     jp_bd = slim / "IMG_BD.BIN"
     bd_size = JP_OFFSET + jp_bd.stat().st_size
@@ -359,7 +348,7 @@ def bake_pack(slim, pack_out, sgdstitch, keep_merged, local_archive):
         start, length = struct.unpack_from("<II", jp_hd, jp * 8)
         struct.pack_into("<II", hd, no * 8, start + JP_SECTOR_BASE, length)
 
-    pack = pack_out / PACK_NAMES[region]
+    pack = pack_out / PACK_NAME
     if pack.is_symlink() or pack.exists():
         sys.exit(f"Refusing to overwrite an existing pack: {pack}")
     pack_out.mkdir(parents=True, exist_ok=True)
@@ -374,7 +363,7 @@ def bake_pack(slim, pack_out, sgdstitch, keep_merged, local_archive):
             dst.seek(JP_OFFSET)
             shutil.copyfileobj(src, dst, length=8 << 20)
         merged_ready = True
-        print(f"Baking {region} undub texture pack with sgdstitch", flush=True)
+        print("Baking EU undub texture pack with sgdstitch", flush=True)
         with tempfile.TemporaryDirectory(prefix="bake-", dir=work) as staged:
             # Windows starts the executable with a Unicode cwd, but MinGW's
             # narrow argv cannot represent every path in a localized home folder.
@@ -410,7 +399,7 @@ def main(argv=None):
                     help="leave the Japanese movies out (the release's own "
                          "movies play instead)")
     ap.add_argument("--bake", type=Path, metavar="LOCAL_DATA",
-                    help="bake the undub texture pack for this EU or US data folder or ISO")
+                    help="bake the undub texture pack for this Project Zero EU data folder or ISO")
     ap.add_argument("--sgdstitch", metavar="PATH",
                     help="sgdstitch executable (default: find sgdstitch in PATH)")
     ap.add_argument("--pack-out", type=Path, metavar="DIR",

@@ -5,17 +5,20 @@ Verifies PS Vita Spike 1 ELF / VELF / VPK gates (docs/01-architecture.md):
   - Loaded RX+RO <= 10 MiB (target) / 20 MiB (hard stop)
   - RX-to-RW import headroom >= 128 KiB (and zero PT_LOAD overlap in VELF)
   - Exactly one 0x02000000 ps2_virtual_ram arena
-  - Zero cross-region symbols (no EngineEU in US, no EngineUS in EU)
+  - No EngineUS symbols in the EU executable
   - Zero forbidden SDL display/renderer/dialog imports
-  - Required UI resources in the VPK and no disc data or excluded resources
+  - Project Zero EU metadata, required UI resources in the VPK and no disc data or excluded resources
 """
 
 import argparse
 import re
+import struct
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
+
+from audit_vita_release import SFO, TITLE, TITLE_ID, parse_sfo
 
 
 def run(cmd):
@@ -63,7 +66,6 @@ def main():
     ap.add_argument("--engine-lib", default="")
     ap.add_argument("--velf", default="")
     ap.add_argument("--vpk", default="")
-    ap.add_argument("--region", choices=["US", "EU"], required=True)
     ap.add_argument("--toolchain-prefix", default="arm-vita-eabi-")
     ap.add_argument("--max-bss-mib", type=float, default=45.0)
     ap.add_argument("--max-rx-mib", type=float, default=20.0)
@@ -126,10 +128,10 @@ def main():
                 failures.append(f"VELF post-import gap {v_gap/1024:.1f} KiB < {args.min_headroom_kib} KiB")
 
     nm_out = run([nm_bin, "-C", "-S", str(args.elf)])
-    forbidden_region = "EngineEU::" if args.region == "US" else "EngineUS::"
+    forbidden_region = "EngineUS::"
     bad_region = [l for l in nm_out.splitlines() if forbidden_region in l]
     if bad_region:
-        failures.append(f"Found {len(bad_region)} cross-region symbols ({forbidden_region}) in {args.region} ELF")
+        failures.append(f"Found {len(bad_region)} cross-region symbols ({forbidden_region}) in EU ELF")
 
     arenas = [l for l in nm_out.splitlines() if "ps2_virtual_ram" in l and (" B " in l or " b " in l)]
     print(f"[image] EE arenas    : {len(arenas)} ({arenas[0].strip() if arenas else 'none'})")
@@ -151,7 +153,7 @@ def main():
 
     if args.vpk:
         if Path(args.vpk).is_file():
-            failures.extend(check_vpk(Path(args.vpk), args.region))
+            failures.extend(check_vpk(Path(args.vpk)))
         else:
             failures.append(f"VPK does not exist: {args.vpk}")
 
@@ -164,25 +166,29 @@ def main():
     print("[image] ALL ELF/VELF/VPK GATES PASSED.")
 
 
-def check_vpk(path, region):
+def check_vpk(path):
     failures = []
     with zipfile.ZipFile(path) as zf:
         names = zf.namelist()
+        if names.count(SFO) == 1:
+            try:
+                fields = parse_sfo(zf.read(SFO))
+                if fields.get("TITLE_ID") != TITLE_ID or fields.get("TITLE") != TITLE:
+                    failures.append(f"Expected {TITLE} ({TITLE_ID}) in {SFO}")
+            except (ValueError, struct.error) as error:
+                failures.append(f"Invalid {SFO}: {error}")
     print(f"[image] VPK entries  : {len(names)} ({path.stat().st_size:,} B)")
     required = [
+        SFO,
         "resources/rml/title.rml",
         "resources/fonts/C059-Roman.ttf",
         "resources/fonts/URW Chancery L Medium Italic U.ttf",
+        "resources/text/english_subtitles.po",
     ]
-    subtitles = "resources/text/english_subtitles.po"
-    if region == "EU":
-        required.append(subtitles)
     for name in required:
         count = names.count(name)
         if count != 1:
             failures.append(f"Expected exactly one {name} in VPK, found {count}")
-    if region == "US" and subtitles in names:
-        failures.append(f"EU subtitle file present in US VPK: {subtitles}")
 
     excluded = {"centuryoldstyle.ttf", "mikupan.ini"}
     hd_atlas = re.compile(r"resources/fonts/[0-9a-f]{64}(?:/|$)")

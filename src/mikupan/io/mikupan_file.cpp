@@ -66,7 +66,11 @@ static std::string required_data_problem;
 
 /// The releases there is an engine for, as a player would call them.
 static constexpr const char *kSupportedReleases =
+#ifdef MIKUPAN_SINGLE_REGION_EU
+    "Project Zero EU (SLES-50821)";
+#else
     "Fatal Frame (NTSC-U) or Project Zero (PAL)";
+#endif
 
 /// The game data of a run.
 struct MikuPan_GameData
@@ -1744,11 +1748,7 @@ static std::filesystem::path VitaAlbumSlot(std::filesystem::path dir)
 {
     if (dir.filename().empty()) dir = dir.parent_path();
     const std::string name = dir.filename().generic_string();
-#ifdef BUILD_EU_VERSION
     constexpr char prefix[] = "BASLES-50821albm";
-#else
-    constexpr char prefix[] = "BASLUS-20388albm";
-#endif
     if (name.size() != sizeof(prefix) || !name.starts_with(prefix) ||
         name.back() < '0' || name.back() > '4')
         return {};

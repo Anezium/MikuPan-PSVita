@@ -15,7 +15,7 @@ else()
 endif()
 
 set(MIKUPAN_PLATFORM "${_default_platform}" CACHE STRING "Target platform: vita or host")
-set(MIKUPAN_REGION "US" CACHE STRING "Single compiled region: US or EU")
+set(MIKUPAN_REGION "EU" CACHE STRING "Vita region (EU only)")
 set(MIKUPAN_GPU_BACKEND "null" CACHE STRING "GPU backend: null (Spike 1) or gxm (Spike 2+)")
 set(_default_perf_profile ON)
 set(_default_render_lto OFF)
@@ -54,11 +54,11 @@ option(MIKUPAN_VITA_EXTEND_PRESET_RUNS "Merge adjacent preset layouts with ident
 option(MIKUPAN_VITA_QA "Private playthrough aids and a separate test memory card" OFF)
 set(MIKUPAN_SANITIZE "" CACHE STRING "Host sanitizers, e.g. address,undefined")
 set(FFV_DEPS_DIR "$ENV{HOME}/vita-j0/fatal-frame/deps" CACHE PATH "Out-of-tree pinned dependency cache")
-set(MIKUPAN_VITA_LIVEAREA_DIR "$ENV{HOME}/vita-j0/fatal-frame/livearea" CACHE PATH "Out-of-tree LiveArea art, one subfolder per region (eu/, us/)")
+set(MIKUPAN_VITA_LIVEAREA_DIR "$ENV{HOME}/vita-j0/fatal-frame/livearea" CACHE PATH "Out-of-tree LiveArea art, under eu/")
 set(MIKUPAN_RW_PIN "0x81940000" CACHE STRING "Explicit .init_array start address for Vita ELF (RX end + >=256 KiB)")
 
-if(NOT MIKUPAN_REGION STREQUAL "US" AND NOT MIKUPAN_REGION STREQUAL "EU")
-    message(FATAL_ERROR "MIKUPAN_REGION must be US or EU, got '${MIKUPAN_REGION}'")
+if(NOT MIKUPAN_REGION STREQUAL "EU")
+    message(FATAL_ERROR "Project Zero EU only: MIKUPAN_REGION must be EU, got '${MIKUPAN_REGION}'")
 endif()
 
 set(PORT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
@@ -255,17 +255,8 @@ foreach(_src IN LISTS MIKUPAN_SOURCES)
 endforeach()
 
 # Region data headers staging
-if(MIKUPAN_REGION STREQUAL "EU")
-    set(REGION_DATA_DIR "${UPSTREAM_ROOT}/src/data_eu")
-    set(REGION_FACTORY "GetEuEngine")
-    set(REGION_SINGLE_DEF "MIKUPAN_SINGLE_REGION_EU=1")
-else()
-    set(REGION_DATA_DIR "${UPSTREAM_ROOT}/src/data")
-    set(REGION_FACTORY "GetUsEngine")
-    set(REGION_SINGLE_DEF "MIKUPAN_SINGLE_REGION_US=1")
-endif()
-
-set(DATA_INCLUDE_DIR "${GENERATED_DIR}/${MIKUPAN_REGION}/data_include")
+set(REGION_DATA_DIR "${UPSTREAM_ROOT}/src/data_eu")
+set(DATA_INCLUDE_DIR "${GENERATED_DIR}/EU/data_include")
 file(MAKE_DIRECTORY "${DATA_INCLUDE_DIR}/data")
 file(GLOB_RECURSE _data_headers CONFIGURE_DEPENDS "${REGION_DATA_DIR}/*.h")
 set(_data_outputs)
@@ -285,7 +276,7 @@ endforeach()
 add_custom_target(engine_data_headers DEPENDS ${_data_outputs})
 
 # --- Engine static library (single region) -----------------------------------
-set(ENGINE_LIB "MikuPan${MIKUPAN_REGION}")
+set(ENGINE_LIB "MikuPanEU")
 if(MIKUPAN_PLATFORM STREQUAL "vita" AND MIKUPAN_GPU_BACKEND STREQUAL "gxm")
     set(FFV_GPU_BACKEND_SRC "${CMAKE_CURRENT_SOURCE_DIR}/gpu_gxm/mikupan_gpu_gxm.cpp")
     if(MIKUPAN_VITA_GRID_READ_DEPTH_ONLY)
@@ -341,17 +332,15 @@ set_source_files_properties(${ENGINE_LEGACY_CXX_SOURCES} PROPERTIES
 )
 
 target_compile_definitions(${ENGINE_LIB} PRIVATE
-    MIKUPAN_NAMESPACE=Engine${MIKUPAN_REGION}
-    MIKUPAN_ENGINE_FACTORY=${REGION_FACTORY}
-    ${REGION_SINGLE_DEF}
+    MIKUPAN_NAMESPACE=EngineEU
+    MIKUPAN_ENGINE_FACTORY=GetEuEngine
+    MIKUPAN_SINGLE_REGION_EU=1
+    BUILD_EU_VERSION=1
     MIKUPAN_NO_SDL_GPU=1
     MIKUPAN_BOUNDED_MESH_SCRATCH=1
     $<$<BOOL:${MIKUPAN_VITA_PERF_PROFILE}>:MIKUPAN_VITA_PERF_PROFILE=1>
     SDL_MAIN_NOIMPL=1
 )
-if(MIKUPAN_REGION STREQUAL "EU")
-    target_compile_definitions(${ENGINE_LIB} PRIVATE BUILD_EU_VERSION=1)
-endif()
 
 if(MIKUPAN_PLATFORM STREQUAL "vita")
     target_compile_definitions(${ENGINE_LIB} PRIVATE __u_long_defined)
@@ -416,7 +405,7 @@ add_executable(${HOST_EXEC_NAME}
 )
 add_dependencies(${HOST_EXEC_NAME} mikupan_version engine_data_headers)
 if(MIKUPAN_VITA_QA)
-    if(NOT MIKUPAN_PLATFORM STREQUAL "vita" OR NOT MIKUPAN_REGION STREQUAL "EU")
+    if(NOT MIKUPAN_PLATFORM STREQUAL "vita")
         message(FATAL_ERROR "The private test preset requires the EU Vita port")
     endif()
     target_compile_definitions(${ENGINE_LIB} PRIVATE MIKUPAN_VITA_QA=1)
@@ -424,14 +413,12 @@ if(MIKUPAN_VITA_QA)
 endif()
 
 target_compile_definitions(${HOST_EXEC_NAME} PRIVATE
-    MIKUPAN_NAMESPACE=Engine${MIKUPAN_REGION}
-    ${REGION_SINGLE_DEF}
+    MIKUPAN_NAMESPACE=EngineEU
+    MIKUPAN_SINGLE_REGION_EU=1
+    BUILD_EU_VERSION=1
     MIKUPAN_NO_SDL_GPU=1
     $<$<BOOL:${MIKUPAN_VITA_PERF_PROFILE}>:MIKUPAN_VITA_PERF_PROFILE=1>
 )
-if(MIKUPAN_REGION STREQUAL "EU")
-    target_compile_definitions(${HOST_EXEC_NAME} PRIVATE BUILD_EU_VERSION=1)
-endif()
 if(MIKUPAN_PLATFORM STREQUAL "vita")
     target_sources(${HOST_EXEC_NAME} PRIVATE platform/vita_user_migration.cpp)
     target_compile_definitions(${HOST_EXEC_NAME} PRIVATE __u_long_defined)
@@ -545,37 +532,28 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
     endif()
 
     include("${VITASDK_DIR}/share/vita.cmake" REQUIRED)
-    if(MIKUPAN_REGION STREQUAL "EU")
-        set(VITA_TITLEID "PZEROEU01")
-        set(VITA_APP_NAME "Project Zero")
-    else()
-        set(VITA_TITLEID "FFVSUS001")
-        set(VITA_APP_NAME "Fatal Frame Vita US")
-    endif()
-    set(VITA_VERSION "01.00")
-    set(_port_version "1.00")
-    if(MIKUPAN_REGION STREQUAL "EU")
-        set(VITA_VERSION "01.21")
-        # APP_VER 01.21 is displayed as 1.2.1. Use the same version for comparisons.
-        string(REGEX REPLACE "^0?([0-9]+)\\.([0-9])([0-9])$" "\\1.\\2.\\3" _port_version "${VITA_VERSION}")
-        if(MIKUPAN_GPU_BACKEND STREQUAL "gxm" AND NOT MIKUPAN_VITA_QA)
-            target_sources(${HOST_EXEC_NAME} PRIVATE update/package.cpp update/github.cpp update/dialog.cpp)
-            target_compile_definitions(${HOST_EXEC_NAME} PRIVATE MIKUPAN_VITA_UPDATER=1
-                MIKUPAN_UPDATE_VERSION="${VITA_VERSION}")
-            target_compile_definitions(${ENGINE_LIB} PRIVATE MIKUPAN_VITA_UPDATER=1)
-            set(FFV_UPDATE_PREFIX "${FFV_DEPS_DIR}/vita-updater" CACHE PATH
-                "Private curl-mbedtls and read-only VPK dependencies for the EU updater")
-            if(NOT EXISTS "${FFV_UPDATE_PREFIX}/lib/libcurl.a")
-                message(FATAL_ERROR "Run tools/build-vita-updater-deps.sh before building Project Zero EU")
-            endif()
-            set_property(SOURCE update/github.cpp update/package.cpp APPEND PROPERTY
-                INCLUDE_DIRECTORIES "${FFV_UPDATE_PREFIX}/include" "${VITASDK_DIR}/arm-vita-eabi/include/jsoncpp")
-            target_link_libraries(${HOST_EXEC_NAME} PRIVATE jsoncpp
-                "${FFV_UPDATE_PREFIX}/lib/libcurl.a" "${FFV_UPDATE_PREFIX}/lib/libzip.a"
-                "${FFV_UPDATE_PREFIX}/lib/libmbedtls.a" "${FFV_UPDATE_PREFIX}/lib/libmbedx509.a"
-                "${FFV_UPDATE_PREFIX}/lib/libmbedcrypto.a" zstd z
-                SceNet_stub SceNetCtl_stub SceAppMgr_stub SceRtc_stub SceSysmodule_stub)
+    set(VITA_TITLEID "PZEROEU01")
+    set(VITA_APP_NAME "Project Zero")
+    set(VITA_VERSION "01.21")
+    # APP_VER 01.21 is displayed as 1.2.1. Use the same version for comparisons.
+    string(REGEX REPLACE "^0?([0-9]+)\\.([0-9])([0-9])$" "\\1.\\2.\\3" _port_version "${VITA_VERSION}")
+    if(MIKUPAN_GPU_BACKEND STREQUAL "gxm" AND NOT MIKUPAN_VITA_QA)
+        target_sources(${HOST_EXEC_NAME} PRIVATE update/package.cpp update/github.cpp update/dialog.cpp)
+        target_compile_definitions(${HOST_EXEC_NAME} PRIVATE MIKUPAN_VITA_UPDATER=1
+            MIKUPAN_UPDATE_VERSION="${VITA_VERSION}")
+        target_compile_definitions(${ENGINE_LIB} PRIVATE MIKUPAN_VITA_UPDATER=1)
+        set(FFV_UPDATE_PREFIX "${FFV_DEPS_DIR}/vita-updater" CACHE PATH
+            "Private curl-mbedtls and read-only VPK dependencies for the EU updater")
+        if(NOT EXISTS "${FFV_UPDATE_PREFIX}/lib/libcurl.a")
+            message(FATAL_ERROR "Run tools/build-vita-updater-deps.sh before building Project Zero EU")
         endif()
+        set_property(SOURCE update/github.cpp update/package.cpp APPEND PROPERTY
+            INCLUDE_DIRECTORIES "${FFV_UPDATE_PREFIX}/include" "${VITASDK_DIR}/arm-vita-eabi/include/jsoncpp")
+        target_link_libraries(${HOST_EXEC_NAME} PRIVATE jsoncpp
+            "${FFV_UPDATE_PREFIX}/lib/libcurl.a" "${FFV_UPDATE_PREFIX}/lib/libzip.a"
+            "${FFV_UPDATE_PREFIX}/lib/libmbedtls.a" "${FFV_UPDATE_PREFIX}/lib/libmbedx509.a"
+            "${FFV_UPDATE_PREFIX}/lib/libmbedcrypto.a" zstd z
+            SceNet_stub SceNetCtl_stub SceAppMgr_stub SceRtc_stub SceSysmodule_stub)
     endif()
     if(MIKUPAN_VITA_QA)
         string(APPEND _port_version " QA")
@@ -619,17 +597,10 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
         title/eu/back_1_glow.png
         title/eu/back_2.png
         title/eu/back_3.png
-        title/eu/title.png)
-    # The EU build's English subtitles (mikupan_textoverride.cpp): without
-    # them the EU build plays English cutscenes and the undub's Japanese
-    # voices with none. The US release has no subtitle track.
-    if(MIKUPAN_REGION STREQUAL "EU")
-        list(APPEND _resource_files text/english_subtitles.po)
-    endif()
+        title/eu/title.png
+        text/english_subtitles.po)
 
-    # Track content edits in addition to the globs' additions and deletions.
-    # Recreate the stage so stale files cannot survive removal or a region
-    # switch and the package's directory dependency triggers a repack.
+    # Recreate the stage to drop stale files and trigger a repack on edits.
     file(REMOVE_RECURSE "${_resources_stage}")
     foreach(_resource IN LISTS _resource_files)
         configure_file("${_resources_src}/${_resource}"
@@ -637,13 +608,8 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
     endforeach()
     list(APPEND _vpk_extra_files FILE "${_resources_stage}" resources)
 
-    # LiveArea art is the game's, so it stays out of the repository: point
-    # MIKUPAN_VITA_LIVEAREA_DIR at a folder holding one subfolder per region
-    # (eu/, us/), each with icon0.png and livearea/contents/{bg,startup}.png
-    # and template.xml (8-bit indexed PNGs). A region without one gets the
-    # default bubble.
-    string(TOLOWER "${MIKUPAN_REGION}" _region_dir)
-    set(_livearea "${MIKUPAN_VITA_LIVEAREA_DIR}/${_region_dir}")
+    # Optional artwork stays outside Git. Fall back to the system bubble.
+    set(_livearea "${MIKUPAN_VITA_LIVEAREA_DIR}/eu")
     set(_livearea_files
         icon0.png
         livearea/contents/bg.png
@@ -656,9 +622,7 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
         endif()
     endforeach()
     if(_livearea_ok)
-        if(MIKUPAN_REGION STREQUAL "EU")
-            include(refresh_livearea.cmake)
-        endif()
+        include(refresh_livearea.cmake)
         foreach(_file IN LISTS _livearea_files)
             list(APPEND _vpk_extra_files FILE "${_livearea}/${_file}" "sce_sys/${_file}")
         endforeach()
@@ -680,7 +644,6 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
             --engine-lib "$<TARGET_FILE:${ENGINE_LIB}>"
             --velf "${CMAKE_BINARY_DIR}/${HOST_EXEC_NAME}.velf"
             --vpk "${CMAKE_BINARY_DIR}/${HOST_EXEC_NAME}.vpk"
-            --region "${MIKUPAN_REGION}"
             --toolchain-prefix "${VITASDK_DIR}/bin/arm-vita-eabi-"
         DEPENDS ${HOST_EXEC_NAME} ${HOST_EXEC_NAME}.vpk
         COMMENT "Checking Vita ELF/VELF/VPK Spike 1 gates"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a host harness for real EU/US save logic in a private directory."""
+"""Build a host harness for Project Zero EU save logic in a private directory."""
 import ast
 import os
 import re
@@ -69,7 +69,7 @@ def main():
     if sys.argv[1:] not in ([], ["--qa"], ["--eu"]):
         sys.exit(f"Usage: {sys.argv[0]} [--qa|--eu]")
     root = Path(__file__).resolve().parents[1]
-    engine = root / "engine/MikuPan"
+    engine = root if (root / "src/mikupan").is_dir() else root / "engine/MikuPan"
     deps = Path(os.environ.get("FFV_DEPS_DIR", Path.home() / "vita-j0/fatal-frame/deps"))
     sources = [engine / name for name in (
         "src/main/glob.cpp", "src/mc/mc_exec.cpp", "src/mc/mc_acs.cpp", "sdk/sce/libmc.cpp",
@@ -100,17 +100,16 @@ def main():
                           deps / "cglm/include", deps / "inipp/inipp", root / "vita/platform"):
             flags += ["-I", directory]
         flags += ["-include", base / "platform.h"]
-        for region in (("eu",) if sys.argv[1:] else ("eu", "us")):
-            work = base / region
-            work.mkdir()
-            env = dict(os.environ, HOME=str(work), CFFIXED_USER_HOME=str(work),
-                       XDG_CONFIG_HOME=str(work), TMPDIR=str(work))
-            defines = ["-DBUILD_EU_VERSION"] if region == "eu" else []
-            if "--qa" in sys.argv:
-                defines.append("-DMIKUPAN_VITA_QA=1")
-            subprocess.run(flags + defines + sources + libs + ["-o", work / "test"],
-                           cwd=work, env=env, check=True)
-            subprocess.run([work / "test"], cwd=work, env=env, check=True)
+        work = base / "eu"
+        work.mkdir()
+        env = dict(os.environ, HOME=str(work), CFFIXED_USER_HOME=str(work),
+                   XDG_CONFIG_HOME=str(work), TMPDIR=str(work))
+        flags += ["-DBUILD_EU_VERSION=1", "-DMIKUPAN_SINGLE_REGION_EU=1"]
+        if "--qa" in sys.argv:
+            flags.append("-DMIKUPAN_VITA_QA=1")
+        subprocess.run(flags + sources + libs + ["-o", work / "test"],
+                       cwd=work, env=env, check=True)
+        subprocess.run([work / "test"], cwd=work, env=env, check=True)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,14 @@ jobs:
             g++ cmake pkg-config python3 zlib1g-dev libsdl3-dev \
             libcurl4-openssl-dev libzip-dev libjsoncpp-dev libavutil-dev
 
+      - name: Check that the Vita build rejects unsupported regions
+        run: |
+          if cmake -S vita -B "$RUNNER_TEMP/unsupported-region" -DMIKUPAN_REGION=US > "$RUNNER_TEMP/region.log" 2>&1; then
+            echo "Vita configuration unexpectedly accepted a non-EU region"
+            exit 1
+          fi
+          grep -F "Project Zero EU only" "$RUNNER_TEMP/region.log"
+
       - name: Run available Vita host tests
         run: |
           set -euo pipefail
@@ -44,6 +52,7 @@ jobs:
             tools/test_vita_japanese_seed.py \
             tools/test_vita_deform_grid.py \
             tools/test_vita_updater.py \
+            tools/test_make_undub_pack.py \
             tools/vita_data/test_data.py
           do
             if [ -f "$script" ]; then
@@ -114,7 +123,6 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
             -DCMAKE_BUILD_TYPE=Release \
             -DMIKUPAN_PLATFORM=vita \
-            -DMIKUPAN_REGION=EU \
             -DMIKUPAN_GPU_BACKEND=gxm \
             -DFFV_DEPS_DIR="$FFV_DEPS_DIR" \
             -DMIKUPAN_VITA_LIVEAREA_DIR="" \

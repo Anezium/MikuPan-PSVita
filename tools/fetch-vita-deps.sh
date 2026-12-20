@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Fetches pinned third-party source trees into $FFV_DEPS_DIR (outside git) so
-# Vita US/EU and Host-Null builds share identical dependency revisions offline.
+# Vita EU and Host-Null builds share identical dependency revisions offline.
 
 DEPS_DIR="${FFV_DEPS_DIR:-$HOME/vita-j0/fatal-frame/deps}"
 mkdir -p "$DEPS_DIR"

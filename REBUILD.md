@@ -11,6 +11,11 @@ changes since the recorded base need a separate integration review.
 
 ## Build
 
+The Vita target builds only **Project Zero EU** (`PZEROEU01`) from
+`MikuPanEU`. CMake defaults to `MIKUPAN_REGION=EU` and rejects any other
+value, including a stale value in an existing build directory. Use a fresh
+directory or pass `-DMIKUPAN_REGION=EU` when reconfiguring.
+
 The tested host was macOS on Apple silicon. Install VitaSDK with SDL3, zlib,
 zstd, JsonCpp and FreeType, CMake 3.25+, Ninja, Git, Bash, curl, tar and
 Python 3.10+. See `BUILD-INFO.json` for library revisions and the cross compiler.

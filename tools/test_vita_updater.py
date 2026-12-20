@@ -46,7 +46,7 @@ def metadata(version, title="PZEROEU01"):
 
 
 def fake_files(version):
-    payload = {name: b"mock:" + name.encode() for name in sorted(allowed("EU"))}
+    payload = {name: b"mock:" + name.encode() for name in sorted(allowed())}
     payload[SFO] = metadata(version)
     header = bytearray(512)
     header[:4] = b"SCE\0"
@@ -199,7 +199,7 @@ def exercise(work, test):
     # Each possible failure before/during the last eboot swap must undo every earlier move.
     for index in range(1, 8):
         run("rollback", fail_at=index)
-    for bad in [metadata("01.03"), metadata("01.02", "FFVSUS001"), b"\0PSF" + b"\xff" * 50,
+    for bad in [metadata("01.03"), metadata("01.02", "WRONG0001"), b"\0PSF" + b"\xff" * 50,
                 metadata("01.02")[:-1]]:
         package({**new, SFO: bad})
         run("invalid")

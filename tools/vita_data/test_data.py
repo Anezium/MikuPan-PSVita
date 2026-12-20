@@ -20,8 +20,8 @@ import pack_data
 import prepare_data as p
 
 
-def disc(region):
-    count, msg, *_ = c.REGIONS[region]
+def disc():
+    count, msg = 2169, 40
     hd, bd = bytearray(count * 8), bytearray(6144)
     struct.pack_into("<II", hd, msg * 8, 0, 384)
     struct.pack_into("<II", hd, 8, 1, 100)
@@ -82,7 +82,7 @@ def fake_japanese_bake(command, **kwargs):
     u = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(u)
     count, entries = u.load_undub_table(u.DATA_HEADER)
-    pairs = u.resolve_undub_pairs(entries, u.load_name_tables(u.NAMES_HEADER)["EU"], "EU")
+    pairs = u.resolve_undub_pairs(entries, u.load_eu_names(u.NAMES_HEADER))
     hd = bytearray((root / c.HD).read_bytes())
     jp_hd = bytearray(count * 8)
     block = b"Japanese sample!"
@@ -91,7 +91,7 @@ def fake_japanese_bake(command, **kwargs):
         c.INDEX.pack_into(hd, local * 8, u.JP_SECTOR_BASE, len(block))
     (jp / c.HD).write_bytes(jp_hd)
     (jp / c.BD).write_bytes(block.ljust(2048, b"\0"))
-    for name in c.movie_paths("US"):
+    for name in c.movie_paths(japanese=True):
         path = jp / name
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(b"movie")
@@ -104,20 +104,20 @@ def fake_japanese_bake(command, **kwargs):
     (root / c.EU_UNDUB).write_bytes(pack)
 
 
-def fixture(root, region, pack=True, movies=False):
+def fixture(root, *, pack=True, movies=False):
     root.mkdir(exist_ok=True)
-    hd, bd = disc(region)
+    hd, bd = disc()
     (root / c.HD).write_bytes(hd)
     (root / c.BD).write_bytes(bd)
     if pack:
-        (root / c.REGIONS[region][2]).write_bytes(bake(hd, bd))
+        (root / c.EU_PACK).write_bytes(bake(hd, bd))
     if movies:
-        for movie in c.movie_paths(region):
+        for movie in c.movie_paths():
             (root / movie).parent.mkdir(exist_ok=True)
             (root / movie).write_bytes(b"fixture")
 
 
-def synthetic_iso(path, region, duplicate=False):
+def synthetic_iso(path, *, duplicate=False, index_size=None):
     def record(name, offset, length, flags=0):
         name = name.encode("ascii")
         raw = bytearray(33 + len(name) + (len(name) % 2 == 0))
@@ -138,7 +138,8 @@ def synthetic_iso(path, region, duplicate=False):
     struct.pack_into("<H", pvd, 128, 2048)
     pvd[156:190] = record("\x00", 18, 2048, 2)
     write(16, pvd)
-    hd, bd = disc(region)
+    hd, bd = disc()
+    hd = hd[:index_size]
     pair = record("img_hd.bin;1", 19, len(hd)) + record("IMG_BD.BIN;1", 28, len(bd))
     root = pair + record("MOVIE", 31, 2048, 2) + record("../BAD", 32, 1)
     write(18, root + (pair if duplicate else b""))
@@ -163,26 +164,46 @@ class KitTests(unittest.TestCase):
         self.dest = self.root / "output"
         self.iso = self.root / "fixture.iso"
         self.pack = self.src / "IMG_TEX_EU.BIN"
-        fixture(self.src, "EU")
+        fixture(self.src)
 
-    def prepare(self, src, *args, **kwargs):
+    def prepare(self, src, **kwargs):
         with contextlib.redirect_stdout(io.StringIO()):
-            return p.prepare(src, self.dest, *args, baker=Path(__file__), **kwargs)
+            return p.prepare(src, self.dest, baker=Path(__file__), **kwargs)
 
-    def test_both_regions_read_only(self):
-        for region in ("EU", "US"):
-            folder = self.root / region
-            fixture(folder, region, movies=True)
-            before = snapshot(folder)
-            result, warnings = c.check_folder(folder, region, require_movies=True)
-            self.assertIn("2 BD probes", result[1])
-            self.assertEqual(warnings, [])
-            self.assertEqual(snapshot(folder), before)
-            total = 90 if region == "EU" else 40
-            self.assertEqual(len(before), 3 + total)
+    def test_eu_read_only(self):
+        fixture(self.src, movies=True)
+        before = snapshot(self.src)
+        result, warnings = c.check_folder(self.src, require_movies=True)
+        self.assertIn("EU / SLES-50821 / PZEROEU01", result[0])
+        self.assertIn("2 BD probes", result[1])
+        self.assertEqual(warnings, [])
+        self.assertEqual(snapshot(self.src), before)
+        self.assertEqual(len(before), 3 + 90)
+
+    def test_reject_us_disc_before_baking(self):
+        # The unsupported disc has a 15,176-byte index.
+        (self.src / c.HD).write_bytes(bytes(15176))
+        synthetic_iso(self.iso, index_size=15176)
+        before = snapshot(self.root)
+        with self.assertRaisesRegex(c.InvalidData, "Project Zero EU only"):
+            c.check_folder(self.src, archives_only=True)
+        with patch.object(p, "find_baker") as command:
+            for source in (self.src, self.iso):
+                with self.subTest(source=source), self.assertRaisesRegex(c.InvalidData, "Project Zero EU only"):
+                    self.prepare(source, allow_missing=True)
+            command.assert_not_called()
+        self.assertEqual(snapshot(self.root), before)
+        self.assertFalse(self.dest.exists())
+
+    def test_reject_us_option(self):
+        for script in (p, c):
+            result = subprocess.run([sys.executable, "-B", script.__file__, self.src, "--region", "US"],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Project Zero EU only", result.stderr)
 
     def test_optional_japanese_text_is_checked_and_packed_without_voices(self):
-        fixture(self.src, "EU", movies=True)
+        fixture(self.src, movies=True)
         path = self.src / c.JP_TEXT
         out = self.root / "text.zip"
         path.write_bytes(b"bad")
@@ -219,7 +240,7 @@ class KitTests(unittest.TestCase):
             pack_data.pack(root, self.root / "invalid.zip", combined=True, text_only=True)
 
     def test_full_japanese_disc_prepares_text_once(self):
-        fixture(self.src, "EU", movies=True)
+        fixture(self.src, movies=True)
         self.iso.write_bytes(b"Japanese fixture")
         payload = bytes(662118)
 
@@ -247,7 +268,7 @@ class KitTests(unittest.TestCase):
                         self.assertEqual(archive.read(expected), payload)
 
     def test_text_extraction_failure_keeps_output_unpublished(self):
-        fixture(self.src, "EU", movies=True)
+        fixture(self.src, movies=True)
         self.iso.write_bytes(b"Japanese fixture")
         before = snapshot(self.root)
         with self.assertRaisesRegex(c.InvalidData, "requires --japanese"):
@@ -259,7 +280,7 @@ class KitTests(unittest.TestCase):
         self.assertEqual(snapshot(self.root), before)
 
     def test_zip_contains_only_install_files(self):
-        fixture(self.src, "EU", movies=True)
+        fixture(self.src, movies=True)
         self.iso.write_bytes(b"Japanese fixture")
         with patch.object(p.subprocess, "run", side_effect=fake_japanese_bake):
             self.prepare(self.src, japanese=self.iso, voices_only=True)
@@ -303,7 +324,7 @@ class KitTests(unittest.TestCase):
         self.assertEqual(snapshot(self.dest), before)
 
     def test_combined_needs_both_discs(self):
-        fixture(self.src, "EU", movies=True)
+        fixture(self.src, movies=True)
         target = self.root / "data.zip"
         for addon in (False, True):
             with self.assertRaises(c.InvalidData):
@@ -315,7 +336,7 @@ class KitTests(unittest.TestCase):
         with self.assertRaises(c.InvalidData):
             pack_data.pack(self.src, target)
         self.assertFalse(target.exists())
-        fixture(self.src, "EU", movies=True)
+        fixture(self.src, movies=True)
         with self.assertRaises(c.InvalidData):
             pack_data.pack(self.src, target, True)
         limit = zipfile.ZIP64_LIMIT
@@ -334,14 +355,14 @@ class KitTests(unittest.TestCase):
 
     def test_zip_rejects_wrong_disc(self):
         target = self.root / "data.zip"
-        fixture(self.src, "US", movies=True)
-        with self.assertRaisesRegex(c.InvalidData, "expected EU"):
+        (self.src / c.HD).write_bytes(bytes(15176))
+        with self.assertRaisesRegex(c.InvalidData, "Project Zero EU only"):
             pack_data.pack(self.src, target)
         self.assertFalse(target.exists())
 
     def test_zip_rejects_foreign_files(self):
         target = self.root / "data.zip"
-        fixture(self.src, "EU", movies=True)
+        fixture(self.src, movies=True)
         foreign = self.root / "save.dat"
         foreign.write_bytes(b"other data")
         movie = self.src / "MOVIE/SCN0010.PSS"
@@ -355,7 +376,7 @@ class KitTests(unittest.TestCase):
         self.assertFalse(target.exists())
 
     def test_japanese_pair_and_independent_probe(self):
-        fixture(self.src, "EU", movies=True)
+        fixture(self.src, movies=True)
         self.iso.write_bytes(b"Japanese fixture")
         before = snapshot(self.src)
         with patch.object(p.subprocess, "run", side_effect=fake_japanese_bake):
@@ -396,17 +417,19 @@ class KitTests(unittest.TestCase):
 
     def test_priority_and_config(self):
         game = self.src / "game"
-        fixture(game, "US")
-        with self.assertRaisesRegex(c.InvalidData, "Found EU"):
-            c.check_folder(self.src, "US")
+        fixture(game)
+        (self.src / c.HD).write_bytes(bytes(15176))
+        with self.assertRaisesRegex(c.InvalidData, "Project Zero EU only"):
+            c.check_folder(self.src)
         (self.src / c.HD).write_bytes(b"")
         (self.src / "mikupan.ini").write_text("[paths]\niso_path = old.iso\n[undub]\nenabled=1\n", encoding="utf-8")
         (self.src / "run_diag.flag").touch()
-        _, warnings = c.check_folder(self.src, "US")
+        self.pack.unlink()
+        _, warnings = c.check_folder(self.src)
         self.assertEqual(len(warnings), 4)
-        (self.src / "IMG_TEX.BIN").touch()
+        self.pack.touch()
         with self.assertRaisesRegex(c.InvalidData, "incomplete"):
-            c.check_folder(self.src, "US")
+            c.check_folder(self.src)
 
     def test_split_pair_and_independent_pack(self):
         game = self.src / "game"
@@ -415,19 +438,19 @@ class KitTests(unittest.TestCase):
         with self.assertRaisesRegex(c.InvalidData, "same folder"):
             c.check_folder(self.src)
         (self.src / c.BD).rename(game / c.BD)
-        c.check_folder(self.src, "EU")
+        c.check_folder(self.src)
         with self.assertRaisesRegex(c.InvalidData, "90 missing"):
-            c.check_folder(self.src, "EU", require_movies=True)
+            c.check_folder(self.src, require_movies=True)
         self.pack.unlink()
         with self.assertRaisesRegex(c.InvalidData, "Missing IMG_TEX_EU"):
-            c.check_folder(self.src, "EU")
-        c.check_folder(self.src, "EU", archives_only=True)
+            c.check_folder(self.src)
+        c.check_folder(self.src, archives_only=True)
 
     def test_archive_rejections(self):
         for target, at, n in [(c.HD, 0, 9), (c.HD, 40*8+4, 3), (c.BD, 0, 196), (c.BD, 0, 202),
                               (c.BD, 0, 516), (c.BD, 4, 199), (c.BD, 8, 385)]:
             with self.subTest(target=target, at=at, value=n):
-                fixture(self.src, "EU")
+                fixture(self.src)
                 with (self.src / target).open("r+b") as f:
                     f.seek(at)
                     f.write(struct.pack("<I", n))
@@ -440,7 +463,7 @@ class KitTests(unittest.TestCase):
     def test_probe_comparison(self):
         for at in (2048+48, 4096+4):
             with self.subTest(at=at):
-                fixture(self.src, "EU")
+                fixture(self.src)
                 with (self.src / c.BD).open("r+b") as f:
                     f.seek(at)
                     f.write(b"x")
@@ -477,8 +500,6 @@ class KitTests(unittest.TestCase):
 
     def test_validation_precedes_baker(self):
         with patch.object(p, "find_baker") as command:
-            with self.assertRaisesRegex(c.InvalidData, "Found EU"):
-                self.prepare(self.src, "US")
             with self.assertRaisesRegex(c.InvalidData, "missing or empty movies"):
                 self.prepare(self.src)
             command.assert_not_called()
@@ -493,34 +514,33 @@ class KitTests(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [self.src])
 
     def test_extracted_allowlist_and_names(self):
-        for region in ("EU", "US"):
-            folder = self.root / region
-            fixture(folder, region, pack=False, movies=True)
-            (folder / c.HD).rename(folder / "img_hd.bin;1")
-            (folder / "MOVIE/DUMMY.PSS").write_bytes(b"padding")
-            (folder / "startup.txt").write_bytes(b"unused")
-            before = snapshot(folder)
-            self.dest = self.root / (region+" ready")
-            with patch.object(p.subprocess, "run", side_effect=fake_bake):
-                self.assertEqual(self.prepare(folder, region), region)
-            self.assertEqual(snapshot(folder), before)
-            self.assertEqual(set(snapshot(self.dest)), {c.HD, c.BD, c.REGIONS[region][2]} | set(c.movie_paths(region)))
+        folder = self.root / "EU"
+        fixture(folder, pack=False, movies=True)
+        (folder / c.HD).rename(folder / "img_hd.bin;1")
+        (folder / "MOVIE/DUMMY.PSS").write_bytes(b"padding")
+        (folder / "startup.txt").write_bytes(b"unused")
+        before = snapshot(folder)
+        self.dest = self.root / "EU ready"
+        with patch.object(p.subprocess, "run", side_effect=fake_bake):
+            self.assertEqual(self.prepare(folder), "EU")
+        self.assertEqual(snapshot(folder), before)
+        self.assertEqual(set(snapshot(self.dest)), {c.HD, c.BD, c.EU_PACK} | set(c.movie_paths()))
 
     def test_iso_allowlist(self):
-        synthetic_iso(self.iso, "US")
+        synthetic_iso(self.iso)
         original = self.iso.read_bytes()
         with patch.object(p.subprocess, "run", side_effect=fake_bake):
-            self.prepare(self.iso, "US", allow_missing=True)
+            self.prepare(self.iso, allow_missing=True)
         self.assertEqual(self.iso.read_bytes(), original)
-        self.assertEqual(set(snapshot(self.dest)), {c.HD, c.BD, "IMG_TEX.BIN", "MOVIE/SCN0010.PSS"})
+        self.assertEqual(set(snapshot(self.dest)), {c.HD, c.BD, c.EU_PACK, "MOVIE/SCN0010.PSS"})
         self.assertEqual((self.dest / "MOVIE/SCN0010.PSS").read_bytes(), b"testing")
         self.assertFalse((self.root / "BAD").exists())
 
     def test_invalid_isos(self):
-        synthetic_iso(self.iso, "EU", duplicate=True)
+        synthetic_iso(self.iso, duplicate=True)
         with self.assertRaisesRegex(c.InvalidData, "duplicate"):
             self.prepare(self.iso)
-        synthetic_iso(self.iso, "EU")
+        synthetic_iso(self.iso)
         self.iso.write_bytes(self.iso.read_bytes()[:23*2048])
         with self.assertRaisesRegex(c.InvalidData, "Truncated ISO"):
             self.prepare(self.iso)

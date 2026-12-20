@@ -16,8 +16,9 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("MIKUPAN_ROOT", TOOLS.parent)).resolve()
 OPT_TESTS = TOOLS / "opt_tests"
-ENGINE_SRC = ROOT / "engine/MikuPan/src"
-ENGINE_SDK = ROOT / "engine/MikuPan/sdk"
+ENGINE = ROOT if (ROOT / "src/mikupan").is_dir() else ROOT / "engine/MikuPan"
+ENGINE_SRC = ENGINE / "src"
+ENGINE_SDK = ENGINE / "sdk"
 
 
 class OptV31Test(unittest.TestCase):
@@ -68,7 +69,7 @@ class OptV31Test(unittest.TestCase):
         self.compile_and_run(
             "test_runtime_res",
             include_dirs=(ENGINE_SRC, ENGINE_SDK),
-            definitions=("MIKUPAN_TEST_USE_ENGINE_HEADERS", "MIKUPAN_NAMESPACE=EngineUS"))
+            definitions=("MIKUPAN_TEST_USE_ENGINE_HEADERS", "MIKUPAN_NAMESPACE=EngineEU", "BUILD_EU_VERSION=1"))
 
     def test_spot3_grade(self):
         self.compile_and_run("test_spot3_grade")

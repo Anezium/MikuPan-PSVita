@@ -17,20 +17,20 @@ def filenames(japanese_only):
         yield data.EU_UNDUB
         yield "undub/" + data.HD
         yield "undub/" + data.BD
-        for movie in data.movie_paths("US"):  # Japan shares these 40 unsuffixed names.
+        for movie in data.movie_paths(japanese=True):
             yield "undub/" + movie
     else:
         yield data.HD
         yield data.BD
-        yield data.REGIONS["EU"][2]
-        yield from data.movie_paths("EU")
+        yield data.EU_PACK
+        yield from data.movie_paths()
 
 
 def pack(root, output, japanese_only=False, *, combined=False, text_only=False):
     data.require(sum((japanese_only, combined, text_only)) <= 1, "Choose one archive type.")
     root = root.resolve(strict=True)
     if not text_only and data.nonempty(root / data.HD):
-        data.identify((root / data.HD).stat().st_size, expected="EU")
+        data.check_index_size((root / data.HD).stat().st_size)
     names = [data.JP_TEXT] if text_only else list(filenames(japanese_only))
     # Text can be used without the undub. The base ZIP carries it once.
     if not (japanese_only or text_only) and (root / data.JP_TEXT).is_file():
@@ -44,7 +44,7 @@ def pack(root, output, japanese_only=False, *, combined=False, text_only=False):
     if text_only:
         data.check_japanese_text(root / data.JP_TEXT)
     else:
-        data.check_folder(root, expected="EU", require_movies=True, japanese=japanese_only or combined)
+        data.check_folder(root, require_movies=True, japanese=japanese_only or combined)
     # Catalog installers supply ux0:data/MikuPan as the destination themselves.
     prefix = "" if combined else "data/MikuPan/"
     paths = {prefix + name: root / name for name in names}

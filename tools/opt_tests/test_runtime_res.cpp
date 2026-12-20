@@ -23,10 +23,9 @@
 //           test_runtime_res.cpp -o test_runtime_res && ./test_runtime_res
 //
 // Add -DMIKUPAN_TEST_USE_ENGINE_HEADERS and the engine include paths to test the
-// shipped header instead of the mirror below (see the note under it). The
-// second -I is the copy of the tree that already has engine.patch applied:
-//   -DMIKUPAN_TEST_USE_ENGINE_HEADERS -DMIKUPAN_NAMESPACE=EngineUS
-//   -I <patched>/engine/MikuPan/src -I engine/MikuPan/src -I engine/MikuPan/sdk
+// shipped header instead of the mirror below:
+//   -DMIKUPAN_TEST_USE_ENGINE_HEADERS -DMIKUPAN_NAMESPACE=EngineEU
+//   -DBUILD_EU_VERSION=1 -I src -I sdk
 // Both forms are expected to report "543 checks, 0 failure(s)".
 
 #include <cinttypes>

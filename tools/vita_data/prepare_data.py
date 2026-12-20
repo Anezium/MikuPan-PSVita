@@ -12,8 +12,8 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from check_data import (BD, HD, JP_TEXT, REGIONS, UNDUB_TOOL, InvalidData, check_archives, check_folder,
-                        identify, movie_paths, require)
+from check_data import (BD, DISC_ID, EU_PACK, HD, JP_TEXT, TITLE_ID, UNDUB_TOOL, InvalidData,
+                        check_archives, check_folder, check_index_size, eu_only, movie_paths, require)
 
 KIT = Path(__file__).resolve().parent
 TEXT_TOOL = UNDUB_TOOL.with_name("make_japanese_text.py")
@@ -159,7 +159,7 @@ def find_baker(work, requested):
     raise InvalidData("CMake finished without producing sgdstitch.")
 
 
-def prepare(src, dest, expected=None, baker=None, allow_missing=False, japanese=None, *, voices_only=False):
+def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices_only=False):
     # Stage beside the final path. No source file, existing installation or save is updated.
     src = src.resolve(strict=True)
     require(not dest.is_symlink() and not dest.exists(), f"Output already exists at {dest}. Choose a new --out folder.")
@@ -179,12 +179,11 @@ def prepare(src, dest, expected=None, baker=None, allow_missing=False, japanese=
         disc = Extracted(src) if src.is_dir() else Iso9660(stack.enter_context(src.open("rb")))
         hd, bd = disc.record(HD), disc.record(BD)
         require(hd and bd and bd[1], f"Missing or empty {HD} / {BD} at the disc root.")
-        region = identify(hd[1], "EU" if japanese is not None else expected)
-        _, _, pack, disc_id, title = REGIONS[region]
-        print(f"Detected {region} / {disc_id} / {title}", flush=True)
+        check_index_size(hd[1])
+        print(f"Detected EU / {DISC_ID} / {TITLE_ID}", flush=True)
         movies = {}
         missing = []
-        for name in movie_paths(region):
+        for name in movie_paths():
             record = disc.record(name)
             if record and record[1]:
                 movies[name] = record
@@ -212,14 +211,14 @@ def prepare(src, dest, expected=None, baker=None, allow_missing=False, japanese=
         print("Copying disc archives and checking the message bank...", flush=True)
         disc.copy(hd, stage / HD)
         disc.copy(bd, stage / BD)
-        check_archives(stage, region)
+        check_archives(stage)
         executable = find_baker(work, baker)
         # Pass plain ASCII paths to the C++ command line even on localized Windows installations.
         shutil.copyfile(SOURCE / "src/os/eeiop/cdvd/fnameee.h", work / "fnameee.h")
         print("Baking the texture pack...", flush=True)
         subprocess.run([str(executable), "bake", "data/" + HD, "data/" + BD, "--names", "fnameee.h",
                         "--out", "baked"], cwd=work, check=True)
-        (work / "baked/IMG_TEX.BIN").rename(stage / pack)
+        (work / "baked/IMG_TEX.BIN").rename(stage / EU_PACK)
         print(f"Copying {len(movies)} cutscenes and checking the finished folder...", flush=True)
         for name, record in movies.items():
             output = stage / name
@@ -230,34 +229,34 @@ def prepare(src, dest, expected=None, baker=None, allow_missing=False, japanese=
             subprocess.run([sys.executable, "-B", str(UNDUB_TOOL), str(japanese), str(stage / "undub"),
                             "--bake", str(stage), "--sgdstitch", str(executable), "--pack-out", str(stage)],
                            check=True)
-        result, warnings = check_folder(stage, region, require_movies=not allow_missing, japanese=japanese is not None)
+        result, warnings = check_folder(stage, require_movies=not allow_missing, japanese=japanese is not None)
         require(not dest.exists() and not dest.is_symlink(), "Output folder appeared during preparation. Choose another path.")
         stage.rename(dest)
         for line in result:
             print("OK    " + line.replace(str(stage), str(dest)))
         for warning in warnings:
             print("WARN  " + warning)
-    print(f"Copy the contents of {dest} to ux0:data/MikuPan/ and install the matching {region} VPK.")
+    print(f"Copy the contents of {dest} to ux0:data/MikuPan/ and install the Project Zero EU VPK ({TITLE_ID}).")
     if japanese is not None:
         print("Open Options > Special > Japanese Disc, choose Search, then restart. Select the subtitle language in the game.")
         if not voices_only:
             print("Japanese Text is available independently under Options > Special. Restart after changing it.")
-    return region
+    return "EU"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="Local ISO 9660 image or extracted disc folder")
     parser.add_argument("--out", type=Path, default=Path("MikuPan"), help="New folder to create (default MikuPan)")
-    parser.add_argument("--region", type=str.upper, choices=["EU"], default="EU", help="European Project Zero, SLES-50821")
+    parser.add_argument("--region", type=eu_only, metavar="EU", help="European Project Zero, SLES-50821")
     parser.add_argument("--japanese", type=Path, help="Also prepare voices, movies and text from Zero (SLPS-25074)")
     parser.add_argument("--voices-only", action="store_true", help="With --japanese, omit the text pack")
     parser.add_argument("--baker", type=Path, help="Use a locally built sgdstitch executable")
     parser.add_argument("--allow-missing-movies", action="store_true", help="Allow incomplete cutscene folders")
     args = parser.parse_args()
     try:
-        prepare(args.source, args.out, args.region, args.baker, args.allow_missing_movies,
-                args.japanese, voices_only=args.voices_only)
+        prepare(args.source, args.out, baker=args.baker, allow_missing=args.allow_missing_movies,
+                japanese=args.japanese, voices_only=args.voices_only)
     except (OSError, InvalidData, subprocess.CalledProcessError, OverflowError) as error:
         print(f"ERROR  {error}", file=sys.stderr)
         return 1

@@ -9,7 +9,7 @@ import unittest
 
 
 TOOLS = Path(__file__).resolve().parent
-SRC = Path(os.environ.get("MIKUPAN_ROOT", TOOLS.parent)) / "engine/MikuPan/src"
+SRC = Path(os.environ.get("MIKUPAN_ROOT", TOOLS.parent)) / "src"
 
 
 def generate(folder):
@@ -40,6 +40,18 @@ def generate(folder):
 
 
 class ItemDisplayTest(unittest.TestCase):
+    def test_room_refresh_order(self):
+        area = (SRC / "ingame/map/map_area.cpp").read_text(encoding="utf-8")
+        clear = area.split("void ClearDispRoom(int wrk_no)\n{", 1)[1].split("\n}", 1)[0]
+        self.assertLess(clear.index("room_wrk.disp_no[wrk_no] = 0xff;"),
+                        clear.index("SetItemDispData((u_char)wrk_no);"))
+        game = (SRC / "ingame/ingame.cpp").read_text(encoding="utf-8")
+        hidden = game.index("room_wrk.disp_no[1] = 0xff;", game.index("const bool hide_next_room"))
+        draw = game.index("gra2dDraw(GRA2D_CALL_IG2);", hidden)
+        restore = game.index("room_wrk.disp_no[1] = tmp_room_no;", draw)
+        self.assertLess(game.index("SetItemDispData(1);", hidden), draw)
+        self.assertLess(game.index("SetItemDispData(1);", restore), game.index("AnaPonChk();", restore))
+
     def test_room_changes_and_capacity(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

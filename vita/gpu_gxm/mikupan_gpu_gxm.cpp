@@ -3034,6 +3034,12 @@ static SceGxmDepthFunc DepthFuncFromGL(unsigned int gl_func)
 static bool BindSamplerSlot(int slot, unsigned int tex_id, bool force_nearest,
                             MonoSampler *mono = nullptr)
 {
+    // A caster must never read the mask it is currently writing.
+    if (g_target == MIKUPAN_GPU_TARGET_SHADOW && tex_id == g_target_color_id)
+    {
+        tex_id = g_white_tex_id;
+        mono = nullptr;
+    }
     unsigned int id = tex_id;
     if (id == 0 || id >= kMaxTextures || !g_textures[id].used)
     {
@@ -4477,7 +4483,7 @@ static GxmFsId HeatProgram(GxmVsId vs, int pipeline, bool white_grid = false)
     if (mode == 2 && g_state.blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL &&
         g_heat_ready[FS_HEAT_DEFORM_COLOR])
         return FS_HEAT_DEFORM_COLOR;
-    if (mode == 0 && g_state.blend_mode_low == MIKUPAN_GPU_BLEND_ADDITIVE &&
+    if (mode == 3 && g_state.blend_mode_low == MIKUPAN_GPU_BLEND_ADDITIVE &&
         g_heat_ready[FS_HEAT_PARTICLE_COLOR])
         return FS_HEAT_PARTICLE_COLOR;
     return FS_HEAT_HAZE;

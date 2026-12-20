@@ -536,7 +536,7 @@ static bool ExpandTexturedCaster(float *positions, int count, int available)
     return true;
 }
 
-static void ShadowModelMesh(u_int *prim, bool courtyard_stone)
+static void ShadowModelMesh(u_int *prim, bool courtyard_stone, SgCOORDUNIT *coordinate)
 {
     int mtype;
     u_int *read_p;
@@ -564,7 +564,11 @@ static void ShadowModelMesh(u_int *prim, bool courtyard_stone)
 
             if (MikuPan_IsShadowEnabled())
             {
-                MikuPan_RenderShadowSilhouettePrepared(vuvnprim, prim, GetPreparedShadowPositions(vuvnprim, read_p));
+                // Only unique VUVN vertices are still in block-local coordinates.
+                const auto *vuvn = reinterpret_cast<const VUVN_PRIM *>(&vuvnprim[2]);
+                MikuPan_RenderShadowSilhouettePrepared(vuvnprim, prim,
+                    GetPreparedShadowPositions(vuvnprim, read_p),
+                    vuvn->vtype == 0 && coordinate ? coordinate->lwmtx : nullptr);
             }
 
 #if !MIKUPAN_VITA_HARDWARE
@@ -671,6 +675,7 @@ static void ShadowModelMesh(u_int *prim, bool courtyard_stone)
 static void DrawShadowModelPrim(u_int *prim, bool courtyard_stone)
 {
     u_int *read_p;
+    SgCOORDUNIT *coordinate = nullptr;
 
     if (prim == NULL)
     {
@@ -685,7 +690,7 @@ static void DrawShadowModelPrim(u_int *prim, bool courtyard_stone)
                 vuvnprim = prim;
                 break;
             case 1:
-                ShadowModelMesh(prim, courtyard_stone);
+                ShadowModelMesh(prim, courtyard_stone, coordinate);
                 break;
             case 3:
                 if (prim[3] != 0)
@@ -706,12 +711,13 @@ static void DrawShadowModelPrim(u_int *prim, bool courtyard_stone)
                 }
                 break;
             case 4:
+                coordinate = &lcp[prim[2]];
                 if (MikuPan_IsShadowEnabled())
                 {
 #if MIKUPAN_VITA_HARDWARE
                     MikuPan_FlushShadowSilhouettes();
 #endif
-                    MikuPan_SetModelTransformMatrix(lcp[prim[2]].lwmtx);
+                    MikuPan_SetModelTransformMatrix(coordinate->lwmtx);
                 }
 
 #if !MIKUPAN_VITA_HARDWARE
@@ -723,7 +729,7 @@ static void DrawShadowModelPrim(u_int *prim, bool courtyard_stone)
                 read_p[3] = 0x6c040008;
 
                 _MulMatrix(*(sceVu0FMATRIX *) &read_p[4], SgWSMtx,
-                           lcp[prim[2]].lwmtx);
+                           coordinate->lwmtx);
                 AppendDmaBuffer(5);
 #endif
                 break;

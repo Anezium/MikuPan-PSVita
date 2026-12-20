@@ -6,6 +6,7 @@
 #include "effect_oth.h"
 
 #include <stdio.h>
+#include <cstring>
 
 #include "effect_rdr.h"
 #include "ee/eestruct.h"
@@ -860,272 +861,50 @@ void RunRipple2()
     }
 }
 
-#ifdef __vita__
 // Axis-aligned halo sprites share X within a column and Y within a row.
-static void EffectDrawHalo(u_long tx0, float x0, float y0, float x1, float y1,
-                           float z, float lo, float hi, u_char r, u_char g, u_char b, u_char a)
+static void EffectDrawHalo(const SPRT_DAT &sprite, float x0, float y0, float x1, float y1,
+                           float z, u_long gs_alpha, u_char r, u_char g, u_char b, u_char a)
 {
+    sceGsTex0 tex;
+    std::memcpy(&tex, &sprite.tex0, sizeof(tex));
+    const float tw = (float)(1 << tex.TW), th = (float)(1 << tex.TH);
+    const float u[] = {0.5f / tw, (sprite.w - 0.5f) / tw};
+    const float v[] = {0.5f / th, (sprite.h - 0.5f) / th};
     const float w = (float)MikuPan_GetWindowWidth(), h = (float)MikuPan_GetWindowHeight();
     float corner[2][2], vertices[4][12];
     MikuPan_ConvertPs2GSCoordToNDC(corner[0], w, h, x0, y0);
     MikuPan_ConvertPs2GSCoordToNDC(corner[1], w, h, x1, y1);
-    const float cr = MikuPan_ConvertScaleColor(r), cg = MikuPan_ConvertScaleColor(g);
-    const float cb = MikuPan_ConvertScaleColor(b), ca = MikuPan_ConvertScaleColor(a);
+    const float cr = MikuPan_ConvertOverbrightColor(r), cg = MikuPan_ConvertOverbrightColor(g);
+    const float cb = MikuPan_ConvertOverbrightColor(b), ca = MikuPan_ConvertScaleColor(a);
     for (int i = 0; i < 4; ++i)
     {
         const sceVu0FVECTOR pos = {corner[i & 1][0], corner[i >> 1][1], z, 1.0f};
-        EffectWriteTexturedVertex(vertices[i], i & 1 ? hi : lo, i >> 1 ? hi : lo,
+        EffectWriteTexturedVertex(vertices[i], u[i & 1], v[i >> 1],
                                   cr, cg, cb, ca, pos);
     }
-    MikuPan_RenderSprite3D((sceGsTex0 *)&tx0, &vertices[0][0]);
+    MikuPan_RenderSprite3DWithStateGSAlpha(&tex, &vertices[0][0], gs_alpha);
 }
-#endif
-
-void SetEffSQTex(int n, float *v, int tp, float w, float h, u_char r, u_char g, u_char b, u_char a)
+void SetEffSQTex(int n, const float *v, float w, float h, u_char r, u_char g, u_char b, u_char a)
 {
-    u_char rr;
-    u_char gg;
-    u_char bb;
-    int i;
-    int tw;
-    int th;
-    float xx[2];
-    float yy[2];
-    u_long tx0;
-
-    xx[0] = *v - w;
-    xx[1] = *v + w;
-
-    yy[0] = v[1] - h * 0.5f;
-    yy[1] = v[1] + h * 0.5f;
-
-    if (monochrome_mode != 0)
-    {
-        gg = (r + g + b) / 3;
-        bb = gg;
-        rr = gg;
-    }
-    else
-    {
-        rr = r;
-        gg = g;
-        bb = b;
-    }
-
-    tx0 = effdat[n].tex0;
-
-#ifdef __vita__
-    EffectDrawHalo(tx0, xx[0], yy[0], xx[1], yy[1], v[2], 0.01f, 0.99f, rr, gg, bb, a);
-#else
-    tw = effdat[n].w * 16;
-    th = effdat[n].h * 16;
-
-    Reserve2DPacket(0x1000);
-
-    pbuf[ndpkt].ul128 = u_long128_from_u64(0);
-
-    pbuf[ndpkt++].ui32[0] = DMAend | 20;
-
-    pbuf[ndpkt].ul64[0] = SCE_GIF_SET_TAG(6, SCE_GS_TRUE, SCE_GS_FALSE, 0, SCE_GIF_PACKED, 1);
-    pbuf[ndpkt++].ul64[1] = SCE_GIF_PACKED_AD;
-
-    pbuf[ndpkt].ul64[0] = 0;
-    pbuf[ndpkt++].ul64[1] = SCE_GS_TEXFLUSH;
-
-    pbuf[ndpkt].ul64[0] = tx0;
-    pbuf[ndpkt++].ul64[1] = SCE_GS_TEX0_1;
-
-    pbuf[ndpkt].ul64[0] = SCE_GS_SET_TEX1_1(1, 0, SCE_GS_LINEAR, SCE_GS_LINEAR_MIPMAP_LINEAR, 0, 0, 0);
-    pbuf[ndpkt++].ul64[1] = SCE_GS_TEX1_1;
-
-    pbuf[ndpkt].ul64[0] = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, tp);
-    pbuf[ndpkt++].ul64[1] = SCE_GS_ZBUF_1;
-
-    pbuf[ndpkt].ul64[0] = SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD, SCE_GS_ALPHA_AS, SCE_GS_ALPHA_CD, 0);
-    pbuf[ndpkt++].ul64[1] = SCE_GS_ALPHA_1;
-
-    pbuf[ndpkt].ul64[0] = SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_GREATER, 0, SCE_GS_AFAIL_KEEP, 0, 0, 1, SCE_GS_DEPTH_GEQUAL);
-    pbuf[ndpkt++].ul64[1] = SCE_GS_TEST_1;
-
-    pbuf[ndpkt].ul64[0] = SCE_GIF_SET_TAG(4, SCE_GS_TRUE, SCE_GS_TRUE, 340, SCE_GIF_PACKED, 3);
-
-    pbuf[ndpkt++].ul64[1] = 0 \
-        | SCE_GS_UV << (4 * 0)
-        | SCE_GS_RGBAQ    << (4 * 1)
-        | SCE_GS_XYZF2 << (4 * 2);
-
-    float* buf = (float*)&pbuf[ndpkt];
-    const float win_w = (float)MikuPan_GetWindowWidth();
-    const float win_h = (float)MikuPan_GetWindowHeight();
-    float stq[2] = {0.01f, 0.99f};
-
-    for (i = 0; i < 4; i++)
-    {
-        pbuf[ndpkt].fl32[0] = stq[i % 2];
-        pbuf[ndpkt].fl32[1] = stq[i / 2];
-        pbuf[ndpkt].fl32[2] = 0;
-        pbuf[ndpkt++].fl32[3] = 0;
-
-        pbuf[ndpkt].fl32[0] = MikuPan_ConvertScaleColor(rr);
-        pbuf[ndpkt].fl32[1] = MikuPan_ConvertScaleColor(gg);
-        pbuf[ndpkt].fl32[2] = MikuPan_ConvertScaleColor(bb);
-        pbuf[ndpkt++].fl32[3] = MikuPan_ConvertScaleColor(a);
-
-        float ndc[2];
-        MikuPan_ConvertPs2GSCoordToNDC(ndc, win_w, win_h, xx[i % 2], yy[i / 2]);
-        pbuf[ndpkt].fl32[0] = ndc[0];
-        pbuf[ndpkt].fl32[1] = ndc[1];
-        pbuf[ndpkt].fl32[2] = v[2];
-        pbuf[ndpkt++].fl32[3] = 1.0f;
-    }
-
-    MikuPan_RenderSprite3D((sceGsTex0*)&tx0, buf);
-#endif
-
-    //pbuf[ndpkt++].ul64[1] = 0 \
-    //    | SCE_GS_RGBAQ << (4 * 0)
-    //    | SCE_GS_UV    << (4 * 1)
-    //    | SCE_GS_XYZF2 << (4 * 2);
-    //for (i = 0; i < 4; i++)
-    //{
-    //    pbuf[ndpkt].ui32[0] = rr;
-    //    pbuf[ndpkt].ui32[1] = gg;
-    //    pbuf[ndpkt].ui32[2] = bb;
-    //    pbuf[ndpkt++].ui32[3] = a;
-    //    pbuf[ndpkt].ui32[0] = i % 2 ? tw - 8 : 8;
-    //    pbuf[ndpkt].ui32[1] = i / 2 ? th - 8 : 8;
-    //    pbuf[ndpkt].ui32[2] = 0;
-    //    pbuf[ndpkt++].ui32[3] = 0;
-    //    pbuf[ndpkt].ui32[0] = (int)(xx[i % 2] * 16.0f);
-    //    pbuf[ndpkt].ui32[1] = (int)(yy[i / 2] * 16.0f);
-    //    pbuf[ndpkt].ui32[2] = (int)(v[2] * 16.0f);
-    //    pbuf[ndpkt++].ui32[3] = i > 1 ? 0 : 0x8000;
-    //}
+    if (!a) return;
+    if (monochrome_mode) r = g = b = (r + g + b) / 3;
+    const u_long blend = SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, SCE_GS_ALPHA_CD,
+                                             SCE_GS_ALPHA_AS, SCE_GS_ALPHA_CD, 0);
+    EffectDrawHalo(effdat[n], v[0] - w, v[1] - h * 0.5f, v[0] + w, v[1] + h * 0.5f,
+                   v[2], blend, r, g, b, a);
 }
 
 void SetEffSQITex(int n, int *v, float depth_z, int tp, float w, float h, u_char r, u_char g, u_char b, u_char a)
 {
-    u_char rr;
-    u_char gg;
-    u_char bb;
-    int i;
-    int tw;
-    int th;
-    int xx[2];
-    int yy[2];
-    u_long tx0;
-    int tp1;
-    int tp2;
-    int tp3;
-
-    xx[0] = *v - (int)(w * 16.0f);
-    xx[1] = *v + (int)(w * 16.0f);
-
-    yy[0] = v[1] - (int)(h * 0.5f * 16.0f);
-    yy[1] = v[1] + (int)(h * 0.5f * 16.0f);
-
-    if (monochrome_mode != 0)
-    {
-        gg = (r + g + b) / 3;
-        bb = gg;
-        rr = gg;
-    }
-    else
-    {
-        rr = r;
-        gg = g;
-        bb = b;
-    }
-
-    tp1 = tp & 1;
-    tp2 = (tp & 2) ? SCE_GS_ALPHA_ZERO : SCE_GS_ALPHA_CD;
-    tp3 = (tp & 4) ? SCE_GS_ALPHA_ZERO : SCE_GS_ALPHA_CD;
-
-    tx0 = effdat[n].tex0;
-#ifdef __vita__
-    EffectDrawHalo(tx0, xx[0] / 16.0f, yy[0] / 16.0f, xx[1] / 16.0f, yy[1] / 16.0f,
-                   depth_z, 0.0f, 1.0f, rr, gg, bb, a);
-#else
-
-    tw = effdat[n].w * 16;
-    th = effdat[n].h * 16;
-
-
-    Reserve2DPacket(0x1000);
-
-    pbuf[ndpkt].ul128 = u_long128_from_u64(0);
-
-    pbuf[ndpkt++].ui32[0] = DMAend | 20;
-
-    pbuf[ndpkt].ul64[0] = SCE_GIF_SET_TAG(6, SCE_GS_TRUE, SCE_GS_FALSE, 0, SCE_GIF_PACKED, 1);
-    pbuf[ndpkt++].ul64[1] = SCE_GIF_PACKED_AD;
-
-    pbuf[ndpkt].ul64[0] = 0;
-    pbuf[ndpkt++].ul64[1] = SCE_GS_TEXFLUSH;
-
-    pbuf[ndpkt].ul64[0] = tx0;
-    pbuf[ndpkt++].ul64[1] = SCE_GS_TEX0_1;
-
-    pbuf[ndpkt].ul64[0] = SCE_GS_SET_TEX1_1(1, 0, SCE_GS_LINEAR, SCE_GS_LINEAR_MIPMAP_LINEAR, 0, 0, 0);
-    pbuf[ndpkt++].ul64[1] = SCE_GS_TEX1_1;
-
-    pbuf[ndpkt].ul64[0] = SCE_GS_SET_ZBUF_1(0x8c, SCE_GS_PSMCT24, tp1);
-    pbuf[ndpkt++].ul64[1] = SCE_GS_ZBUF_1;
-
-    pbuf[ndpkt].ul64[0] = SCE_GS_SET_ALPHA_1(SCE_GS_ALPHA_CS, tp2, SCE_GS_ALPHA_AS, tp3, 0);
-    pbuf[ndpkt++].ul64[1] = SCE_GS_ALPHA_1;
-
-    pbuf[ndpkt].ul64[0] = SCE_GS_SET_TEST_1(1, SCE_GS_ALPHA_GREATER, 0, SCE_GS_AFAIL_KEEP, 0, 0, 1, SCE_GS_DEPTH_GEQUAL);
-    pbuf[ndpkt++].ul64[1] = SCE_GS_TEST_1;
-
-    pbuf[ndpkt].ul64[0] = SCE_GIF_SET_TAG(4, SCE_GS_TRUE, SCE_GS_TRUE, 340, SCE_GIF_PACKED, 3);
-    pbuf[ndpkt++].ul64[1] = 0 \
-        | SCE_GS_RGBAQ << (4 * 0)
-        | SCE_GS_UV    << (4 * 1)
-        | SCE_GS_XYZF2 << (4 * 2);
-
-    float* buffer = (float*)&pbuf[ndpkt];
-    const float win_w = (float)MikuPan_GetWindowWidth();
-    const float win_h = (float)MikuPan_GetWindowHeight();
-
-    for (i = 0; i < 4; i++)
-    {
-        pbuf[ndpkt].fl32[0] = i % 2 ? 1.0f : 0.0f;
-        pbuf[ndpkt].fl32[1] = i / 2 ? 1.0f : 0.0f;
-        pbuf[ndpkt].fl32[2] = 0.0f;
-        pbuf[ndpkt++].fl32[3] = 0.0f;
-
-        pbuf[ndpkt].fl32[0] = MikuPan_ConvertScaleColor(rr);
-        pbuf[ndpkt].fl32[1] = MikuPan_ConvertScaleColor(gg);
-        pbuf[ndpkt].fl32[2] = MikuPan_ConvertScaleColor(bb);
-        pbuf[ndpkt++].fl32[3] = MikuPan_ConvertScaleColor(a);
-
-        float ndc[2];
-        MikuPan_ConvertPs2GSSubPixelToNDC(ndc, win_w, win_h, xx[i % 2], yy[i / 2]);
-        pbuf[ndpkt].fl32[0] = ndc[0];
-        pbuf[ndpkt].fl32[1] = ndc[1];
-        pbuf[ndpkt].fl32[2] = depth_z;
-        pbuf[ndpkt++].fl32[3] = 1.0f;
-    }
-
-    MikuPan_RenderSprite3D((sceGsTex0*)&tx0, buffer);
-#endif
-
-    //for (i = 0; i < 4; i++)
-    //{
-    //    pbuf[ndpkt].ui32[0] = rr;
-    //    pbuf[ndpkt].ui32[1] = gg;
-    //    pbuf[ndpkt].ui32[2] = bb;
-    //    pbuf[ndpkt++].ui32[3] = a;
-    //    pbuf[ndpkt].ui32[0] = i % 2 ? tw - 8 : 8;
-    //    pbuf[ndpkt].ui32[1] = i / 2 ? th - 8 : 8;
-    //    pbuf[ndpkt].ui32[2] = 0;
-    //    pbuf[ndpkt++].ui32[3] = 0;
-    //    pbuf[ndpkt].ui32[0] = xx[i % 2];
-    //    pbuf[ndpkt].ui32[1] = yy[i / 2];
-    //    pbuf[ndpkt].ui32[2] = v[2];
-    //    pbuf[ndpkt++].ui32[3] = i > 1 ? 0 : 0x8000;
-    //}
+    if (!a) return;
+    if (monochrome_mode) r = g = b = (r + g + b) / 3;
+    // Bit 0 masks depth writes (always disabled here). Fire halos add Cs * As + Cd.
+    const u_long blend = SCE_GS_SET_ALPHA_1(
+        SCE_GS_ALPHA_CS, (tp & 2) ? SCE_GS_ALPHA_ZERO : SCE_GS_ALPHA_CD,
+        SCE_GS_ALPHA_AS, (tp & 4) ? SCE_GS_ALPHA_ZERO : SCE_GS_ALPHA_CD, 0);
+    const int dx = (int)(w * 16.0f), dy = (int)(h * 8.0f);
+    EffectDrawHalo(effdat[n], (v[0] - dx) / 16.0f, (v[1] - dy) / 16.0f,
+                   (v[0] + dx) / 16.0f, (v[1] + dy) / 16.0f, depth_z, blend, r, g, b, a);
 }
 
 void* CallFire(void *pos, u_char r, u_char g, u_char b, float scale)
@@ -1345,7 +1124,7 @@ void SubFire1(EFFECT_CONT *ec)
                 (float)(i / 2 ? th - 8 : 8) / th, mr / 128.0f, mg / 128.0f,
                 mb / 128.0f, (arate * 96.0f) / 128.0f, pos);
         }
-        MikuPan_RenderSprite3D((sceGsTex0 *)&tx0, &vertices[0][0]);
+        MikuPan_RenderSprite3DWithState((sceGsTex0 *)&tx0, &vertices[0][0], MIKUPAN_GPU_BLEND_ADDITIVE);
 #else
         Reserve2DPacket(0x1000);
 
@@ -1400,7 +1179,7 @@ void SubFire1(EFFECT_CONT *ec)
             pbuf[ndpkt++].fl32[3] = 1.0f;
         }
 
-        MikuPan_RenderSprite3D((sceGsTex0*)&tx0, buf);
+        MikuPan_RenderSprite3DWithState((sceGsTex0*)&tx0, buf, MIKUPAN_GPU_BLEND_ADDITIVE);
 #endif
 
         //for (i = 0; i < 4; i++)
@@ -1669,9 +1448,9 @@ struct AuraViewport
              float warp, float z, const float *color) const
     {
         static constexpr AuraColors lut;
-        const float r = lut.value[EffectClampColor((int)color[0])];
-        const float g = lut.value[EffectClampColor((int)color[1])];
-        const float b = lut.value[EffectClampColor((int)color[2])];
+        const float r = EffectClampColor((int)color[0]) / 128.0f;
+        const float g = EffectClampColor((int)color[1]) / 128.0f;
+        const float b = EffectClampColor((int)color[2]) / 128.0f;
         const float a = lut.value[EffectClampColor((int)color[3])];
         const Axis cx = x(center[0], warp);
         const Axis cy = y(center[1]);
@@ -2001,13 +1780,12 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
                     float cb;
                     float ca = MikuPan_ConvertScaleColor(EffectClampColor((int)p[1][3]));
 
-                    // Type 9: Amulet Fire needs to retain support for overbright colour calculation.
-                    // This is what gives it its distinct blue flame.
-                    if (type == 9)
+                    // GS modulation uses 0x80 as unity, leaving room for overbright tint.
+                    if (dtex != 0)
                     {
-                        cr = MikuPan_ConvertOverbrightColor(p[1][0]);
-                        cg = MikuPan_ConvertOverbrightColor(p[1][1]);
-                        cb = MikuPan_ConvertOverbrightColor(p[1][2]);
+                        cr = MikuPan_ConvertOverbrightColor(EffectClampColor((int)p[1][0]));
+                        cg = MikuPan_ConvertOverbrightColor(EffectClampColor((int)p[1][1]));
+                        cb = MikuPan_ConvertOverbrightColor(EffectClampColor((int)p[1][2]));
                     }
                     else
                     {
@@ -2209,12 +1987,12 @@ int draw_distortion_particles(sceVu0FMATRIX *local_screen,
         {
             if (type == 9)
             {
-                MikuPan_RenderScreenCopyTriangles3DFeedbackModulate(
+                MikuPan_RenderScreenCopyTriangles3DModulate(
                     (sceGsTex0 *)&distortion_tex0,
                     &textured_render_buffer[0][0],
                     render_vertices,
                     depth_mode,
-                    blend_mode);
+                    blend_mode, true);
             }
             else
             {

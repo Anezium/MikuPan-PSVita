@@ -49,7 +49,8 @@ half4 main(
     else if (mode == 5)
     {
         src_uv = saturate(vUV);
-        dst_uv = screen_uv;
+        dst_uv = src_uv;
+        modulate_only = true;
     }
     else
     {

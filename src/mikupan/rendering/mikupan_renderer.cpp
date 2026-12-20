@@ -9,6 +9,8 @@
 #include "cglm/cglm.h"
 #include "graphics/graph2d/message.h"
 #include "graphics/graph3d/sgsu.h"
+#include "graphics/graph3d/sgcam.h"
+#include "main/glob.h"
 #include "mikupan/gameplay/mikupan_effect_compat.h"
 #include "mikupan/gameplay/mikupan_graph3d_compat.h"
 #include "mikupan/gameplay/mikupan_photo_capture.h"
@@ -66,6 +68,17 @@ static float g_mirror_cache_p[3], g_mirror_cache_i[3], g_mirror_cache_roll;
 static unsigned int g_scene_history_id[2] = {0, 0};
 static int g_scene_history_valid[2] = {0, 0};
 static int g_scene_history_suppress_next_capture = 0;
+struct BlurFrame
+{
+    unsigned int texture = 0;
+    const SgCAMERA *camera = nullptr;
+    int camera_type = 0;
+    int camera_number = 0;
+    bool valid = false;
+};
+
+static BlurFrame g_blur_frames[2];
+static int g_blur_capture_slot = 0;
 static int g_photo_capture_suppress_screen_copy_effects = 0;
 static unsigned int g_photo_framebuffer_id = 0;
 static int g_photo_framebuffer_valid = 0;
@@ -555,6 +568,12 @@ void MikuPan_DestroyInternalBuffer()
             g_scene_history_id[i] = 0;
         }
         g_scene_history_valid[i] = 0;
+    }
+    for (auto& frame : g_blur_frames)
+    {
+        if (frame.texture != 0)
+            MikuPan_GPUReleaseTexture(frame.texture);
+        frame = {};
     }
 
     if (g_photo_framebuffer_id != 0)
@@ -1344,6 +1363,7 @@ void MikuPan_ClearSceneFeedbackFrameHistory(void)
 {
     g_scene_history_valid[0] = 0;
     g_scene_history_valid[1] = 0;
+    MikuPan_ResetBlurFrameHistory();
 }
 
 void MikuPan_SuppressNextSceneFeedbackFrameCapture(void)
@@ -1535,8 +1555,47 @@ int MikuPan_GetPhotoFramebufferHeight(void)
     return g_photo_framebuffer_valid ? g_photo_framebuffer_height : 0;
 }
 
-static void MikuPan_UpdateLastResolvedFrameCache(void)
+unsigned int MikuPan_RequestPreviousBlurFrame(void)
 {
+    if (!nowcamera)
+        return 0;
+
+    auto& current = g_blur_frames[g_blur_capture_slot];
+    const auto& previous = g_blur_frames[g_blur_capture_slot ^ 1];
+    const auto& info = plyr_wrk.pr_info;
+    const int camera_type = nowcamera == &camera ? info.cam_type : -1;
+    const int camera_number = camera_type == 0 ? info.camera_no :
+                              camera_type == 1 ? info.camera_btl :
+                              camera_type == 2 ? info.camera_drm :
+                              camera_type == 3 ? info.camera_door : -1;
+    if (!current.valid)
+    {
+        if (current.texture == 0)
+        {
+            int w, h;
+            MikuPan_GetSceneCopyAllocSize(render_back_msaa.texture.width,
+                                         render_back_msaa.texture.height, &w, &h);
+            current.texture = MikuPan_GPUCreateRenderTextureRGBA8(w, h);
+        }
+
+        // Capture before the first temporal blur so its result cannot accumulate.
+        int copied = 0;
+        MikuPan_CopyCurrentSceneToTexture(current.texture, &copied);
+        current.camera = nowcamera;
+        current.camera_type = camera_type;
+        current.camera_number = camera_number;
+        current.valid = copied != 0;
+    }
+
+    return previous.valid && previous.camera == nowcamera &&
+        previous.camera_type == camera_type && previous.camera_number == camera_number
+        ? previous.texture : 0;
+}
+
+void MikuPan_ResetBlurFrameHistory(void)
+{
+    for (auto& frame : g_blur_frames)
+        frame.valid = false;
 }
 
 int MikuPan_ReadFramebufferRGBA8TopLeft(int width, int height, unsigned char *out_rgba)
@@ -2123,7 +2182,8 @@ void MikuPan_EndFrame()
         render_back_msaa.texture.width,
         render_back_msaa.texture.height);
 
-    MikuPan_UpdateLastResolvedFrameCache();
+    g_blur_capture_slot ^= 1;
+    g_blur_frames[g_blur_capture_slot].valid = false;
 
     MikuPan_GetFrameWindowSize(mikupan_render.window, &mikupan_render.width, &mikupan_render.height);
     if (mikupan_render.width <= 0 || mikupan_render.height <= 0)

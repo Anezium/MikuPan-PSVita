@@ -1179,13 +1179,17 @@ void MikuPan_RenderPresetNode(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUHe
     }
 }
 
-static void DrawPreparedSilhouette(const float *positions, int vertices, int indices, int type)
+static void DrawPreparedSilhouette(const float *positions, int vertices, int indices, int type,
+                                   sceVu0FVECTOR *local_to_world)
 {
     auto *pipeline = MikuPan_GetPipelineInfo(SHADOW_POSITION4);
     MikuPan_FlushTexturedSpriteBatch();
     MikuPan_SetCurrentShaderProgram(SHADOW_SILHOUETTE_SHADER);
     MikuPan_SetMeshRenderStateForCurrentPass();
-    MikuPan_SetWorldSpaceModelTransform();
+    if (local_to_world)
+        MikuPan_SetModelTransformMatrix(local_to_world);
+    else
+        MikuPan_SetWorldSpaceModelTransform();
     MikuPan_BindVAO(pipeline->vao);
     MikuPan_StreamUploadFull(GL_ARRAY_BUFFER, pipeline->buffers[0].id,
         (GLsizeiptr)vertices * pipeline->buffers[0].attributes[0].stride, positions);
@@ -1197,17 +1201,17 @@ static void DrawPreparedSilhouette(const float *positions, int vertices, int ind
 }
 
 #if MIKUPAN_VITA_HARDWARE
-// Only DrawShadowModel opens a run. Its compact world-space packets share
-// the identity model matrix and the untextured silhouette shader. Reuse
+// Batch only within a coordinate block and a single transform. Reuse
 // the idle colour stream, leaving persistent rigid UV staging untouched.
 static bool batch_silhouettes;
+static sceVu0FVECTOR *silhouette_transform;
 static int silhouette_vertices, silhouette_indices, silhouette_type;
 
 void MikuPan_FlushShadowSilhouettes()
 {
     if (!silhouette_indices) return;
     DrawPreparedSilhouette(g_mesh_buffers_0x82.colors, silhouette_vertices,
-                           silhouette_indices, silhouette_type);
+                           silhouette_indices, silhouette_type, silhouette_transform);
     silhouette_vertices = silhouette_indices = 0;
 }
 
@@ -1225,7 +1229,8 @@ void MikuPan_SetShadowSilhouetteBatch(bool enabled)
  */
 void MikuPan_RenderShadowSilhouettePrepared(unsigned int *pVUVN,
                                             unsigned int *pPUHead,
-                                            const float *shadow_positions)
+                                            const float *shadow_positions,
+                                            sceVu0FVECTOR *local_to_world)
 {
     MIKUPAN_PERF_SCOPE(PERF_SECT_MESH_RENDER);
 
@@ -1261,7 +1266,8 @@ void MikuPan_RenderShadowSilhouettePrepared(unsigned int *pVUVN,
     constexpr int capacity = MIKUPAN_MESH_BUFFER_CAPACITY / 4;
     static_assert(capacity * 3 <= MIKUPAN_MESH_BUFFER_CAPACITY);
     const bool stage = batch_silhouettes && vnum <= capacity;
-    if (!stage || mesh_type != silhouette_type || vnum > capacity - silhouette_vertices)
+    if (!stage || mesh_type != silhouette_type || local_to_world != silhouette_transform ||
+        vnum > capacity - silhouette_vertices)
         MikuPan_FlushShadowSilhouettes();
     base_vertex = silhouette_vertices;
     base_index = silhouette_indices;
@@ -1329,12 +1335,13 @@ void MikuPan_RenderShadowSilhouettePrepared(unsigned int *pVUVN,
         memcpy(g_mesh_buffers_0x82.colors + base_vertex * 4, shadow_positions,
                vertex_offset * sizeof(float[4]));
         silhouette_type = mesh_type;
+        silhouette_transform = local_to_world;
         silhouette_vertices += vertex_offset;
         silhouette_indices += index_write_offset;
         return;
     }
 #endif
-    DrawPreparedSilhouette(shadow_positions, vnum, index_write_offset, mesh_type);
+    DrawPreparedSilhouette(shadow_positions, vnum, index_write_offset, mesh_type, local_to_world);
 }
 
 /*

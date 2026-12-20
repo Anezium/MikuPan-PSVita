@@ -16,6 +16,8 @@ import subprocess
 import tempfile
 import unittest
 
+from test_vita_photo_fade import function
+
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("MIKUPAN_ROOT", TOOLS.parent)).resolve()
@@ -61,8 +63,63 @@ def shader_table(code):
     return "static const SceGxmProgram programs[] = {\n" + ",\n".join(rows) + "\n};"
 
 
+def screen_copy_fixture(destination, code):
+    """Compile the real GS packet writers through to the GXM patcher mock."""
+    def read(path):
+        return (ROOT / path).read_text(encoding="utf-8")
+
+    ee = read("sdk/ee/eestruct.h")
+    header = read("src/graphics/graph2d/effect_sub.h")
+    sub = read("src/graphics/graph2d/effect_sub.cpp")
+    scr = read("src/graphics/graph2d/effect_scr.cpp")
+    utils = read("src/mikupan/mikupan_utils.cpp")
+    sprite = read("src/mikupan/rendering/mikupan_sprite.cpp")
+    render = read("src/mikupan/rendering/mikupan_renderer.cpp")
+    types = [
+        section(ee, "#define SCR_WIDTH", "MIKUPAN_NAMESPACE_BEGIN"),
+        section(ee, "typedef struct {\n  /// TBP0", "} sceGsTex0;") + "} sceGsTex0;",
+        section(header, "typedef struct {\n\tsceGsTex0 g_GsTex0;", "} DRAW_ENV;") + "} DRAW_ENV;",
+        section(render, "struct BlurFrame", "static int g_photo_capture_suppress"),
+        section(scr, "#define INIT_TBP", "#define EFFECT_SCR_SCREEN_COPY_W"),
+    ]
+    (destination / "screen_types.inc").write_text("\n".join(types), encoding="utf-8")
+    # Keep the production viewport and backing-page math. The separate grid
+    # fixture tests the copy planner, serial invalidation and tile transfers.
+    update = function(sprite, "MikuPan_UpdateScreenCopyTextureIndexed")
+    body = [
+        function(code, "MikuPan_GPUSetVec2"), function(code, "MikuPan_SetCurrentShaderProgram"),
+        *(function(utils, f"MikuPan_{fn}") for fn in (
+            "GetPS2Viewport", "ConvertPs2HalfScreenCoordToNDCMaintainAspectRatio",
+            "ConvertGsDepthToNDC", "ConvertScaleColor")),
+        *(function(render, fn) for fn in (
+            "MikuPan_GetFullScreenHalfExtent", "MikuPan_GetSceneCopyAllocSize",
+            "MikuPan_CopyCurrentSceneToTexture", "CurrentBlurCamera", "SameBlurCamera",
+            "MikuPan_RequestPreviousBlurFrame", "MikuPan_RequestGhostFrame")),
+        section(update, "static int MikuPan_UpdateScreenCopyTextureIndexed(", "    if (out_alpha_scale")
+        + "\n" + section(update, "    int texture_w;", "    MikuPan_ScreenCopyReuse *reuse")
+        + "\n#endif\n    return MikuPan_GPUCopyTexture(source_texture, g_screen_copy_texture, copy_w, copy_h);\n}",
+        *(function(sprite, fn) for fn in (
+            "MikuPan_UpdateScreenCopyTexture", "MikuPan_NormalizeSpriteDepthValue",
+            "MikuPan_NormalizeTexturedTriangleDepths", "MikuPan_GetDepthFuncForMode",
+            "MikuPan_ScreenCopyBlendForHeatHaze", "MikuPan_ApplyHeatHazeTriangleState",
+            "MikuPan_ApplyParticleTriangleState", "MikuPan_SetHeatCopyUniforms",
+            "MikuPan_RenderScreenCopyTriangles3DDirectUvGSAlpha", "PrepareDeformSource",
+            "MikuPan_RenderTextureIdTriangles3DWithState", "MikuPan_RenderEnemyOutGrid")),
+        *(function(sub, fn) for fn in (
+            "EffectSubClampColor", "EffectSubConvertSpriteDepthToNDC",
+            "EffectSubIsMainFramebufferAddress", "EffectSubIsLiveFramebufferTexture",
+            "EffectSubWriteNativeScreenCopyVertex", "EffectSubRenderNativeScreenCopyQuadGSAlpha",
+            "SetTexDirect", "DrawDepthFocus")),
+        function(scr, "SubBlur"),
+        section(scr, "static void EffectScrBuildQuad(", "\n#endif"),
+        function(scr, "SubContrast2"), function(scr, "SubContrast3"),
+    ]
+    (destination / "screen_copy.inc").write_text("\n".join(body), encoding="utf-8")
+
+
 def generate(destination):
     code = GPU.read_text(encoding="utf-8")
+    screen_copy_fixture(destination, code)
     headers = ROOT / "src/mikupan"
 
     def read(name):
@@ -132,6 +189,9 @@ class MeshShaderTest(unittest.TestCase):
             command += ["-fsanitize=" + os.environ["MIKUPAN_SANITIZE"], "-fno-sanitize-recover=all"]
         subprocess.run(command + [str(TOOLS / "test_vita_mesh_shaders.cpp"), "-o", str(cls.exe)],
                        cwd=cls.work, check=True)
+
+    def test_screen_copy(self):
+        subprocess.run([self.exe, "screen"], cwd=self.work, check=True)
 
     def test_draws(self):
         subprocess.run([self.exe, "draws"], cwd=self.work, check=True)

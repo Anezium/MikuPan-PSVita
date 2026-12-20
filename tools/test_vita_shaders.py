@@ -34,7 +34,12 @@ class VitaShaderTest(unittest.TestCase):
         renderer = (PORT_ROOT / "vita/gpu_gxm/mikupan_gpu_gxm.cpp").read_text(encoding="utf-8")
         for stage, kind in (("Vs", "VERTEX"), ("Fs", "FRAGMENT")):
             names = re.search(r"k" + stage + r"Names\[\w+\]\s*=\s*\{([^}]+)\}", renderer)
-            self.assertCountEqual(re.findall(r'"(\w+)"', names.group(1)),
+            ordered = re.findall(r'"(\w+)"', names.group(1))
+            ids = renderer.split("enum Gxm" + stage + "Id", 1)[1].split("};", 1)[0]
+            enums = re.findall(r"^\s+" + stage.upper() + r"_(\w+)", ids, re.M)
+            self.assertEqual(enums, [n[:-2].replace("flat", "f").upper().replace("0X", "0x")
+                                     for n in ordered] + ["COUNT"])
+            self.assertCountEqual(ordered,
                                   [name for name, shader_type in targets if shader_type == kind])
 
     def test_compiled_files(self):
@@ -73,7 +78,11 @@ class VitaShaderTest(unittest.TestCase):
             param = binary[pos + ptr:].split(b"\0", 1)[0].decode("ascii")
             self.assertNotIn(param, params)
             if kind == 0:
-                if "skin" in name:
+                if name == "sprite_v":
+                    expected_slot = {"aUV": 0, "aColor": 4, "aPos": 8}[param]
+                elif name == "untex_v":
+                    expected_slot = {"aColor": 0, "aPos": 4}[param]
+                elif "skin" in name:
                     expected_slot = {"aBonePos0": 0, "aBonePos1": 4, "aBoneNorm0": 8, "aBoneNorm1": 12, "aUV": 16}[param]
                 else:
                     expected_slot = {"aPos": 0, "aNormal": 4, "aUV": 8, "aColor": 12}[param]
@@ -87,6 +96,11 @@ class VitaShaderTest(unittest.TestCase):
                 params[param] = ("sampler2D", 1)
             else:
                 self.assertIn(kind, (1, 17), param)
+                if param == "uClearZ":
+                    self.assertEqual((kind, layout, length, slot), (1, 0xE1, 1, 0))
+                    params[param] = ("float", 1)
+                    words.add(0)
+                    continue
                 self.assertEqual(layout, 0xE4, param)
                 params[param] = ("float4" if kind == 1 else "half4", length)
                 offsets = range(slot, slot + length * (4 if kind == 1 else 2))
@@ -94,6 +108,135 @@ class VitaShaderTest(unittest.TestCase):
                 words.update(offsets)
         self.assertEqual(words, set(range(len(words))))
         return params
+
+    def test_program_contracts(self):
+        # GXP 1.05 layout: Vita3K gxm/types.h, SceGxmProgram and
+        # SceGxmProgramVertexVaryings. Each offset is relative to its own field.
+        renderer = (PORT_ROOT / "vita/gpu_gxm/mikupan_gpu_gxm.cpp").read_text(encoding="utf-8")
+        outputs, inputs = {}, {}
+        for name in self.shaders:
+            with self.subTest(shader=name):
+                data = (SHADER_DIR / (name + ".gxp")).read_bytes()
+                src = (SHADER_DIR / (name + ".cg")).read_text(encoding="utf-8")
+                args = src.split(" main(", 1)[1].split("{", 1)[0]
+                frag = name.endswith("_f")
+
+                def word(i):
+                    return struct.unpack_from("<I", data, i)[0]
+
+                def relative(i):
+                    return i + word(i)
+
+                self.assertEqual(data[4:6], b"\x01\x05")
+                self.assertEqual(bool(word(20) & 1), frag)
+                pa, sa = struct.unpack_from("<HH", data, 48)
+                self.assertGreater(word(60), 0)
+                for pos, stride in ((36, 16), (60, 8), (68, 8), (112, 8),
+                                    (120, 8), (128, 4), (136, 4), (144, 8)):
+                    if word(pos):
+                        start = relative(pos + 4)
+                        self.assertGreaterEqual(start, 156)
+                        self.assertLessEqual(start + stride * word(pos), word(8))
+                self.assertEqual(relative(72) + 8 * word(68), relative(76))
+                containers = {}
+                for i in range(word(144)):
+                    index, _, start, size = struct.unpack_from("<4H", data, relative(148) + 8*i)
+                    self.assertLessEqual(start + size, sa)
+                    containers[index] = size
+                for i in range(word(112)):
+                    self.assertLess(word(relative(116) + 8*i), containers[19])
+
+                expected = {}
+                for kind, field, count in re.findall(r"uniform\s+(\w+)\s+(\w+)(?:\[(\d+)\])?", args):
+                    expected[field] = ("float4", 4) if kind == "float4x4" else (kind, int(count or 1))
+                    if kind == "sampler2D":
+                        self.assertIn(f'sceGxmProgramFindParameterByName(p, "{field}")', renderer)
+                    else:
+                        stage = "fp" if frag else "vp"
+                        self.assertIn(f'ResolveUniformParam({stage}.{field}, p, "{field}"', renderer)
+                        if field != "uClearZ":
+                            self.assertRegex(renderer, rf"\b(?:UniPut|PutMeshRgb)\(\w+, {stage}\.{field},")
+                attrs = re.findall(r"\bfloat[234]\s+(a\w+)\s*:", args)
+                for field in attrs:
+                    self.assertIn(f'AddAttr(prog, "{field}"', renderer)
+                    expected[field] = ("attribute", 1)
+                self.assertEqual(self.shader_interface(name), expected)
+                words = sum({"float4": 4, "half4": 2, "float": 2}.get(k, 0) * n
+                            for k, n in expected.values())
+                self.assertEqual(word(100), words)
+
+                v = relative(44)
+                if not frag:
+                    self.assertGreaterEqual(pa, len(attrs) * 4)
+                    # A TEXCOORD with two or more lanes has a Y/Z/W mask.
+                    outputs[name] = {i: 1 + ((word(v+20) >> (3*i)) & 7).bit_count()
+                                     for i in range(10) if (word(v+20) >> (3*i)) & 7}
+                    declared = {int(i): int(width) for width, i in re.findall(
+                        r"(?:float|half)(\d) out \w+\s*:\s*TEXCOORD(\d)", args)}
+                    self.assertEqual(outputs[name], declared)
+                    continue
+
+                declared = {int(i): (kind, int(width)) for kind, width, i in re.findall(
+                    r"(float|half)(\d) \w+\s*:\s*TEXCOORD(\d)", args)}
+                active = set()
+                self.assertEqual(data[v+11], 4)
+                count, prefetch = struct.unpack_from("<HH", data, v+12)
+                reads = registers = 0
+                self.assertLessEqual(relative(v+16) + count * 16, relative(72))
+                for i in range(count):
+                    info, unit, size, _ = struct.unpack_from("<4I", data, relative(v+16) + 16*i)
+                    if (info >> 12) & 15 != 15:
+                        registers += 1 + ((size >> 4) & 3)
+                    # A descriptor can pair a varying with a nondependent
+                    # texture read, including one using a different TEXCOORD.
+                    tc, query = (info >> 12) & 15, info & 15
+                    if tc == 13:
+                        self.assertIn("WPOS", args)
+                    elif tc != 15:
+                        kind, width = declared[tc]
+                        self.assertEqual(bool(info & (1 << 29)), kind == "half")
+                        self.assertGreaterEqual(1 + ((info >> 22) & 3), width)
+                        active.add(tc)
+                    if query != 15:
+                        self.assertIn(query, declared)
+                        self.assertTrue((word(28) >> (4 * unit)) & 1)
+                        registers += 1 + ((size >> 6) & 3)
+                        active.add(query)
+                        reads += 1
+                self.assertEqual(reads, prefetch)
+                self.assertLessEqual(registers, pa)
+                # The compiler can remove unused inputs such as sprite vDstUV.
+                inputs[name] = {i: declared[i][1] for i in active}
+
+        for fs, required in inputs.items():
+            if fs.startswith("mesh_"):
+                partners = [vs for vs in outputs if vs.startswith("mesh_") and
+                            ("flat" not in vs or fs.endswith("_fast_f"))]
+            elif fs.startswith("untex"):
+                partners = ["untex_v", "bbox_v"]
+            elif fs.startswith(("shadow_", "clear_")):
+                partners = [fs[:-1] + "v"]
+            else:
+                partners = ["sprite_v"]
+            for vs in partners:
+                self.assertLessEqual(required.items(), outputs[vs].items(), f"{vs} -> {fs}")
+
+    def test_heat_dispatch_bytecode(self):
+        # The old shader added 0.5 to integral modes and emitted a VPCK
+        # float -> integer pair in its secondary program. Never send mode 5
+        # through that conversion or through the six-read ghost filter.
+        for name, samples in (("heat_haze_f", 2), ("heat_particle_color_f", 1), ("heat_ghost_f", 6)):
+            with self.subTest(shader=name):
+                data = (SHADER_DIR / (name + ".gxp")).read_bytes()
+                def instructions(pos):
+                    count, delta = struct.unpack_from("<II", data, pos)
+                    return struct.unpack_from(f"<{count}Q", data, pos + 4 + delta)
+                with self.subTest(check="texture reads"):
+                    self.assertEqual(sum(ins >> 59 == 0b11100 for ins in instructions(60)), samples)
+                self.assertEqual(struct.unpack_from("<I", data, 28)[0], 2)
+                for ins in instructions(68):
+                    if ins >> 59 == 0b01000 and ((ins >> 41) & 7) == 6:  # VPCK from F32
+                        self.assertNotIn((ins >> 38) & 7, (3, 4), "integer mode conversion")
 
     def test_three_spot_uniforms(self):
         """Check the three-light program and the two-light fallback ABI."""
@@ -164,6 +307,9 @@ class VitaShaderTest(unittest.TestCase):
 
     def test_heat_variant_uniforms(self):
         for name, fields in (
+            ("heat_haze_f", ("uRenderSize", "uFramebufferUvOffset", "uFramebufferUvScale",
+                             "uFramebufferContentUvMax", "uFlags2")),
+            ("heat_ghost_f", ("uRenderSize", "uFramebufferUvScale", "uFlags2")),
             ("heat_deform_color_f", ("uRenderSize",)),
             ("heat_particle_color_f", ("uFramebufferUvOffset", "uFramebufferUvScale", "uFramebufferContentUvMax")),
             ("heat_pair_f", ("uRenderSize",)),

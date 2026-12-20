@@ -128,15 +128,9 @@ jobs:
       - name: Configure and build PS Vita EU (GXM)
         run: |
           set -euo pipefail
-          cmake -S vita -B build-vita-eu -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DMIKUPAN_PLATFORM=vita \
-            -DMIKUPAN_GPU_BACKEND=gxm \
-            -DFFV_DEPS_DIR="$FFV_DEPS_DIR" \
-            -DMIKUPAN_VITA_LIVEAREA_DIR="" \
-            -DMIKUPAN_RW_PIN=0x81940000
-          cmake --build build-vita-eu --parallel "$(nproc)" --target MikuPanVita.vpk check_vita_image
+          # Use the release preset and its ELF/VELF/VPK gates directly.
+          MIKUPAN_VITA_LIVEAREA_DIR="" CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)" \
+            bash tools/build-vita-release.sh EU build-vita-eu
 
       - name: Upload CI VPK artifact
         uses: actions/upload-artifact@v4

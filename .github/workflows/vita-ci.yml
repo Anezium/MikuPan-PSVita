@@ -1,0 +1,130 @@
+name: PS Vita CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: vita-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  host-tests:
+    name: Vita host tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install host test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ cmake pkg-config python3 zlib1g-dev \
+            libcurl4-openssl-dev libzip-dev libjsoncpp-dev libavutil-dev
+
+      - name: Run available Vita host tests
+        run: |
+          set -euo pipefail
+          export PYTHONDONTWRITEBYTECODE=1
+          ran=0
+          if [ -f tools/test_jp_subtitle_timing.sh ]; then
+            echo "=== tools/test_jp_subtitle_timing.sh ==="
+            bash tools/test_jp_subtitle_timing.sh
+            ran=$((ran + 1))
+          fi
+          for script in \
+            tools/test_vita_livearea.py \
+            tools/test_japanese_text.py \
+            tools/test_vita_japanese_seed.py \
+            tools/test_vita_deform_grid.py \
+            tools/test_vita_updater.py \
+            tools/vita_data/test_data.py
+          do
+            if [ -f "$script" ]; then
+              echo "=== $script ==="
+              python3 -B "$script"
+              ran=$((ran + 1))
+            fi
+          done
+          echo "Completed $ran Vita host test suite(s)."
+
+  vita-build:
+    name: Build PS Vita EU (VPK + ELF/VELF gates)
+    runs-on: ubuntu-latest
+    env:
+      VITASDK: /home/runner/vitasdk
+      VITASDK_CHANNEL: "2026.08"
+      FFV_DEPS_DIR: /home/runner/vita-deps
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build python3 curl xz-utils bzip2 zstd pkg-config make
+
+      - name: Cache VitaSDK
+        id: cache-vitasdk
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VITASDK }}
+          key: vitasdk-${{ env.VITASDK_CHANNEL }}-vdpm-v1
+
+      - name: Install VitaSDK and Vita libraries
+        if: steps.cache-vitasdk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/vitasdk/vdpm/releases/download/v0.1.6/bootstrap-vitasdk.sh \
+            | bash -s -- --install-dir "$VITASDK"
+          export PATH="$VITASDK/bin:$PATH"
+          VDPM_NONINTERACTIVE=1 vdpm install zlib libpng bzip2 freetype sdl3 jsoncpp zstd
+
+      - name: Add VitaSDK to PATH
+        run: echo "$VITASDK/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Vita third-party dependencies & FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.FFV_DEPS_DIR }}
+          key: vita-deps-${{ env.VITASDK_CHANNEL }}-${{ hashFiles('tools/fetch-vita-deps.sh', 'tools/build-ffmpeg-vita.sh', 'tools/build-vita-updater-deps.sh') }}
+
+      - name: Prepare Vita dependencies
+        run: |
+          set -euo pipefail
+          bash tools/fetch-vita-deps.sh
+          bash tools/build-ffmpeg-vita.sh
+          if [ -f tools/build-vita-updater-deps.sh ]; then
+            bash tools/build-vita-updater-deps.sh
+          fi
+
+      - name: Configure and build PS Vita EU (GXM)
+        run: |
+          set -euo pipefail
+          cmake -S vita -B build-vita-eu -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMIKUPAN_PLATFORM=vita \
+            -DMIKUPAN_REGION=EU \
+            -DMIKUPAN_GPU_BACKEND=gxm \
+            -DFFV_DEPS_DIR="$FFV_DEPS_DIR" \
+            -DMIKUPAN_VITA_LIVEAREA_DIR="" \
+            -DMIKUPAN_RW_PIN=0x81940000
+          cmake --build build-vita-eu --parallel "$(nproc)" --target MikuPanVita.vpk check_vita_image
+
+      - name: Upload CI VPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MikuPanVita-EU-CI
+          if-no-files-found: error
+          retention-days: 14
+          path: build-vita-eu/MikuPanVita.vpk

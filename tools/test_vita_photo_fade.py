@@ -21,8 +21,12 @@ def function(source, name):
     return source[match.start():source.index("\n}", match.end()) + 2]
 
 
+def engine_root(root):
+    return root if (root / "src/mikupan").is_dir() else root / "engine/MikuPan"
+
+
 def negative_definitions(root, gpu):
-    base = root / "engine/MikuPan/src/mikupan"
+    base = engine_root(root) / "src/mikupan"
     utils = (base / "mikupan_utils.cpp").read_text(encoding="utf-8")
     ui = (base / "ui/mikupan_ui_settings.cpp").read_text(encoding="utf-8")
     renderer = (base / "rendering/mikupan_renderer.cpp").read_text(encoding="utf-8")
@@ -44,6 +48,13 @@ def negative_definitions(root, gpu):
     yield "#define __vita__ 1"
     yield function(renderer, "MikuPan_GetSceneCopyAllocSize")
     yield function(renderer, "MikuPan_CopyCurrentSceneToTexture")
+    yield renderer[renderer.index("struct BlurFrame"):renderer.index("static int g_photo_capture_suppress")]
+    for name in ("CurrentBlurCamera", "SameBlurCamera", "MikuPan_RequestGhostFrame",
+                 "MikuPan_CaptureGhostFrame", "MikuPan_RequestPreviousBlurFrame",
+                 "MikuPan_ResetBlurFrameHistory", "MikuPan_IsValidEnemyOutCaptureSlot",
+                 "MikuPan_ReleaseEnemyOutCaptureSlot", "MikuPan_EnsureEnemyOutCaptureTexture",
+                 "MikuPan_CaptureEnemyOutScreen"):
+        yield function(renderer, name)
     yield "#undef __vita__"
     for name in ("MikuPan_EnsurePauseCaptureTexture", "MikuPan_PreparePauseCapture",
                  "MikuPan_CapturePauseScreen", "MikuPan_ClearPauseScreenCapture",
@@ -83,7 +94,7 @@ def main():
                  "MikuPan_VitaGpuSubmitPhoto", "MikuPan_VitaGpuReadPhoto",
                  "MikuPan_VitaGpuPhotoFade", "MikuPan_VitaGpuBlackReviewDraw"):
         definitions.append(function(source, name))
-    sprite = args.root / "engine/MikuPan/src/mikupan/rendering/mikupan_sprite.cpp"
+    sprite = engine_root(args.root) / "src/mikupan/rendering/mikupan_sprite.cpp"
     source = sprite.read_text(encoding="utf-8")
     for name in ("CheckPhotoReviewRectangle", "PhotoReviewDrawMatches", "SkipBlackReviewDraw"):
         definitions.append(function(source, name))

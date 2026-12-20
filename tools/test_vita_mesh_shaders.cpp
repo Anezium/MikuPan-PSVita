@@ -499,6 +499,13 @@ static void raster() {
         assert(b.colorFunc == (mode == MIKUPAN_GPU_BLEND_SUBTRACTIVE ? SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT : SCE_GXM_BLEND_FUNC_ADD));
         assert(b.colorSrc == (mode == MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD ? SCE_GXM_BLEND_FACTOR_DST_COLOR : SCE_GXM_BLEND_FACTOR_SRC_ALPHA));
     }
+    const auto contrast = MikuPan_GPUBlendModeFromGSAlpha(0x84);
+    assert(contrast == MIKUPAN_GPU_BLEND_SRC_MINUS_DST_ALPHA);
+    MikuPan_GPUSetBlendMode(1, contrast);
+    mesh_draw(2, "diff", "spot2du", true, true);
+    assert(gpu.fs->blend.colorFunc == SCE_GXM_BLEND_FUNC_SUBTRACT);
+    assert(gpu.fs->blend.colorSrc == SCE_GXM_BLEND_FACTOR_SRC_ALPHA);
+    assert(gpu.fs->blend.colorDst == SCE_GXM_BLEND_FACTOR_SRC_ALPHA);
     MikuPan_GPUSetBlendMode(1, MikuPan_GPUBlendMode(MIKUPAN_GPU_BLEND_FIXED_ALPHA | (77 << 8)));
     mesh_draw(2, "diff", "", true, true);
     assert(g_state.fixed_alpha == 77.f / 128.f);

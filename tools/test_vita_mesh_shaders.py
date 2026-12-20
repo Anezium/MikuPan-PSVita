@@ -82,7 +82,7 @@ def generate(destination):
         *(re.search(r"typedef struct MIKUPAN_PACKED[^}]+} " + name + ";", types)[0]
           for name in ("MikuPan_LightData", "MikuPan_MaterialData")),
         *(re.search(r"typedef (?:enum|struct) " + name + r"[^}]+} " + name + ";", gpu)[0]
-          for name in ("MikuPan_GPUBlendMode", "MikuPan_GPUTarget",
+          for name in ("MikuPan_GPUBlendMode", "MikuPan_GSAlphaMode", "MikuPan_GPUTarget",
                        "MikuPan_GPUMatrixId", "MikuPan_GPUUniformBlock")),
         declaration(code, "enum GxmVsId"),
         section(code, "enum GxmFsId", "static bool LoadGxpFile("),
@@ -101,6 +101,7 @@ def generate(destination):
     # Keep contiguous sections intact. The optional specializations, fallback
     # chains and cache invalidation paths must all run as in the actual build.
     body = [
+        section(code, "MikuPan_GPUBlendMode MikuPan_GPUBlendModeFromGSAlpha(", "/* --- Point depth queries"),
         section(code, "static bool AddAttr(", "/* --- Resource tables"),
         section(code, "static constexpr unsigned int kCachedTexUnits", "static void ApplyViewportAndClip("),
         section(code, "static SceGxmDepthFunc DepthFuncFromGL(", "static SceGxmPrimitiveType PrimFromGL("),

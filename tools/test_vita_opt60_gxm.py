@@ -465,7 +465,7 @@ int main()
         targets = section(code, "void MikuPan_GPUClearDepth(void)", "void MikuPan_GPUBindTextureSlot")
         blit = section(code, "    if (src_id == g_scene_color_id && !EnsureSceneClear())",
                        "    // A speculative copy")
-        copy = section(code, "void MikuPan_GPUCopyTexture(", "unsigned int MikuPan_GPURegisterVertexArray")
+        copy = section(code, "bool MikuPan_GPUCopyTexture(", "unsigned int MikuPan_GPURegisterVertexArray")
         harness = r'''
 #include <cassert>
 #include <cstdint>
@@ -812,7 +812,9 @@ struct TextureEntry
     uint32_t last_used_frame = 0;
 };
 static TextureEntry g_textures[kMaxTextures];
-static unsigned int g_white_tex_id = 3;
+static unsigned int g_white_tex_id = 3, g_target_color_id = 1;
+enum { MIKUPAN_GPU_TARGET_SHADOW = 3 };
+static int g_target;
 static uint32_t g_frame_index = 10;
 static int g_sampler_nearest_override = 0;
 static unsigned int type_calls, min_calls, mag_calls, set_calls;
@@ -962,6 +964,14 @@ int main()
         return fail("strided fast hit");
     if (!counts_are(1, 0, 1, 1))
         return fail("strided fast hit repeats type/filter work");
+
+    reset_fixture();
+    g_target = MIKUPAN_GPU_TARGET_SHADOW;
+    if (!BindSamplerSlot(0, 1, false) || g_dc.tex_id[0] != g_white_tex_id)
+        return fail("active shadow mask was bound for sampling");
+    g_target = 0;
+    if (!BindSamplerSlot(0, 1, false) || g_dc.tex_id[0] != 1)
+        return fail("shadow mask stays white after leaving its render pass");
 
     reset_fixture();
     if (!BindSamplerSlot(0, 999, false))

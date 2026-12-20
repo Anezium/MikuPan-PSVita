@@ -133,6 +133,10 @@ using std::isfinite;
 using sceVu0IVECTOR=int[4];
 using Q_WORDDATA=int;
 using sceGsTex0=unsigned long;
+struct EFFECT_CONT { void *pnt[2]; struct { u_char uc8[1]; } dat; } efcnt[1], deform;
+struct Enemy { float d_pd,d_pd2,nee_col,nee_rate; void *nee; } ene_wrk[1];
+enum { EF_ENEFIRE=1, EF_NEGA=0 };
+void SampleEnemyFire(const EFFECT_CONT*, const float (*)[2], float (*)[3], int){abort();}
 constexpr int MIKUPAN_DEPTH_LEQUAL=1, MIKUPAN_SCREEN_COPY_REASON_PARTS_DEFORM=2;
 bool mikupan_hidden_game_tick;
 int draws, matrices, vertices, indices;
@@ -153,7 +157,8 @@ void sceVu0MulMatrix(sceVu0FMATRIX d,sceVu0FMATRIX m,sceVu0FMATRIX){
     memcpy(d,m,sizeof(world)); // identity local transform
 }
 void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(sceGsTex0*,float *v,int n,
-    const uint16_t *idx,int ni,int depth,int reason){
+    const uint16_t *idx,int ni,int depth,int reason,bool ghost){
+    assert(ghost == (deform.pnt[1] == &ene_wrk[0].d_pd2));
     assert(n<=289 && ni<=1536 && depth==1 && reason==2);
     ++draws;vertices=n;indices=ni;
     memcpy(captured,v,n*48);memcpy(elements,idx,ni*2);
@@ -221,7 +226,7 @@ int main(){
         auto submit=[&](float a){
             int before=matrices;
             draws=indices=vertices=0;
-            MakePartsDeformPacket(16,16,v,SgCMtx,s_parts_source.stq,s_parts_source.uv,alpha,a,0);
+            MakePartsDeformPacket(16,16,v,SgCMtx,s_parts_source.stq,s_parts_source.uv,alpha,a,0,&deform);
             assert(matrices==before+1);
         };
         mikupan_hidden_game_tick=true;submit(.73f);assert(!draws);
@@ -245,6 +250,16 @@ int main(){
         }
         assert(ni==indices && nv==vertices && draws==(ni>0));
         if(!ni)++empty;else if(ni==1536)++full;else ++partial;
+        // A trail can reuse the projection but must warp a private UV array.
+        float original[289][2];
+        memcpy(original,s_parts_source.uv,sizeof(original));
+        deform.pnt[1]=&ene_wrk[0].d_pd2;
+        submit(.73f);
+        assert(ni==indices && nv==vertices && draws==(ni>0));
+        assert(!memcmp(original,s_parts_source.uv,sizeof(original)));
+        for(int k=0;k<nv;k++)
+            for(int c=2;c<=6;c++) assert(captured[k][c]==0);
+        deform.pnt[1]=nullptr;
     }
     assert(empty && full && partial && fast && slow);
 }
@@ -306,7 +321,7 @@ unsigned seed=7,calls,draws;
 float vu0Rand(){seed=1664525u*seed+1013904223u;++calls;return float(seed>>9)/8388608.f;}
 sceVu0FVECTOR result[289];
 void MakePartsDeformPacket(int,int,sceVu0FVECTOR *v,sceVu0FMATRIX,sceVu0FVECTOR*,
-                           float (*)[2],u_char*,float a,u_long){
+                           float (*)[2],u_char*,float a,u_long,const EFFECT_CONT*){
     if(PartsDeformNeedsProjection(a)){memcpy(result,v,sizeof(result));++draws;}
 }
 """

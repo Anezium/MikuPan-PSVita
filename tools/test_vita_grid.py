@@ -17,13 +17,16 @@ TOOLS = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("MIKUPAN_ROOT", TOOLS.parent)).resolve()
 
 
+SRC = ROOT / "src" if (ROOT / "src/mikupan").is_dir() else ROOT / "engine/MikuPan/src"
+
+
 def section(text, begin, end):
     start = text.index(begin)
     return text[start:text.index(end, start)].rstrip() + "\n"
 
 
 def generate(work):
-    render = ROOT / "engine/MikuPan/src/mikupan/rendering"
+    render = SRC / "mikupan/rendering"
     info = (render.parents[1] / "ingame/info/inf_disp.cpp").read_text(encoding="utf-8")
     effect = (render.parents[1] / "graphics/graph2d/effect.cpp").read_text(encoding="utf-8")
     sprite = (render / "mikupan_sprite.cpp").read_text(encoding="utf-8")
@@ -48,8 +51,8 @@ def generate(work):
                   "unsigned int MikuPan_GPUGetRequestedSceneWidth(")
         + section(gpu, 'extern "C" void MikuPan_VitaGpuNoteGridWrite(', "\n}")
         + "}\n"
-        + section(gpu, "static bool GridReadTiles(", "\n#endif\n\nvoid MikuPan_GPUCopyTexture(")
-        + section(gpu, "void MikuPan_GPUCopyTexture(", "unsigned int MikuPan_GPURegisterVertexArray(")
+        + section(gpu, "static bool GridReadTiles(", "\n#endif\n\nbool MikuPan_GPUCopyTexture(")
+        + section(gpu, "bool MikuPan_GPUCopyTexture(", "unsigned int MikuPan_GPURegisterVertexArray(")
     )
     draws = (
         "#ifdef __vita__\n"  # the bounds/dirty box helpers are Vita-only

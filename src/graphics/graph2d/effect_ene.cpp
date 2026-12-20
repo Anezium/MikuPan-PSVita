@@ -62,8 +62,8 @@ static void EneWriteUntexturedNdcVertex(float *dst, const float *ndc, u_char r, 
     dst[7] = 1.0f;
 }
 
-// Cache the original byte conversion once per rounding mode. The two
-// 17x17 passes otherwise call it 2,312 times per visible seal.
+// Cache the original byte conversion once per rounding mode. Avoid repeated
+// byte conversions on the two indexed seal passes.
 static const float *EneGridColorScale()
 {
 #if defined(__vita__) && defined(__arm__)
@@ -3189,8 +3189,9 @@ int SetNewEneOut(int flag, u_char eneno, u_char type, float *bpos, float sc)
 
     if (flag == 1)
     {
+        if (!MikuPan_CaptureEnemyOutScreen(eneno))
+            return 1;
         flow[eneno] = 0;
-        MikuPan_CaptureEnemyOutScreen(eneno);
         LocalCopyEffectFrame();
 
         return 2;
@@ -3576,8 +3577,13 @@ int SetNewEneOut(int flag, u_char eneno, u_char type, float *bpos, float sc)
                 const float v = use_capture_uv ? src_uv[g][1] : (float)ty2[g] / (16.0f * 256.0f);
                 EneWriteTexturedNdcVertex(grid_tex[g], u, v, gndc[g],
                                           0x80, 0x80, 0x80, (u_char)(alpha1[g] * fa), scale);
-                EneWriteTexturedNdcVertex(grid_ovl[g], u, v, gndc[g],
-                                          0xa0, 0xc0, 0xff, (u_char)(alpha1[g] * l * fa * 0.5f), scale);
+                // Reuse the indexed geometry, with GS MODULATE tint and independent alpha.
+                memcpy(grid_ovl[g], grid_tex[g], sizeof(grid_tex[g]));
+                grid_ovl[g][4] = 0xa0 / 128.0f;
+                grid_ovl[g][5] = 0xc0 / 128.0f;
+                grid_ovl[g][6] = 0xff / 128.0f;
+                const u_char a = (u_char)(alpha1[g] * l * fa * 0.5f);
+                grid_ovl[g][7] = scale ? scale[a] : MikuPan_ConvertScaleColor(a);
             }
 
             u_long deform_tex0 = SCE_GS_SET_TEX0_1(0x1a40, 10, SCE_GS_PSMCT32, 10,
@@ -3587,7 +3593,8 @@ int SetNewEneOut(int flag, u_char eneno, u_char type, float *bpos, float sc)
                 (sys_wrk.count + 1 & 1) * 0x8c0, 10, SCE_GS_PSMCT32, 10, 8,
                 0, SCE_GS_MODULATE, 0, SCE_GS_PSMCT32, 0, 0, 1);
             MikuPan_RenderEnemyOutGrid(eneno, (sceGsTex0 *)&deform_tex0, grid_tex);
-            MikuPan_RenderEnemyOutGrid(eneno, (sceGsTex0 *)&overlay_tex0, grid_ovl);
+            if (use_capture_uv)
+                MikuPan_RenderEnemyOutGrid(eneno, (sceGsTex0 *)&overlay_tex0, grid_ovl, true);
         }
     }
 

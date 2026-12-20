@@ -1,3 +1,33 @@
+// Filter a 640 x 224 field in its 1024 x 256 GS backing texture.
+// Keep coordinates in float even when the scene resolution is reduced.
+half3 SampleGhostField(sampler2D source, float2 uv, float2 stepUV)
+{
+    float2 crossUV = float2(stepUV.x, -stepUV.y);
+    half3 sum = 4.0h * (half3)tex2D(source, saturate(uv)).rgb;
+    sum += (half3)tex2D(source, saturate(uv + stepUV)).rgb;
+    sum += (half3)tex2D(source, saturate(uv - stepUV)).rgb;
+    sum += (half3)tex2D(source, saturate(uv + crossUV)).rgb;
+    sum += (half3)tex2D(source, saturate(uv - crossUV)).rgb;
+    return sum * 0.125h;
+}
+
+half4 ResolveGhost(sampler2D source, float2 uv, float2 stepUV, float2 screenUV,
+                   half2 spread, half3 local, half mask, bool trail)
+{
+    half3 field = SampleGhostField(source, uv, stepUV);
+    // GXM source-over blends the previous field over the live destination.
+    if (trail)
+        return half4(field, mask);
+
+    // Eight GS feedback iterations, bounded to [1,256] without a pow intrinsic.
+    half3 gain = 1.0h + saturate(lerp(spread.xxy, local, 0.75h));
+    gain *= gain;
+    gain *= gain;
+    gain *= gain;
+    half3 scene = (half3)tex2D(source, screenUV).rgb;
+    return half4(lerp(scene, saturate(field * gain), mask), 1.0h);
+}
+
 half4 main(
     float4 vWpos : WPOS,
     float2 vUV : TEXCOORD0,
@@ -20,6 +50,10 @@ half4 main(
     bool modulate_only = false;
     int mode = (int)(uFlags2.w + 0.5f);
     float2 screen_uv = saturate(vWpos.xy / max(uRenderSize.xy, float2(1.0f, 1.0f)));
+
+    if (mode == 6 || mode == 7)
+        return ResolveGhost(uTexture, vUV, uFramebufferUvScale.xy / float2(1024.0f, 256.0f),
+                            screen_uv, (half2)vDstUV, vColor.rgb, mask, mode == 7);
 
     if (mode == 1)
     {
@@ -49,7 +83,8 @@ half4 main(
     else if (mode == 5)
     {
         src_uv = saturate(vUV);
-        dst_uv = screen_uv;
+        dst_uv = src_uv;
+        modulate_only = true;
     }
     else
     {

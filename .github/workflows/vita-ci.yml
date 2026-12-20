@@ -53,7 +53,12 @@ jobs:
             tools/test_vita_livearea.py \
             tools/test_japanese_text.py \
             tools/test_vita_japanese_seed.py \
-            tools/test_vita_deform_grid.py \
+            tools/test_vita_grid.py \
+            tools/test_vita_mesh_shaders.py \
+            tools/test_vita_photo_fade.py \
+            tools/test_vita_r8c_chara_fx.py \
+            tools/test_vita_r9b_fx.py \
+            tools/test_vita_shaders.py \
             tools/test_vita_updater.py \
             tools/test_make_undub_pack.py \
             tools/vita_data/test_data.py

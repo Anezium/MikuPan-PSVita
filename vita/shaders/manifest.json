@@ -37,9 +37,9 @@
       "discard": true
     },
     "heat_haze_f": {
-      "cg_sha256": "0dfab0496459223da167cdaf0a9965367eaec44a964f74777c9bc2ef81442f19",
-      "gxp_sha256": "65ff3dc7ab45914c43de81fb044b9e5483b2aab598baa94b29eec584078ee299",
-      "gxp_bytes": 1488,
+      "cg_sha256": "b4fd8b1e54aec1dddd25f29b6153ce1acc7820c4ba1ba221e8544f56103552ce",
+      "gxp_sha256": "e1e04c560a1b41f1e28736649ae39e28564cd9708588d1269566f1931559db63",
+      "gxp_bytes": 2032,
       "discard": true
     },
     "finder_blur_f": {
@@ -241,9 +241,9 @@
       "discard": true
     },
     "heat_particle_color_f": {
-      "cg_sha256": "dca3b570d67c5af58e5e0eb1de8a26f8ac7d8ecda0e9b38904edb4633abce281",
-      "gxp_sha256": "7c6461694df13c29bd1095a87b4b70587ec1021ef2d11be8d6b62a24409062d7",
-      "gxp_bytes": 676,
+      "cg_sha256": "f1ceb89591aa86f5f5d24ca041fa933a3395ca7a0584d503da59418e4899706f",
+      "gxp_sha256": "b764e0b3d677107dea031e4ba90f25b1f89b18d05a3afac4f0029535d147b394",
+      "gxp_bytes": 596,
       "discard": true
     },
     "heat_pair_f": {

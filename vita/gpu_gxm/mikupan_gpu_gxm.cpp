@@ -1695,6 +1695,15 @@ static SceGxmFragmentProgram *FindOrCreateFragmentProgram(GxmFsId fs, GxmVsId vs
                 bi.alphaSrc = SCE_GXM_BLEND_FACTOR_ZERO;
                 bi.alphaDst = SCE_GXM_BLEND_FACTOR_ONE;
                 break;
+            case MIKUPAN_GPU_BLEND_SRC_MINUS_DST_ALPHA:
+                // GS ALPHA 0x84 has no destination addend.
+                bi.colorFunc = SCE_GXM_BLEND_FUNC_SUBTRACT;
+                bi.colorSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+                bi.colorDst = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+                bi.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+                bi.alphaSrc = SCE_GXM_BLEND_FACTOR_ZERO;
+                bi.alphaDst = SCE_GXM_BLEND_FACTOR_ONE;
+                break;
             case MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD:
                 bi.colorFunc = SCE_GXM_BLEND_FUNC_ADD;
                 bi.colorSrc = SCE_GXM_BLEND_FACTOR_DST_COLOR;
@@ -3034,6 +3043,12 @@ static SceGxmDepthFunc DepthFuncFromGL(unsigned int gl_func)
 static bool BindSamplerSlot(int slot, unsigned int tex_id, bool force_nearest,
                             MonoSampler *mono = nullptr)
 {
+    // A caster must never read the mask it is currently writing.
+    if (g_target == MIKUPAN_GPU_TARGET_SHADOW && tex_id == g_target_color_id)
+    {
+        tex_id = g_white_tex_id;
+        mono = nullptr;
+    }
     unsigned int id = tex_id;
     if (id == 0 || id >= kMaxTextures || !g_textures[id].used)
     {
@@ -4477,7 +4492,7 @@ static GxmFsId HeatProgram(GxmVsId vs, int pipeline, bool white_grid = false)
     if (mode == 2 && g_state.blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL &&
         g_heat_ready[FS_HEAT_DEFORM_COLOR])
         return FS_HEAT_DEFORM_COLOR;
-    if (mode == 0 && g_state.blend_mode_low == MIKUPAN_GPU_BLEND_ADDITIVE &&
+    if (mode == 3 && g_state.blend_mode_low == MIKUPAN_GPU_BLEND_ADDITIVE &&
         g_heat_ready[FS_HEAT_PARTICLE_COLOR])
         return FS_HEAT_PARTICLE_COLOR;
     return FS_HEAT_HAZE;
@@ -4933,6 +4948,8 @@ MikuPan_GPUBlendMode MikuPan_GPUBlendModeFromGSAlpha(u_long gs_alpha)
         case MIKUPAN_GS_ALPHA_ADDITIVE:
         case MIKUPAN_GS_ALPHA_DST_BOOST:
             return MIKUPAN_GPU_BLEND_ADDITIVE;
+        case MIKUPAN_GS_ALPHA_SRC_MINUS_DST_ALPHA:
+            return MIKUPAN_GPU_BLEND_SRC_MINUS_DST_ALPHA;
         case MIKUPAN_GS_ALPHA_SUBTRACTIVE:
             return MIKUPAN_GPU_BLEND_SUBTRACTIVE;
         case MIKUPAN_GS_ALPHA_DST_MINUS_SRC:
@@ -7987,8 +8004,9 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
 
     // A speculative copy may certify a source only after a successful
     // submission. Ordinary blits can also start outside a render pass.
+    const bool source_open = g_in_scene && src_id == g_target_color_id;
     const int flush_rc = FlushRenderPassWithTrace(nullptr);
-    if (flush_rc != 0 && (photo || read_tiles))
+    if (flush_rc != 0 && (source_open || photo || read_tiles))
         return 0;
 
     /* Time this scene's begin/end CPU cost: a render target that is out of
@@ -8313,7 +8331,7 @@ extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst,
 }
 #endif
 
-void MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_texture_id, int width, int height)
+bool MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_texture_id, int width, int height)
 {
     ScopedCapture capture;
     int dw = width, dh = height;
@@ -8334,8 +8352,9 @@ void MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_textur
                         g_textures[src_texture_id].used;
     const bool dst_ok = dst_texture_id > 0 && dst_texture_id < kMaxTextures &&
                         g_textures[dst_texture_id].used;
-    if (src_ok && dst_ok &&
-        !(src_texture_id == g_target_color_id && (g_pending_clear_color || g_pending_clear_depth)) &&
+    if (!src_ok || !dst_ok || src_texture_id == dst_texture_id || dw <= 0 || dh <= 0)
+        return false;
+    if (!(src_texture_id == g_target_color_id && (g_pending_clear_color || g_pending_clear_depth)) &&
 #ifdef MIKUPAN_VITA_GRID_TILE_COPY
         !g_last_copy.partial &&
 #endif
@@ -8345,13 +8364,12 @@ void MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_textur
         g_last_copy.dst_serial == g_textures[dst_texture_id].write_serial)
     {
         ++g_perf.copies_skipped;
-        return;
+        return true;
     }
 
     ++g_stats.copy_tex_calls;
     ++g_perf.copy_reasons[copy_reason];
-    if (BlitTexQuad(src_texture_id, 0.0f, 0.0f, 1.0f, 1.0f, dst_texture_id, dw, dh, false) &&
-        src_ok && dst_ok)
+    if (BlitTexQuad(src_texture_id, 0.0f, 0.0f, 1.0f, 1.0f, dst_texture_id, dw, dh, false))
     {
 #ifdef MIKUPAN_VITA_GRID_TILE_COPY
         g_last_copy.grid_serial = 0;
@@ -8363,11 +8381,10 @@ void MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_textur
         g_last_copy.h = dh;
         g_last_copy.src_serial = g_textures[src_texture_id].write_serial;
         g_last_copy.dst_serial = g_textures[dst_texture_id].write_serial;
+        return true;
     }
-    else
-    {
-        g_last_copy = LastCopy{};
-    }
+    g_last_copy = LastCopy{};
+    return false;
 }
 
 unsigned int MikuPan_GPURegisterVertexArray(int pipeline_type, unsigned int num_buffers,

@@ -768,6 +768,7 @@ static void MikuPan_ApplyLegacyDebugMenuEffects(void)
 
 void InitEffects()
 {
+    MikuPan_ResetBlurFrameHistory();
     eff_blur_off = 1;
     eff_dith_off = 0;
     look_debugmenu = 1;
@@ -2388,6 +2389,8 @@ void EffectControl(int no)
             RunCamPush();
             tes_p20();
             EffectZSort2();
+            // The next field's local deformation samples the accumulated fire, before HUD.
+            MikuPan_CaptureGhostFrame();
             RunCamSearch();
             RunCamView();
             tes_p21();

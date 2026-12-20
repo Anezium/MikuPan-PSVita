@@ -54,14 +54,12 @@ void* CallPartsDeform5(int type, float sclx, float scly, void *pos, float *vol);
 void SetPartsDeform(EFFECT_CONT *ec);
 void SetVURand(float x);
 int CalcPartsDeformXYZ(sceVu0IVECTOR vi, sceVu0FVECTOR vf);
-void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRIX wlm, sceVu0FVECTOR *stq, float (*src_uv)[2], u_char *use_alpha, float aprate, u_long tex0);
+void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRIX wlm, sceVu0FVECTOR *stq, float (*src_uv)[2], u_char *use_alpha, float aprate, u_long tex0, const EFFECT_CONT *deform);
 u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float sclx, float scly, float vol, int fl, float spd, float rate, float trate);
 u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float sclx, float scly, float vol, int fl, float spd, float rate, float trate);
 int GetCornHitCheck(float *bpos, float power);
 int GetCornHitCheck2(float *bpos, float power, float *rrate, float *lrate);
 void SetRenzFlare(EFFECT_CONT *ec);
-void SetStarRay(float *bpos, int tp, float sc, int num, float aang);
-void SetStarRay(float *bpos, int tp, float sc, int num, float aang);
 void _SetPartsDeformSTQRegs(sceVu0FVECTOR *params);
 void _CalcParstDeformSTQ(float *stq, float *vt);
 void SetNegaCircle(EFFECT_CONT *ec); /// Initially not there

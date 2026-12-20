@@ -97,6 +97,7 @@ enum { PHOTO_OFF, PHOTO_BASE, PHOTO_DRAW_BASE, PHOTO_BLUR, PHOTO_DRAW_BLUR,
        PHOTO_CONTRAST, PHOTO_DRAW_CONTRAST, HEAT_HAZE_SHADER, UNTEXTURED_COLOURED_SPRITE_SHADER,
        MIKUPAN_GPU_BLEND_ADDITIVE, MIKUPAN_GPU_BLEND_FIXED_ALPHA, MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD };
 struct { int valid; } g_screen_copy_reuse;
+struct { int valid, aura_bridge_valid, aura_bridge_serial; float aura_bridge_alpha_scale; } g_screen_copy_phase;
 bool restored;
 void MikuPan_RestoreParticleTriangleState() { restored = true; }
 bool g_review_rectangle_pending;

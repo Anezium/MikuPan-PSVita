@@ -320,6 +320,9 @@ void MovieInitWrk(void)
         endMovPlayback();
         movie_play_active = 0;
     }
+    // A reset can also interrupt the gap between AdpcmShiftMovie and
+    // opening the decoder. Normal playback has already released this flag.
+    if (adpcm_map.movie) AdpcmReturnFromMovie();
     movie_wrk.play_event_no = 0;
     movie_wrk.play_event_sta = 0;
 }

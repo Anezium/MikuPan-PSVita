@@ -371,10 +371,7 @@ void VideoDecoder::close()
         av_frame_free(&rgba);
     }
 
-    if (rgbaBuf)
-    {
-        av_free(rgbaBuf);
-    }
+    av_freep(&rgbaBuf);
 
     if (sws)
     {

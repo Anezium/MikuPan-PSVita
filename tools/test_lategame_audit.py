@@ -8,6 +8,7 @@ MIKUPAN_SANITIZE=address,undefined.
 """
 
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 
@@ -33,11 +34,11 @@ def extract_def(source, signature_start):
         pos = close_paren + 1
 
 
-def run_case(tmp_dir, name, cpp_source, *, definitions=()):
+def run_case(tmp_dir, name, cpp_source, *, definitions=(), flags=()):
     src_path = tmp_dir / f"{name}.cpp"
     src_path.write_text(cpp_source, encoding="utf-8")
     try:
-        compile_and_run(tmp_dir / name, name, [src_path], definitions=definitions)
+        compile_and_run(tmp_dir / name, name, [src_path, *flags], definitions=definitions)
     except subprocess.CalledProcessError as error:
         raise SystemExit(f"{name} build failed:\n{error.stderr}") from error
 
@@ -1033,6 +1034,8 @@ int main() {
 
 def test_movie_and_ingame_init(tmp_dir):
     movie = read_src("src/graphics/mov/movie.cpp")
+    audio = read_src("src/os/eeiop/adpcm/ea_ctrl.cpp")
+    main = read_src("src/main/main.cpp")
     ingame = read_src("src/ingame/ingame.cpp")
 
     movie_code = [
@@ -1055,7 +1058,7 @@ constexpr int SCE_GS_PSMCT32 = 0;
 constexpr int SCE_GS_CLEAR = 1;
 
 struct { int play_event_no, play_event_sta; } movie_wrk;
-struct { u_char pal_disp_mode, language; } sys_wrk;
+struct { u_char pal_disp_mode, language, reset; } sys_wrk;
 struct { int bgm_vol, sound_mode; } opt_wrk;
 struct { struct { struct { int DX, DY; } display; } disp[2]; int draw0; } g_db;
 static int *pdrawenv = nullptr;
@@ -1080,8 +1083,13 @@ static int g_step_remaining = 0;
 static const char *g_last_name = nullptr;
 
 static int checkIOP() { return 0; }
-static void AdpcmShiftMovie() {}
-static void AdpcmReturnFromMovie() {}
+static struct { u_char movie; } adpcm_map;
+static int audio_inits, scene_bg_color;
+enum { IC_SE_INIT, ADPCM_STAT_FULL_STOP, ADPCM_STAT_LOOPEND_STOP };
+static int EAGetRetStat() { return ADPCM_STAT_FULL_STOP; }
+static void InitSe() {}
+static void EAdpcmCmdStop(int, int, int) {}
+static void EAdpcmCmdInit(int mode) { assert(mode == 1); ++audio_inits; }
 static void SeStopAll() {}
 static void ClearDispRoom(int) {}
 static void restoreAfterMovPlayback() {}
@@ -1100,6 +1108,9 @@ static int stepMovPlayback() { return g_step_remaining > 0 ? (--g_step_remaining
 static void endMovPlayback();
 static int beginMovPlayback(char *name);
 """,
+        extract_def(audio, "void AdpcmShiftMovie("),
+        extract_def(audio, "void AdpcmReturnFromMovie("),
+        extract_def(main, "void CallSoftReset("),
         extract_region(movie, "static MoviePlaybackState g_movie_playback = {0};", "void ReqMpegEvent("),
         r"""
 static void endMovPlayback() { g_end_calls++; g_movie_playback.active = 0; }
@@ -1131,6 +1142,14 @@ int main() {
         }
     }
 
+    // Interrupt an event before any decoder exists, then reset again.
+    movie_wrk.play_event_sta = 1;
+    PlayMpegEvent();
+    assert(adpcm_map.movie && movie_wrk.play_event_sta == 2);
+    MovieInitWrk();
+    MovieInitWrk();
+    assert(!adpcm_map.movie && audio_inits == 1 && g_end_calls == 0);
+
     // 1. Unmatched scene_no must NOT scan past scene_movie_no[40] or start playback.
     movie_wrk.play_event_no = 77;
     movie_wrk.play_event_sta = 3;
@@ -1160,10 +1179,16 @@ int main() {
     // 4. MoviePlay interrupted by MovieInitWrk() clears movie_play_active.
     g_step_remaining = 5;
     assert(MoviePlay(0) == 1);
-    assert(movie_play_active == 1);
+    assert(movie_play_active == 1 && adpcm_map.movie);
     g_end_calls = 0;
+    int before = audio_inits;
+    CallSoftReset();
+    assert(!adpcm_map.movie && audio_inits == before + 1);
     MovieInitWrk();
-    assert(g_end_calls == 1 && movie_play_active == 0);
+    assert(g_end_calls == 1 && movie_play_active == 0 && audio_inits == before + 1);
+    assert(MoviePlay(0) == 1 && adpcm_map.movie);
+    MovieInitWrk();
+    assert(!adpcm_map.movie && g_end_calls == 2 && audio_inits == before + 2);
     return 0;
 }
 """,
@@ -1231,6 +1256,63 @@ int main() {
     run_case(tmp_dir, "ingame_init_oneshot", "\n".join(ingame_code))
 
 
+def test_scene_and_decoder_cleanup(tmp_dir):
+    fod = read_src("src/graphics/scene/fod.cpp")
+    decoder = read_src("src/mikupan/av/mikupan_video_decoder.cpp")
+    header = read_src("src/mikupan/av/mikupan_video_decoder.h")
+    code = [
+        r"""
+#include <cassert>
+#include <cstdlib>
+extern "C" {
+#include <libavutil/frame.h>
+#include <libavutil/mem.h>
+}
+#define VDBG(...) ((void)0)
+struct SDL_IOStream; struct AVFormatContext; struct AVCodecContext;
+struct SwsContext; struct AVPacket; struct AVStream;
+struct AVIOContext { uint8_t *buffer; };
+void av_packet_free(AVPacket **) { std::abort(); }
+void sws_freeContext(SwsContext *) { std::abort(); }
+void avcodec_free_context(AVCodecContext **) { std::abort(); }
+void avformat_close_input(AVFormatContext **) { std::abort(); }
+void avio_context_free(AVIOContext **) { std::abort(); }
+void SDL_CloseIO(SDL_IOStream *) { std::abort(); }
+""",
+        extract_region(header, "struct VideoDecoder", "MIKUPAN_NAMESPACE_END"),
+        extract_def(decoder, "void VideoDecoder::clearYuvView("),
+        extract_def(decoder, "void VideoDecoder::close("),
+        r"""
+enum { FOD_EFF_FADE_MODEL };
+struct FOD_EF_FADE_MDL {};
+struct { FOD_EF_FADE_MDL *fade_mdl[4]; unsigned fade_mdl_cnt; } eff_param;
+int main() {
+    VideoDecoder decoder;
+    decoder.rgba = av_frame_alloc();
+    decoder.rgbaBuf = (uint8_t *)av_malloc(128);
+    assert(decoder.rgba && decoder.rgbaBuf);
+    decoder.close();
+    assert(!decoder.rgba && !decoder.rgbaBuf);
+    decoder.close();
+
+    FOD_EF_FADE_MDL models[6];
+    for (auto& model : models) {
+        auto *fed = &model;
+        switch (FOD_EFF_FADE_MODEL) {
+""",
+        extract_region(fod, "    case FOD_EFF_FADE_MODEL:", "    case FOD_EFF_PARTS_DEFORM:"),
+        r"""
+        }
+    }
+    assert(eff_param.fade_mdl_cnt == 4);
+    for (int i = 0; i < 4; ++i) assert(eff_param.fade_mdl[i] == &models[i]);
+}
+""",
+    ]
+    flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "libavutil"], text=True)
+    run_case(tmp_dir, "scene_and_decoder", "\n".join(code), flags=shlex.split(flags))
+
+
 def test_static_invariants():
     mc_album = read_src("src/mc/mc_album.cpp")
     assert "#ifdef BUILD_EU_VERSION\n#define PRODUCT_CODE \"SLES-50821\"" in mc_album.replace("\r\n", "\n"), (
@@ -1262,6 +1344,7 @@ def main():
         test_enemy_and_entry(tmp_dir)
         test_mc_album(tmp_dir)
         test_movie_and_ingame_init(tmp_dir)
+        test_scene_and_decoder_cleanup(tmp_dir)
     print("Late-game audit regression tests passed")
 
 

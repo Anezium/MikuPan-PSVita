@@ -25,7 +25,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            g++ cmake pkg-config python3 zlib1g-dev \
+            g++ cmake pkg-config python3 zlib1g-dev libsdl3-dev \
             libcurl4-openssl-dev libzip-dev libjsoncpp-dev libavutil-dev
 
       - name: Run available Vita host tests

@@ -134,6 +134,9 @@ int main(int argc, char** argv)
     assert(parseVersion("v1.0.1-beta") == 101);
     assert(parseVersion("v1.11") == 111);
     assert(parseVersion("v12.3.4") == 1234);
+    assert(parseVersion("v2.0.0") == 200 && parseVersion("v2.00") == 200);
+    assert(appVersion(200) == "02.00" && displayVersion(200) == "2.0.0");
+    assert(parseVersion("v2.0") == 0);
     assert(displayVersion(102) == "1.0.2" && appVersion(102) == "01.02");
     for (const char* bad : {"", "v", "1.02", "v-1.02", "v1.01.2", "v1.1.10", "v1.2",
                              "v1.02-dev", "v1.02/evil", "v.01", "v0.00", "v01.02"})

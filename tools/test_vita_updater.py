@@ -146,12 +146,12 @@ def exercise(work, test):
                     warnings.simplefilter("ignore", UserWarning)
                     out.writestr("eboot.bin", b"duplicate")
 
-    def row(tag="v1.0.2-beta", body=None, **asset):
+    def row(tag="v1.0.2-beta", body=None, prerelease=True, **asset):
         fields = dict(name=ASSET, size=vpk.stat().st_size, state="uploaded",
                       digest="sha256:" + hashlib.sha256(vpk.read_bytes()).hexdigest(),
                       browser_download_url=f"{API}/{tag}/{ASSET}")
         fields.update(asset)
-        entry = dict(tag_name=tag, prerelease=True, draft=False, assets=[fields])
+        entry = dict(tag_name=tag, prerelease=prerelease, draft=False, assets=[fields])
         if body is not None:
             entry["body"] = body
         return entry
@@ -179,6 +179,9 @@ def exercise(work, test):
                  row("v1.1.0", body="## What's New\n- Fixed mirror performance\n- Fixed 1-5 FPS VRAM leak\n"),
                  row("v1.0.2-beta")], 110)
     run("feed", [row("v1.02", body="")])
+    run("feed", [row("v1.9.9-beta"), row("v2.0.0", prerelease=False)], 200)
+    run("feed", [row("v2.00", prerelease=False)], 200)
+    run("feed", [row("v2.0", prerelease=False)], 0)
     for bad in ["{", "[] trailing", "[]" + " " * 524288, "{}", [], [None], [row("v1.0.1")],
                 [row("v1.00-beta")], [dict(row(), draft=True)], [row("v1.2.3-rc")],
                 [row(digest=None)], [row(digest="sha256:" + "g" * 64)], [row(size=-1)],
@@ -255,6 +258,18 @@ def exercise(work, test):
     for name in old:
         (work / "app" / name).write_bytes(old[name])
     (work / "app" / absent).unlink()
+    # Exercise selection, SFO validation, rollback and installation for a
+    # stable major release without changing the shipped version metadata.
+    stable = fake_files("02.00")
+    package(stable)
+    feed = [row("v2.0.0", prerelease=False)]
+    run("rollback", feed, 200, fail_at=7)
+    run("success", feed, 200)
+    assert inventory(work / "app") == {**old, **stable}
+    for name in old:
+        (work / "app" / name).write_bytes(old[name])
+    (work / "app" / absent).unlink()
+    package(new)
     run("broken-rollback", fail_at=7)
     assert any(p.read_bytes() == old["eboot.bin"] for p in (work / "scratch").glob("old-*"))
     print(f"PASS {checks} updater cases, including rollback at every move and retained recovery files")

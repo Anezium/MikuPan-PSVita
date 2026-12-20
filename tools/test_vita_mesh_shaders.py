@@ -63,7 +63,7 @@ def shader_table(code):
 
 def generate(destination):
     code = GPU.read_text(encoding="utf-8")
-    headers = ROOT / "engine/MikuPan/src/mikupan"
+    headers = ROOT / "src/mikupan"
 
     def read(name):
         return (headers / name).read_text(encoding="utf-8")

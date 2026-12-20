@@ -313,10 +313,11 @@ void MikuPan_RenderSprite3DWithState(sceGsTex0* tex, float* buffer,
                                      MikuPan_GPUBlendMode blend_mode);
 void MikuPan_RenderSprite3DWithStateGSAlpha(sceGsTex0* tex, float* buffer,
                                             u_long gs_alpha);
-void MikuPan_RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex_count);
+void MikuPan_RenderTexturedTriangles3D(sceGsTex0 *tex, float *buffer, int vertex_count,
+                                      bool homogeneous_clip_space = false);
 #ifdef __vita__
 void MikuPan_RenderWaterGrid(sceGsTex0 *tex, float *buffer, int vertex_count,
-                             const uint16_t *indices, int index_count);
+                             const uint16_t *indices, int index_count, bool homogeneous_clip_space);
 #endif
 void MikuPan_RenderUntexturedTriangles3D(float *buffer, int vertex_count,
                                        int depth_mode,
@@ -520,7 +521,8 @@ void MikuPan_RenderMeshType0x82(unsigned int* pVUVN, unsigned int *pPUHead);
 void MikuPan_RenderShadowSilhouettePrepared(unsigned int* pVUVN, unsigned int *pPUHead,
                                             const float *shadow_positions);
 void MikuPan_RenderShadowSilhouette0x80(unsigned int* pVUVN, unsigned int *pPUHead);
-void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER* pVUVN, SGDPROCUNITHEADER *pPUHead, float* vertices);
+void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *pVUVN, SGDPROCUNITHEADER *pPUHead,
+                              const float *vertices, bool rope_gaps = false);
 void MikuPan_FlushTexturedSpriteBatch(void);
 
 u_long GSAlphaToOpenGL(int A, int B, int C, int D, int fix);

@@ -154,7 +154,7 @@ struct WaterSample
 // strips of unique vertices and 16-bit indices take about the same stack
 // space as one expanded strip. Each batch owns its depth values because
 // the sprite renderer normalizes them in place.
-template<int Width, size_t Count, class Visible, class Sample>
+template<int Width, bool Homogeneous = false, size_t Count, class Visible, class Sample>
 static void EffectDrawWaterGrid(const sceVu0FVECTOR (&positions)[Count],
                                 u_char fog_rg, u_char fog_b, Visible visible, Sample sample)
 {
@@ -204,7 +204,7 @@ static void EffectDrawWaterGrid(const sceVu0FVECTOR (&positions)[Count],
             dst[8] = positions[v][0];
             dst[9] = positions[v][1];
             dst[10] = positions[v][2];
-            dst[11] = 1.0f;
+            dst[11] = Homogeneous ? positions[v][3] : 1.0f;
         };
         for (int row = first; row < first + rows * Width && row < (int)Count - Width; row += Width)
         {
@@ -228,9 +228,11 @@ static void EffectDrawWaterGrid(const sceVu0FVECTOR (&positions)[Count],
             }
         }
 #ifdef __vita__
-        MikuPan_RenderWaterGrid((sceGsTex0 *)&effdat[tex].tex0, &vertices[0][0], count, indices, index_count);
+        MikuPan_RenderWaterGrid((sceGsTex0 *)&effdat[tex].tex0, &vertices[0][0], count,
+                                indices, index_count, Homogeneous);
 #else
-        MikuPan_RenderTexturedTriangles3D((sceGsTex0 *)&effdat[tex].tex0, &vertices[0][0], count);
+        MikuPan_RenderTexturedTriangles3D((sceGsTex0 *)&effdat[tex].tex0, &vertices[0][0], count,
+                                         Homogeneous);
 #endif
     }
 }
@@ -7019,7 +7021,7 @@ void SetPond()
         txw[i].alp = ((0x80 - (txw[i].fg / 2) & 0xffff) / 2) + 0x40;
 
         sceVu0RotTransPers(txw[i].iv, slm, wfv, 1);
-        sceVu0RotTransPersF(gl_pos[i], gl_slm, wfv, 0);
+        sceVu0ApplyMatrix(gl_pos[i], gl_slm, wfv);
 
         txw[i].cl = 1;
 
@@ -7046,8 +7048,10 @@ void SetPond()
     }
 
     const float white = MikuPan_ConvertScaleColor(0x80);
-    EffectDrawWaterGrid<33>(gl_pos, 0x0a, 0x0a,
-        [&](int v) { return txw[v].cl; },
+    // Keep W and both triangles so the GPU clips cells crossing the camera.
+    // The per-vertex visibility flags still drive the legacy GS packet below.
+    EffectDrawWaterGrid<33, true>(gl_pos, 0x0a, 0x0a,
+        [](int) { return true; },
         [&](int v) {
             return WaterSample{txw[v].tx, txw[v].ty, (int)txw[v].fg, white, white, white,
                                MikuPan_ConvertScaleColor(EffectClampColor(txw[v].alp))};

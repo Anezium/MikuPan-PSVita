@@ -9,6 +9,7 @@
 #include "sce/libvu0.h"
 
 #include "graphics/graph3d/libsg.h"
+#include "graphics/graph3d/load3d.h"
 #include "graphics/graph3d/sgdma.h"
 #include "graphics/graph3d/sgsu.h"
 #include "graphics/graph3d/sg_skin_inline.h"
@@ -518,6 +519,7 @@ static float *GetPreparedShadowPositions(u_int *vuvn_prim, u_int *write_p)
 #if MIKUPAN_VITA_HARDWARE
 void MikuPan_SetShadowSilhouetteBatch(bool enabled);
 void MikuPan_FlushShadowSilhouettes();
+#endif
 
 // The textured caster retains its UVs, alpha test and model transform.
 // POSITION4_NORMAL4_UV2 steps by two vec4s, while the shadow gather emits
@@ -533,9 +535,8 @@ static bool ExpandTexturedCaster(float *positions, int count, int available)
     }
     return true;
 }
-#endif
 
-void ShadowModelMesh(u_int *prim)
+static void ShadowModelMesh(u_int *prim, bool courtyard_stone)
 {
     int mtype;
     u_int *read_p;
@@ -589,12 +590,25 @@ void ShadowModelMesh(u_int *prim)
             if (MikuPan_IsShadowEnabled())
             {
                 float *positions = GetPreparedShadowPositions(vuvnprim, read_p);
+                const auto *vh = reinterpret_cast<const VUVN_PRIM *>(&vuvnprim[2]);
+                const bool rope_gaps = courtyard_stone && mtype == 0x02 && vh->vtype == 0;
 #if MIKUPAN_VITA_HARDWARE
-                if (!ExpandTexturedCaster(positions, tmp[4], model_buffer_size - sbuffer_p - 2))
+                if (!ExpandTexturedCaster(positions, vh->vnum, model_buffer_size - sbuffer_p - 2))
                     break;
+#else
+                // Leave the original packed DMA payload intact.
+                if (rope_gaps)
+                {
+                    alignas(16) static float expanded[256 * 8];
+                    if (vh->vnum <= 0 || vh->vnum > 256)
+                        break;
+                    memcpy(expanded, positions, vh->vnum * sizeof(sceVu0FVECTOR));
+                    ExpandTexturedCaster(expanded, vh->vnum, 512);
+                    positions = expanded;
+                }
 #endif
                 MikuPan_RenderMeshType0x2((SGDPROCUNITHEADER *) vuvnprim,
-                    (SGDPROCUNITHEADER *) prim, positions);
+                    (SGDPROCUNITHEADER *) prim, positions, rope_gaps);
             }
 
 #if !MIKUPAN_VITA_HARDWARE
@@ -654,7 +668,7 @@ void ShadowModelMesh(u_int *prim)
     }
 }
 
-void DrawShadowModelPrim(u_int *prim)
+static void DrawShadowModelPrim(u_int *prim, bool courtyard_stone)
 {
     u_int *read_p;
 
@@ -671,7 +685,7 @@ void DrawShadowModelPrim(u_int *prim)
                 vuvnprim = prim;
                 break;
             case 1:
-                ShadowModelMesh(prim);
+                ShadowModelMesh(prim, courtyard_stone);
                 break;
             case 3:
                 if (prim[3] != 0)
@@ -785,6 +799,9 @@ void DrawShadowModel(void *sgd_top, int pnum)
 
     hs = (HeaderSection *) sgd_top;
 
+    const bool courtyard = sgd_top == room_addr_tbl[R016_NAKANIWA].sh_sgd;
+    constexpr int stone_group = 4;
+
     /// Publish the owning SGD for the mesh cache. The shadow caster / receiver
     /// passes key their cached GPU buffers on (pPUHead, sgd_top); without this
     /// the global still holds the last main-pass SGD, so every shadow draw would
@@ -811,8 +828,7 @@ void DrawShadowModel(void *sgd_top, int pnum)
 
         for (i = 1; i < blocksm; i++)
         {
-            //DrawShadowModelPrim((u_int *) pk[i]);
-            DrawShadowModelPrim(GetTopProcUnitHeaderPtr(hs, i));
+            DrawShadowModelPrim(GetTopProcUnitHeaderPtr(hs, i), courtyard && i == stone_group);
         }
     }
     else if (pnum == 0)
@@ -822,8 +838,7 @@ void DrawShadowModel(void *sgd_top, int pnum)
     }
     else
     {
-        //DrawShadowModelPrim((u_int *) pk[pnum]);
-        DrawShadowModelPrim(GetTopProcUnitHeaderPtr(hs, pnum));
+        DrawShadowModelPrim(GetTopProcUnitHeaderPtr(hs, pnum), courtyard && pnum == stone_group);
     }
 #if MIKUPAN_VITA_HARDWARE
     MikuPan_SetShadowSilhouetteBatch(false);

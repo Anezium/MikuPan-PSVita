@@ -22,6 +22,65 @@ DRAW = read(GRAPH / "gra3d.cpp")
 class Fidelity(unittest.TestCase):
     run_cpp = lighting.Lighting.run_cpp
 
+    def test_courtyard_rope_gaps(self):
+        mesh = read(RENDER / "mikupan_mesh_render.cpp")
+        self.run_cpp(function(mesh, "static int CourtyardRopeIndices") + r"""
+int main() {
+    float uv[7 * 2]{};
+    const uint32_t adc = 1;
+    memcpy(&uv[3 * 2 + 1], &adc, sizeof(adc));
+    memcpy(&uv[4 * 2 + 1], &adc, sizeof(adc));
+    uv[5 * 2 + 1] = 1.0f; // regular T, first triangle after the gap is odd
+    const int expected[] = {7,8,9, 11,10,12, 11,12,13};
+    for (int pass = 0; pass < 2; ++pass) {
+        int indices[9]{};
+        assert(CourtyardRopeIndices(indices, uv, 7, 7) == 9);
+        assert(!memcmp(expected, indices, sizeof(indices)));
+    }
+}
+""")
+
+    def test_indexed_pond_clip_space(self):
+        effect = read(SRC / "graphics/graph2d/effect_oth.cpp")
+        self.run_cpp(r"""
+using sceVu0FVECTOR = float[4];
+struct sceGsTex0 {};
+struct { sceGsTex0 tex0; } effdat[55];
+int monochrome_mode, batches;
+float EffectTextureWidth(int) { return 512; }
+float EffectTextureHeight(int) { return 256; }
+float MikuPan_ConvertScaleColor(int v) { return v / 128.f; }
+int EffectClampColor(int v) { return v; }
+void MikuPan_RenderWaterGrid(sceGsTex0 *, float *p, int n, const uint16_t *idx, int count, bool clip) {
+    assert(n == 165 && count == 768);
+    for (int i = 0; i < count; ++i) {
+        assert(idx[i] < n);
+        const float *v = p + 12 * idx[i];
+        const int corners[] = {0, 33, 1, 33, 1, 34};
+        const int id = batches * 132 + i / 6 + i / 192 + corners[i % 6];
+        assert(v[8] == id && v[10] == id + 2);
+        assert(v[11] == (clip ? id - 512.f : 1.f));
+    }
+    ++batches;
+}
+""" + section(effect, "struct WaterSample", "static void EffectWriteTexturedVertex") + r"""
+int main() {
+    sceVu0FVECTOR positions[1089]{};
+    for (int i = 0; i < 1089; ++i) {
+        positions[i][0] = i;
+        positions[i][2] = i + 2;
+        positions[i][3] = i - 512.f;
+    }
+    auto visible = [](int) { return true; };
+    auto sample = [](int) { return WaterSample{}; };
+    EffectDrawWaterGrid<33, true>(positions, 10, 10, visible, sample);
+    assert(batches == 8);
+    batches = 0;
+    EffectDrawWaterGrid<33>(positions, 10, 10, visible, sample);
+    assert(batches == 8);
+}
+""")
+
     def test_silhouette_stream(self):
         mesh = read(RENDER / "mikupan_mesh_render.cpp")
         util = read(SRC / "mikupan/mikupan_utils.cpp")
@@ -159,7 +218,7 @@ int main() {
 """)
 
     def test_three_enemy_staging_and_hidden_ticks(self):
-        sg = (GRAPH / "sgsu.cpp").read_bytes()
+        sg = mirror.source_bytes(GRAPH / "sgsu.cpp")
         impl = mirror.between(sg, b"template<bool normals>\nstatic void SkinWeightedListsDirect",
                               b"\nextern int MikuPan_IsShadowPassActive")
         with tempfile.TemporaryDirectory() as name:

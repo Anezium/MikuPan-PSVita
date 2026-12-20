@@ -92,6 +92,10 @@ extern FOD_EFF_PARAM eff_param;
 static int exit_prompt_open = 0;
 static int exit_prompt_sel = 1;
 
+/* Set while the settings were opened from the original title's "Game Start /
+ * Option" page, so closing them returns to that page. */
+static bool settings_from_mode_sel = false;
+
 #define PI 3.1415927f
 #define DEG2RAD(x) ((float)(x)*PI/180.0f)
 
@@ -148,10 +152,12 @@ static int TitleRmlCommandConfirmsOriginalMenuItem(int command)
            || command == MIKUPAN_RML_TITLE_COMMAND_ALBUM;
 }
 
-static void TitleOpenSettingsMode(void)
+static void TitleOpenSettingsMode()
 {
-    MikuPan_RmlTitleNotifySettingsOpened(title_wrk.csr);
-    ModeSlctInit(3, 5);
+    settings_from_mode_sel = title_wrk.mode == TITLE_MODE_SEL;
+    MikuPan_RmlTitleNotifySettingsOpened(3); // Settings on the modern title
+    ModeSlctInit(MS_OPTION, MS_EXIT);
+    // MS_EXIT reloads the EU title assets unless the mode is TITLE_MODE_SEL_BGMREQ.
     title_wrk.mode = TITLE_TITLE_SEL_BGMREQ;
     OutGameModeChange(OUTGAME_MODE_MODESEL);
     EAdpcmFadeOut(60);
@@ -497,6 +503,18 @@ static void TitleDrawGameTitle(void)
         io->DisplaySize.y * 0.59f, display_scale);
 }
 
+#ifdef MIKUPAN_VITA_UPDATER
+static bool TitleCanPromptForUpdate(int previous_mode, int title_cnt)
+{
+    // The updater polls after input. Reject frames that left the title or
+    // opened another dialog, even if they started on a safe menu.
+    return sys_wrk.game_mode == GAME_MODE_OUTGAME && outgame_wrk.mode == OUTGAME_MODE_TITLE &&
+           previous_mode == title_wrk.mode && !exit_prompt_open && !MikuPan_RmlOptionsIsOpen() &&
+           ((previous_mode == TITLE_TITLE && title_cnt >= 10) ||
+            previous_mode == TITLE_TITLE_SEL || previous_mode == TITLE_MODE_SEL);
+}
+#endif
+
 void TitleCtrl()
 {
 	static u_int mc_pnum1;
@@ -508,6 +526,9 @@ void TitleCtrl()
 	static u_int mc_file1;
 	static u_int mc_file2;
 	static int title_cnt;
+#ifdef MIKUPAN_VITA_UPDATER
+    const int previous_mode = title_wrk.mode;
+#endif
 
     switch(title_wrk.mode)
     {
@@ -574,10 +595,6 @@ void TitleCtrl()
         if (!exit_prompt_open)
         {
             title_cnt++;
-#ifdef MIKUPAN_VITA_UPDATER
-            if (title_cnt >= 10)
-                VitaUpdaterTitleFrame();
-#endif
         }
 
         MikuPan_TitleBackgroundDrawRoom();
@@ -665,10 +682,13 @@ void TitleCtrl()
 
         {
             int restored_selection = MikuPan_RmlTitleConsumeSettingsReturnSelection();
-            if (restored_selection >= 0 && TitleRmlScreenActive() != 0)
+            if (restored_selection >= 0)
             {
-                title_wrk.csr = restored_selection;
-                title_wrk.mode = TITLE_TITLE_SEL;
+                const bool modern = TitleRmlScreenActive() != 0;
+                const bool return_to_option = !modern && settings_from_mode_sel;
+                settings_from_mode_sel = false;
+                title_wrk.csr = modern ? restored_selection : (return_to_option ? 1 : 0);
+                title_wrk.mode = return_to_option ? TITLE_MODE_SEL : TITLE_TITLE_SEL;
                 break;
             }
         }
@@ -687,10 +707,6 @@ void TitleCtrl()
         title_wrk.csr = TitleRmlScreenActive() != 0 ? 0 : 1;
         title_wrk.mode = TITLE_TITLE_SEL;
     case TITLE_TITLE_SEL:
-#ifdef MIKUPAN_VITA_UPDATER
-        if (!exit_prompt_open)
-            VitaUpdaterTitleFrame();
-#endif
         if (L1_PRESSED() >= 1 && R1_PRESSED()  >= 1)
         {
             ttl_dsp.mode = 0;
@@ -1188,6 +1204,11 @@ void TitleCtrl()
         ModeSlctLoop();
     break;
     }
+
+#ifdef MIKUPAN_VITA_UPDATER
+    if (TitleCanPromptForUpdate(previous_mode, title_cnt))
+        VitaUpdaterTitleFrame();
+#endif
 
     if (ttl_dsp.timer < 60*2)
     {
@@ -2474,12 +2495,7 @@ void TitleSelectModeYW(u_char pad_off, u_char alp_max)
         break;
         case TITLE_WAIT:
             SeStartFix(SE_CLIC, 0, 0x1000, 0x1000, 0);
-            ModeSlctInit(3, 5);
-
-            title_wrk.mode = 27;
-
-            OutGameModeChange(OUTGAME_MODE_MODESEL);
-            EAdpcmFadeOut(60);
+            TitleOpenSettingsMode();
         break;
         }
     }

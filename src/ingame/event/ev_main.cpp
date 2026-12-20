@@ -836,7 +836,7 @@ u_char EventOpenCtrl()
 
     for (i = 0; i <= 15; i++)
     {
-        if (ev_wrk.pos_req[i] != 0xFF && event_stts[ev_wrk.pos_req[i]] == 0 && EventOpenJudge(ev_wrk.pos_req[i]) != 0)
+        if (ev_wrk.pos_req[i] != 0xFF && ev_wrk.pos_req[i] < sizeof(event_stts) && event_stts[ev_wrk.pos_req[i]] == 0 && EventOpenJudge(ev_wrk.pos_req[i]) != 0)
         {
             ev_wrk.evt_no = ev_wrk.pos_req[i];
             ev_wrk.use_item = 0xFF;
@@ -1046,7 +1046,7 @@ int BattleEndEventOpenJudge(u_char ene_no)
             return 0;
         }
 
-        if (event_stts[ev_wrk.end_ev] != 0)
+        if (ev_wrk.end_ev >= sizeof(event_stts) || event_stts[ev_wrk.end_ev] != 0)
         {
             return 0;
         }
@@ -1083,8 +1083,9 @@ int PhotoEventOpenJudge(u_char pht_2d, u_char pht_furn)
     for (i = 0; i < 10; i++)
     {
         if (
-            event_stts[ev_wrk.pht_ev[i]] == 0 &&
             ev_wrk.pht_ev[i] != 0xff &&
+            ev_wrk.pht_ev[i] < sizeof(event_stts) &&
+            event_stts[ev_wrk.pht_ev[i]] == 0 &&
             EventOpenJudge(ev_wrk.pht_ev[i]) != 0
         ) {
             ev_wrk.evt_no = ev_wrk.pht_ev[i];

@@ -97,7 +97,7 @@ int FloatGhostAppearMain()
         }
 
         FloatGhostAppearPosSet(0xff, ene_wrk[EWRK_GHOST2].move_box.pos, ene_wrk[EWRK_GHOST2].move_box.rot);
-        ene_wrk[EWRK_GHOST2].dat_no = fgst_ap_no[0][ap_wrk.fgst_cnt % 20 + ingame_wrk.msn_no * 20];
+        ene_wrk[EWRK_GHOST2].dat_no = fgst_ap_no[ingame_wrk.msn_no][ap_wrk.fgst_cnt % 20];
         ene_wrk[EWRK_GHOST2].sta = 2;
         ene_wrk[EWRK_GHOST2].type = ET_FUYU;
         ap_wrk.fg_mode = FG_ENTRY;
@@ -116,7 +116,7 @@ int FloatGhostAppearMain()
         }
 
         FloatGhostAppearPosSet(type, ene_wrk[EWRK_GHOST2].move_box.pos, ene_wrk[EWRK_GHOST2].move_box.rot);
-        ene_wrk[EWRK_GHOST2].dat_no = fgst_ap_no[0][ap_wrk.fgst_cnt % 20 + ingame_wrk.msn_no * 20];
+        ene_wrk[EWRK_GHOST2].dat_no = fgst_ap_no[ingame_wrk.msn_no][ap_wrk.fgst_cnt % 20];
         ap_wrk.fg_mode = FG_ENTRY;
         ene_wrk[EWRK_GHOST2].sta = 2;
         ene_wrk[EWRK_GHOST2].type = ET_FUYU;
@@ -154,9 +154,19 @@ int FloatGhostAppearTypeSet(u_char fg_no, u_char wrk_no, u_char room)
 
     ret = 0;
 
+    if (wrk_no >= 2)
+    {
+        return 0;
+    }
+
     for (i = 0; i <= 2; i++)
     {
         ap_wrk.fg_pos[wrk_no][i] = -1;
+    }
+
+    if (fg_no == 0xff || ingame_wrk.msn_no >= 5)
+    {
+        return 0;
     }
 
     i = 0;
@@ -168,8 +178,11 @@ int FloatGhostAppearTypeSet(u_char fg_no, u_char wrk_no, u_char room)
             room == fg_ap_dat[ingame_wrk.msn_no][i].room_no
         )
         {
-            ap_wrk.fg_pos[wrk_no][ret] = i;
-            ret++;
+            if (ret < 3)
+            {
+                ap_wrk.fg_pos[wrk_no][ret] = i;
+                ret++;
+            }
         }
 
         i++;
@@ -182,6 +195,11 @@ int GetFloatGhostAppearPosType(u_char *type)
 {
     int i;
     int j;
+
+    if (ingame_wrk.msn_no >= 5)
+    {
+        return 0;
+    }
 
     for (i = 0; i < 2; i++)
     {
@@ -197,6 +215,11 @@ int GetFloatGhostAppearPosType(u_char *type)
             {
                 for (j = 0; j < 3; j++)
                 {
+                    if (ap_wrk.fg_pos[i][j] == 0xff)
+                    {
+                        continue;
+                    }
+
                     if (fg_ap_dat[ingame_wrk.msn_no][ap_wrk.fg_pos[i][j]].cmr_no == plyr_wrk.pr_info.camera_no)
                     {
                         *type = 0xff;
@@ -208,6 +231,11 @@ int GetFloatGhostAppearPosType(u_char *type)
             {
                 for (j = 0; j < 3; j++)
                 {
+                    if (ap_wrk.fg_pos[i][j] == 0xff)
+                    {
+                        continue;
+                    }
+
                     if (fg_ap_dat[ingame_wrk.msn_no][ap_wrk.fg_pos[i][j]].cmr_no == plyr_wrk.pr_info.camera_no)
                     {
                         *type = ap_wrk.fg_pos[i][j];

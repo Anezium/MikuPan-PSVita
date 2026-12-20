@@ -385,8 +385,13 @@ void DoorCtrlInit()
 
     addr_us += 1;
 
-    for (i = 0; i < ncd_num; i++, addr_us++)
+    for (i = 0; i < ncd_num && i < 50; i++, addr_us++)
     {
+        if (*addr_us >= 300)
+        {
+            continue;
+        }
+
         nc_door_wrk[i].stts = door_keep[*addr_us].stts;
         nc_door_wrk[i].type = 2;
         nc_door_wrk[i].door_id = *addr_us;
@@ -469,6 +474,8 @@ void DoorDataInit()
 
         dr_all = *dr_tbl++;
 
+        dr_no = dr_all;
+
         for (j = 0; j < dr_all; j++, dr_tbl++)
         {
             if (*dr_tbl == dr_id)
@@ -484,24 +491,19 @@ void DoorDataInit()
             return;
         }
 
-        while (FurnIsWrkUse(&furn_wrk[no_use_fw]) != 0)
+        while (no_use_fw < 60 && FurnIsWrkUse(&furn_wrk[no_use_fw]) != 0)
         {
             no_use_fw++;
-
-            if (no_use_fw > 250)
-            {
-                break;
-            }
         }
 
-        while (door_wrk[no_use_dw].use != FURN_USER_NOTHING)
+        while (no_use_dw < 20 && door_wrk[no_use_dw].use != FURN_USER_NOTHING)
         {
             no_use_dw++;
+        }
 
-            if (no_use_dw > 250)
-            {
-                break;
-            }
+        if (no_use_fw >= 60 || no_use_dw >= 20)
+        {
+            break;
         }
 
         addr_si = (int *)(map_wrk.dat_adr + MAP_DOOR_DAT * 4);
@@ -776,11 +778,19 @@ void LockAllDoorInNowRoom()
             continue;
         }
 
+        if (tmp_did >= 300)
+        {
+            continue;
+        }
+
         if ((door_keep[tmp_did].attr & 0x2000) == 0)
         {
             door_keep[tmp_did].attr |= 0x2000;
 
-            lock_did[lock_did_num++] = tmp_did;
+            if (lock_did_num < 20)
+            {
+                lock_did[lock_did_num++] = tmp_did;
+            }
 
             for (j = 0; j < 20; j++)
             {
@@ -1907,6 +1917,7 @@ static void DoorCtrlNoClose()
     DOOR_WRK *dwp;
     NON_CLOSE_DOOR_WRK *ncp;
     int i;
+    int j;
     u_short del_id;
 
     GetDoorTypeDatP(0);
@@ -2094,7 +2105,7 @@ static void DoorCtrlNoClose()
         break;
         }
 
-        for (i = 0, dwp = door_wrk; i < 20; i++, dwp++)
+        for (j = 0, dwp = door_wrk; j < 20; j++, dwp++)
         {
             if (dwp->door_id == ncp->door_id && dwp->stts != DOOR_STTS_NO_USE)
             {
@@ -2103,20 +2114,26 @@ static void DoorCtrlNoClose()
                     dwp->npos[0] = dwp->pos[0] + ncp->npos[0] * SgCosf(dwp->rot);
                     dwp->npos[2] = dwp->pos[2] - ncp->npos[0] * SgSinf(dwp->rot);
 
-                    furn_wrk[dwp->fwrk_no].pos[0] = dwp->npos[0];
-                    furn_wrk[dwp->fwrk_no].pos[2] = dwp->npos[2];
+                    if (dwp->fwrk_no < 60)
+                    {
+                        furn_wrk[dwp->fwrk_no].pos[0] = dwp->npos[0];
+                        furn_wrk[dwp->fwrk_no].pos[2] = dwp->npos[2];
+                    }
                 }
                 else
                 {
                     dwp->nrot = dwp->rot + ncp->nrot;
 
-                    furn_wrk[dwp->fwrk_no].rotate[0] = 0.0f;
-                    furn_wrk[dwp->fwrk_no].rot = dwp->nrot + PI;
+                    if (dwp->fwrk_no < 60)
+                    {
+                        furn_wrk[dwp->fwrk_no].rotate[0] = 0.0f;
+                        furn_wrk[dwp->fwrk_no].rot = dwp->nrot + PI;
 
-                    RotLimitChk(&furn_wrk[dwp->fwrk_no].rot);
+                        RotLimitChk(&furn_wrk[dwp->fwrk_no].rot);
 
-                    furn_wrk[dwp->fwrk_no].rotate[1] = furn_wrk[dwp->fwrk_no].rot;
-                    furn_wrk[dwp->fwrk_no].rotate[2] = 0.0f;
+                        furn_wrk[dwp->fwrk_no].rotate[1] = furn_wrk[dwp->fwrk_no].rot;
+                        furn_wrk[dwp->fwrk_no].rotate[2] = 0.0f;
+                    }
                 }
 
                 dwp->stts = ncp->stts;
@@ -2267,8 +2284,8 @@ int AreaReadCheck()
 {
     u_char *addr_uc;
     int i;
-    int dwrk_no;
-    u_char type;
+    int dwrk_no = -1;
+    u_char type = 0xff;
     u_char dr_num;
 
     area_read_wrk.rm_from = GetRoomIdFromRoomNo(MAP_ROOM_DAT, room_wrk.room_no);
@@ -2284,22 +2301,30 @@ int AreaReadCheck()
         dwrk_no = doj_square_mtn.dojs[1].dwrk_no;
     }
 
+    if (dwrk_no < 0 || dwrk_no >= 20)
+    {
+        return 0;
+    }
+
     addr_uc = GetDoorRoomConectDataP(area_read_wrk.rm_from);
 
-    dr_num = *addr_uc;
-
-    addr_uc += 2;
-
-    for (i = 0; i < dr_num; i++)
+    if (addr_uc != NULL)
     {
-        if (*(u_short *)addr_uc == door_wrk[dwrk_no].door_id)
+        dr_num = *addr_uc;
+
+        addr_uc += 2;
+
+        for (i = 0; i < dr_num; i++)
         {
-            area_read_wrk.rm_to = addr_uc[2];
+            if (*(u_short *)addr_uc == door_wrk[dwrk_no].door_id)
+            {
+                area_read_wrk.rm_to = addr_uc[2];
 
-            break;
+                break;
+            }
+
+            addr_uc += 4;
         }
-
-        addr_uc += 4;
     }
 
     if (IsDoorLoad(type) != 0)
@@ -3886,6 +3911,11 @@ void DoorDataRenewNext(u_char room_id)
 
     room_no = GetDataRoom(MAP_DOOR_DAT, room_id);
 
+    if (room_no == 0xff)
+    {
+        return;
+    }
+
     addr_si = (int *)(map_wrk.dat_adr + MAP_DOOR_DAT * 4);
     addr_si = (int *)MikuPan_GetHostPointer(*addr_si + BASE_ADDRESS);
     addr_si = (int *)MikuPan_GetHostPointer(addr_si[1] + BASE_ADDRESS);
@@ -3929,6 +3959,8 @@ void DoorDataRenewNext(u_char room_id)
             dr_all = *dr_tbl;
             dr_tbl++;
 
+            dr_no = dr_all;
+
             for (j = 0; j < dr_all; j++)
             {
                 if (*dr_tbl == dr_id)
@@ -3952,24 +3984,19 @@ void DoorDataRenewNext(u_char room_id)
             addr_si = (int *)MikuPan_GetHostPointer(addr_si[dr_no] + BASE_ADDRESS);
             addr_si = (int *)MikuPan_GetHostPointer(*addr_si + BASE_ADDRESS);
 
-            while (door_wrk[no_use_dw].use != FURN_USER_NOTHING)
+            while (no_use_dw < 20 && door_wrk[no_use_dw].use != FURN_USER_NOTHING)
             {
                 no_use_dw++;
-
-                if (no_use_dw > 250)
-                {
-                    break;
-                }
             }
 
-            while (FurnIsWrkUse(furn_wrk + no_use_fw) != 0)
+            while (no_use_fw < 60 && FurnIsWrkUse(furn_wrk + no_use_fw) != 0)
             {
                 no_use_fw++;
+            }
 
-                if (no_use_fw > 250)
-                {
-                    break;
-                }
+            if (no_use_dw >= 20 || no_use_fw >= 60)
+            {
+                break;
             }
 
             SetDoorWrk(no_use_dw, (u_int *)addr_si, dr_id, no_use_fw);
@@ -3989,8 +4016,18 @@ u_char GetNextRIdFromRNoDId(u_char room_no, u_short door_id)
     u_char dr_num;
     u_char room_id;
 
+    if (room_no == 0xff)
+    {
+        return 0xff;
+    }
+
     room_id = GetRoomIdFromRoomNo(MAP_ROOM_DAT, room_no);
     room_no = GetDataRoom(MAP_DOOR_DAT, room_id);
+
+    if (room_no == 0xff)
+    {
+        return 0xff;
+    }
 
     addr_si = (int *)(map_wrk.dat_adr + MAP_DOOR_DAT * 4);
     addr_si = (int *)MikuPan_GetHostPointer(*addr_si + BASE_ADDRESS);
@@ -4963,8 +5000,8 @@ void OneRoomLoadReq()
 {
     int i;
     int dr_num;
-    int dwrk_no;
-    int load_room;
+    int dwrk_no = -1;
+    int load_room = 0xff;
     u_char *addr_uc;
 
     for (i = 0; i < 60; i++)
@@ -4990,7 +5027,17 @@ void OneRoomLoadReq()
         dwrk_no = doj_square_mtn.dojs[1].dwrk_no;
     }
 
+    if (dwrk_no < 0 || dwrk_no >= 20)
+    {
+        return;
+    }
+
     addr_uc = GetDoorRoomConectDataP(area_read_wrk.rm_from);
+
+    if (addr_uc == NULL)
+    {
+        return;
+    }
 
     dr_num = *addr_uc;
     addr_uc += 2;
@@ -5005,6 +5052,11 @@ void OneRoomLoadReq()
         }
 
         addr_uc += 4;
+    }
+
+    if (load_room == 0xff)
+    {
+        return;
     }
 
     for (i = 0; i < 2; i++)

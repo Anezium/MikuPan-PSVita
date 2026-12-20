@@ -99,7 +99,7 @@ void MoveCtrl(MOVE_BOX *mb)
             mb->job_no = *(mb->comm_add).pu8++;
         }
 
-        if (mb->job_no > sizeof(CommJmpTbl) / sizeof(CommJmpTbl[0]))
+        if (mb->job_no >= sizeof(CommJmpTbl) / sizeof(CommJmpTbl[0]))
         {
             return;
         }
@@ -142,6 +142,11 @@ void EneBlinkCtrl(ENE_WRK *ew)
         if (ew->bpos_no == 0)
         {
             ew->bjob_no = *ew->bcomm_add.pu8++;
+        }
+
+        if (ew->bjob_no >= sizeof(BCommJmpTbl) / sizeof(BCommJmpTbl[0]))
+        {
+            return;
         }
 
         (*BCommJmpTbl[ew->bjob_no])(ew);
@@ -1621,7 +1626,7 @@ void EJob022(MOVE_BOX *mb)
 
         ene_wrk[no].sta |= 0x2000000;
 
-        fade[no] = ene_wrk[no].tr_rate / (float)mb->loop;
+        fade[no] = mb->loop != 0 ? ene_wrk[no].tr_rate / (float)mb->loop : 0.0f;
         rate[no] = ene_wrk[no].tr_rate;
 
         mb->wait_time = 1; mb->pos_no++;
@@ -2415,7 +2420,7 @@ void EJob040(MOVE_BOX *mb)
         time[no] = mb->comm_add.pu8[0] + (mb->comm_add.pu8[1] << 8); mb->comm_add.pu16++;
         max[no] = *mb->comm_add.pu8++;
 
-        up[no][0] = max[no] / (float)time[no];
+        up[no][0] = time[no] != 0 ? max[no] / (float)time[no] : 0.0f;
         up[no][1] = 0.0f;
 
         ene_wrk[no].tr_rate = 0;
@@ -2457,7 +2462,7 @@ void EJob041(MOVE_BOX *mb)
             mb->wait_time = 0; mb->pos_no = 0; return;
         }
 
-        down[no][0] = ene_wrk[no].tr_rate / (float)time[no];
+        down[no][0] = time[no] != 0 ? ene_wrk[no].tr_rate / (float)time[no] : 0.0f;
         down[no][1] = ene_wrk[no].tr_rate;
         mb->pos_no++;
     case 1:
@@ -2650,7 +2655,7 @@ void EJob048(MOVE_BOX *mb)
     case 0:
         mb->loop = mb->comm_add.pu8[0] + (mb->comm_add.pu8[1] << 8); mb->comm_add.pu16++;
 
-        fade[no] = (float)ene_wrk[no].tr_rate / (float)mb->loop;
+        fade[no] = mb->loop != 0 ? (float)ene_wrk[no].tr_rate / (float)mb->loop : 0.0f;
         rate[no] = (float)ene_wrk[no].tr_rate;
 
         mb->pos_no++;
@@ -3147,7 +3152,10 @@ void EJob05F(MOVE_BOX *mb)
     tv[2] = GetDistV2(mb->pos, plyr_wrk.move_box.pos) + b;
     tv[3] = 0.0f;
 
-    tv[2] /= a;
+    if (a != 0)
+    {
+        tv[2] /= a;
+    }
 
     RotFvector(mb->rot, tv);
 
@@ -3799,15 +3807,18 @@ void BJob009(ENE_WRK *ew)
 
         l->parallel_num++;
 
-        l->parallel[l->parallel_num].direction[0] = 0.0f;
-        l->parallel[l->parallel_num].direction[1] = 0.0f;
-        l->parallel[l->parallel_num].direction[2] = 0.0f;
-        l->parallel[l->parallel_num].direction[3] = 0.0f;
+        if (l->parallel_num < 3)
+        {
+            l->parallel[l->parallel_num].direction[0] = 0.0f;
+            l->parallel[l->parallel_num].direction[1] = 0.0f;
+            l->parallel[l->parallel_num].direction[2] = 0.0f;
+            l->parallel[l->parallel_num].direction[3] = 0.0f;
 
-        l->parallel[l->parallel_num].diffuse[0] = diff;
-        l->parallel[l->parallel_num].diffuse[1] = diff;
-        l->parallel[l->parallel_num].diffuse[2] = diff;
-        l->parallel[l->parallel_num].diffuse[3] = 255.0f;
+            l->parallel[l->parallel_num].diffuse[0] = diff;
+            l->parallel[l->parallel_num].diffuse[1] = diff;
+            l->parallel[l->parallel_num].diffuse[2] = diff;
+            l->parallel[l->parallel_num].diffuse[3] = 255.0f;
+        }
     }
 
     ew->bwait_time = 0;
@@ -3853,7 +3864,7 @@ void BJob00A(ENE_WRK *ew)
 
         if (id == 0xff)
         {
-            if (room_wrk.mylight[i].point_num < 3)
+            if (room_wrk.mylight[i].point_num >= 0 && room_wrk.mylight[i].point_num < 3)
             {
                 id = room_wrk.mylight[i].point_num;
 
@@ -3863,7 +3874,7 @@ void BJob00A(ENE_WRK *ew)
             }
         }
 
-        if (id != 0xff)
+        if (id < 3)
         {
             p = &room_wrk.mylight[i].point[id];
 
@@ -3885,7 +3896,7 @@ void BJob00A(ENE_WRK *ew)
 
     if (id == 0xff)
     {
-        if (ew->mylight.point_num < 3)
+        if (ew->mylight.point_num >= 0 && ew->mylight.point_num < 3)
         {
             id = ew->mylight.point_num;
 
@@ -3895,7 +3906,7 @@ void BJob00A(ENE_WRK *ew)
         }
     }
 
-    if (id != 0xff)
+    if (id < 3)
     {
         p = &ew->mylight.point[id];
 
@@ -3978,7 +3989,7 @@ void BJob00B(ENE_WRK *ew)
 
     if (id == 0xff)
     {
-        if (ew->mylight.spot_num < 3)
+        if (ew->mylight.spot_num >= 0 && ew->mylight.spot_num < 3)
         {
             id = (u_char)(ew->mylight).spot_num;
             ew->slight_svo = id;
@@ -3986,7 +3997,7 @@ void BJob00B(ENE_WRK *ew)
         }
     }
 
-    if (id != 0xff)
+    if (id < 3)
     {
         s = &ew->mylight.spot[id];
 
@@ -4081,7 +4092,7 @@ void BJob012(ENE_WRK *ew)
     switch(ew->bpos_no)
     {
     case 0:
-        if (ew->tr_time == 0)
+        if (ew->tr_time < 2)
         {
             ew->tr_rate = ew->tr_max;
             ew->bwait_time = 0;
@@ -4141,6 +4152,15 @@ void BJob012(ENE_WRK *ew)
     break;
     case 2:
             ew->bloop = ew->tr_time;
+
+            if (ew->tr_time == 0)
+            {
+                ew->tr_rate = 0;
+                ew->bwait_time = 0;
+                ew->bpos_no = 0;
+
+                return;
+            }
 
             r_adj[n] = -((float)ew->tr_max / ew->tr_time);
 

@@ -543,7 +543,7 @@ char mcCheckRootList()
         mc_ctrl.album.sta[i] = 0xff;
     }
 
-    for (i = 0; i < mc_ctrl.dir.file_num; i++)
+    for (i = 0; i < mc_ctrl.dir.file_num && file_num < 5; i++)
     {
         if (strindex((char *)mc_ctrl.dir.table[i].EntryName, KEYCODE PRODUCT_CODE "albm") >= 0)
         {
@@ -554,7 +554,18 @@ char mcCheckRootList()
                 j++;
             }
 
-            mc_ctrl.album.file_no[file_num] = mc_ctrl.dir.table[i].EntryName[j-1] - '0';
+            if (j == 0)
+            {
+                continue;
+            }
+
+            const unsigned char digit = mc_ctrl.dir.table[i].EntryName[j - 1];
+            if (digit < '0' || digit > '4')
+            {
+                continue;
+            }
+
+            mc_ctrl.album.file_no[file_num] = digit - '0';
 
             file_num++;
         }
@@ -925,9 +936,12 @@ char mcGetAlbumNo()
     u_int i;
     char flg[5] = { 0, 0, 0, 0, 0 };
 
-    for (i = 0; i < mc_ctrl.album.file_num; i++)
+    for (i = 0; i < mc_ctrl.album.file_num && i < 5; i++)
     {
-        flg[mc_ctrl.album.file_no[i]] = 1;
+        if (mc_ctrl.album.file_no[i] < 5)
+        {
+            flg[mc_ctrl.album.file_no[i]] = 1;
+        }
     }
 
     for (i = 0; i < 5; i++)
@@ -948,7 +962,7 @@ void mcSetIconSys(sceMcIconSys *pSys)
 
     *pSys = {};
 
-    memcpy(pSys->Head, "PS2D", sizeof(pSys->Head)+1);
+    memcpy(pSys->Head, "PS2D", sizeof(pSys->Head));
 
 #ifdef BUILD_EU_VERSION
     pSys->OffsLF = 22;

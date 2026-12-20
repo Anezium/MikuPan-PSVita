@@ -38,7 +38,20 @@ FSPE_LIGHT_ANM* SetRandLightAnimEach(FSPE_LIGHT_ANM **ap)
         num++;
     }
 
+    if (num <= 0)
+    {
+        return NULL;
+    }
+
     i = (MikuPan_Rand() / (float)MikuPan_RAND_MAX) * num;
+    if (i < 0)
+    {
+        i = 0;
+    }
+    else if (i >= num)
+    {
+        i = num - 1;
+    }
 
     return ap[i];
 }
@@ -46,6 +59,7 @@ FSPE_LIGHT_ANM* SetRandLightAnimEach(FSPE_LIGHT_ANM **ap)
 void SetRandLightAnim(FSPE_LIGHT_WRK *lw)
 {
     int num;
+    int idx;
     FSPE_LIGHT_ANM **temp;
     FSPE_LIGHT_ANM **save;
 
@@ -59,9 +73,23 @@ void SetRandLightAnim(FSPE_LIGHT_WRK *lw)
         num++;
     }
 
-    num = (MikuPan_Rand() / (float)MikuPan_RAND_MAX) * num;
+    if (num <= 0)
+    {
+        lw->ap_in = NULL;
+        return;
+    }
 
-    lw->ap_in = (FSPE_LIGHT_ANM *)save[num];
+    idx = (MikuPan_Rand() / (float)MikuPan_RAND_MAX) * num;
+    if (idx < 0)
+    {
+        idx = 0;
+    }
+    else if (idx >= num)
+    {
+        idx = num - 1;
+    }
+
+    lw->ap_in = (FSPE_LIGHT_ANM *)save[idx];
 }
 
 signed char GetOpenPointLightWrkID()
@@ -96,6 +124,11 @@ signed char GetVacantPLW()
 
 void DeletePointLight(signed char num)
 {
+    if (num < 0 || num >= 8)
+    {
+        return;
+    }
+
     point_light_wrk[num].state = 0;
 }
 
@@ -159,6 +192,11 @@ int SetPointLightPack(float *obj_pos, POINT_WRK *ppw, u_char start_num)
     u_char save_num;
     u_char registered_num;
     u_char lm_num;
+
+    if (room_wrk.disp_no[0] >= sizeof(able_to_light_tbl) / sizeof(able_to_light_tbl[0]))
+    {
+        return start_num;
+    }
 
     lm_num = able_to_light_tbl[room_wrk.disp_no[0]];
 

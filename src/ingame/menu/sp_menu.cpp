@@ -620,7 +620,7 @@ char SavePointMenuMain(u_char msn)
                     dsp_svp.load_side = 0;
 
 #ifdef BUILD_EU_VERSION
-                    sp_load_id = LoadReq(PL_SAVE_E_PK2, LOAD_ADDRESS_2);
+                    sp_load_id = LoadReqLanguage(PL_SAVE_E_PK2, LOAD_ADDRESS_2);
                     sp_load_id =
                         LoadReqLanguage(PL_ALBM_SAVE_E_PK2, LOAD_ADDRESS_3);
 #else

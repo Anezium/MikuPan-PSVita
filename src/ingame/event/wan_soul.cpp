@@ -56,9 +56,25 @@ sceVu0FVECTOR* SetFirstDestination(sceVu0FVECTOR *destination, sceVu0FVECTOR pos
     float dist;
     float dist2;
 
+    if (destination == NULL)
+    {
+        return NULL;
+    }
+
+    if (
+        (get_i(*destination, 0) == -1.0f && get_i(*destination, 1) == -1.0f && get_i(*destination, 2) == -1.0f) ||
+        (get_i(*destination, 0) == 0.0f && get_i(*destination, 1) == 0.0f && get_i(*destination, 2) == 0.0f)
+    )
+    {
+        return destination;
+    }
+
     dist = GetDistV(*destination++, pos);
 
-    while (get_i(*destination, 0) != 0.0f || get_i(*destination, 1) != 0.0f || get_i(*destination, 2) != 0.0f)
+    while (
+        (get_i(*destination, 0) != -1.0f || get_i(*destination, 1) != -1.0f || get_i(*destination, 2) != -1.0f) &&
+        (get_i(*destination, 0) != 0.0f || get_i(*destination, 1) != 0.0f || get_i(*destination, 2) != 0.0f)
+    )
     {
         dist2 = GetDistV(*destination++, pos);
 

@@ -155,6 +155,11 @@ int SetAreaLoadRoom(u_char mode, u_char area_no)
         area_read_wrk.room[i] = 0xff;
     }
 
+    if (area_no >= 11)
+    {
+        return 0;
+    }
+
     count = 0;
 
     for (i = 0; i < 6; i++)
@@ -263,8 +268,6 @@ void AreaRoomAllLoadInit()
 
 int AreaRoomAllLoad(u_char area_no)
 {
-    int i;
-
     if (area_read_wrk.load_mode != 0)
     {
         if (RoomMdlLoadWait() == 0)
@@ -274,7 +277,7 @@ int AreaRoomAllLoad(u_char area_no)
 
         area_read_wrk.load_mode = 0;
     }
-    else if (area_read_wrk.load_count >= 6 || area_dat[area_no][area_read_wrk.load_count] == 0xff)
+    else if (area_no >= 11 || area_read_wrk.load_count >= 6 || area_dat[area_no][area_read_wrk.load_count] == 0xff)
     {
         area_read_wrk.load_mode = 0;
         area_read_wrk.load_count = 0;
@@ -285,7 +288,7 @@ int AreaRoomAllLoad(u_char area_no)
     {
         RoomMdlLoadReq(NULL, area_read_wrk.load_count, ingame_wrk.msn_no, area_dat[area_no][area_read_wrk.load_count], 0);
 
-        area_wrk.room[i] = area_dat[area_no][area_read_wrk.load_count];
+        area_wrk.room[area_read_wrk.load_count] = area_dat[area_no][area_read_wrk.load_count];
 
         area_read_wrk.load_mode = 1;
         area_read_wrk.load_count++;

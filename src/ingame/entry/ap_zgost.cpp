@@ -229,14 +229,14 @@ void ZeroHourDataBackUp()
                     zh_wrk.zh_mmt_bak[0] = mld->tmp_no;
                     zh_wrk.zh_mot_bak[0] = mld->file_no - TYPE_9_MDL_FILE_NO_OFFSET;
 
-                    motReleaseAniMdlBuf(zh_wrk.zh_mot_bak[0], (u_int *)ANIM_MODEL_TYPE_9_ADDRESS_0);
+                    motReleaseAniMdlBuf(zh_wrk.zh_mot_bak[0], (u_int *)MikuPan_GetHostPointer(ANIM_MODEL_TYPE_9_ADDRESS_0));
                 }
                 else if (mld->addr == ANIM_MODEL_TYPE_9_ADDRESS_1)
                 {
                     zh_wrk.zh_mmt_bak[1] = mld->tmp_no;
                     zh_wrk.zh_mot_bak[1] = mld->file_no - TYPE_9_MDL_FILE_NO_OFFSET;
 
-                    motReleaseAniMdlBuf(zh_wrk.zh_mot_bak[1], (u_int *)ANIM_MODEL_TYPE_9_ADDRESS_1);
+                    motReleaseAniMdlBuf(zh_wrk.zh_mot_bak[1], (u_int *)MikuPan_GetHostPointer(ANIM_MODEL_TYPE_9_ADDRESS_1));
                 }
             }
         }
@@ -327,7 +327,7 @@ void ZeroHourAfterPosReset()
 
 void ZeroHourOutReq()
 {
-    motReleaseAniMdlBuf(A040_MAGATOKI, (u_int *)ANIM_MODEL_TYPE_9_ADDRESS_0);
+    motReleaseAniMdlBuf(A040_MAGATOKI, (u_int *)MikuPan_GetHostPointer(ANIM_MODEL_TYPE_9_ADDRESS_0));
 
     ap_wrk.zh_efct = 0;
 

@@ -17,7 +17,7 @@
 
 #define KEYCODE "BA"
 // Vita must scan the same album prefix that mc_exec.cpp writes.
-#ifdef MIKUPAN_SINGLE_REGION_EU
+#ifdef BUILD_EU_VERSION
 #define PRODUCT_CODE "SLES-50821"
 #else
 #define PRODUCT_CODE "SLUS-20388"

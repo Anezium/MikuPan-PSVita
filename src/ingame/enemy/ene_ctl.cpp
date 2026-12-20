@@ -664,9 +664,12 @@ int EneWrkReleaseChk(ENE_WRK *ew)
             ResetEffects(ew->pdf2);
         }
 
-        if (ew->plight_svm != NULL)
+        for (int light_i = 0; light_i < 2; light_i++)
         {
-            room_wrk.mylight[0].point_num -= 1;
+            if (ew->plight_svm[light_i] != 0xff && room_wrk.mylight[light_i].point_num > 0)
+            {
+                room_wrk.mylight[light_i].point_num -= 1;
+            }
         }
 
         EneSeOmenChk(ew, 0);
@@ -1436,7 +1439,7 @@ u_char EneTrtryChk(ENE_WRK *ew, u_char room_no)
 
     if (ew->type == 1)
     {
-        if (ap_wrk.room_fg[plyr_wrk.pr_info.room_no] == 0)
+        if (plyr_wrk.pr_info.room_no >= 42 || ap_wrk.room_fg[plyr_wrk.pr_info.room_no] == 0)
         {
             return 0;
         }
@@ -1490,7 +1493,7 @@ void EneLightCtrl(ENE_WRK *ew)
     {
         id = ew->plight_svm[i];
 
-        if (id != 0xff)
+        if (id < 3)
         {
             p = &room_wrk.mylight[i].point[id];
 
@@ -1511,7 +1514,7 @@ void EneLightCtrl(ENE_WRK *ew)
 
     id = ew->plight_svo;
 
-    if (id != 0xff)
+    if (id < 3)
     {
         p = &ew->mylight.point[id];
 
@@ -1533,7 +1536,7 @@ void EneLightCtrl(ENE_WRK *ew)
     {
         id = ew->slight_svm[i];
 
-        if (id != 0xff)
+        if (id < 3)
         {
             s= &room_wrk.mylight[i].spot[id];
 
@@ -1554,7 +1557,7 @@ void EneLightCtrl(ENE_WRK *ew)
 
     id = ew->slight_svo;
 
-    if (id != 0xff)
+    if (id < 3)
     {
         s = &ew->mylight.spot[id];
 

@@ -1867,10 +1867,10 @@ void SetCamPos5(SgCAMERA *tc, MAP_CAM_INFO *mci)
 /// Used for point motion bounds checks
 float GetMCLocalPosPer(u_short cn, u_char kind, u_char id)
 {
-    u_short xmin;
-    u_short xmax;
-    u_short zmin;
-    u_short zmax;
+    u_short xmin = 0;
+    u_short xmax = 0;
+    u_short zmin = 0;
+    u_short zmax = 0;
     u_char kind_tbl[4] = {MAP_CAMERA, MAP_CAMERA_B, MAP_CAMERA_D, MAP_CAMERA_T};
     static float min;
     static float max;
@@ -1885,12 +1885,24 @@ float GetMCLocalPosPer(u_short cn, u_char kind, u_char id)
         return 0.0f;
     }
 
+    if (kind >= 4)
+    {
+        return 0.0f;
+    }
+
     if (cn != req_cam_no_save || kind != req_cam_kind_save)
     {
+        if (MapCameraCdivideAB(cn, &xmin, &xmax, &zmin, &zmax, kind_tbl[kind]) != 1)
+        {
+            min = 0.0f;
+            max = 0.0f;
+            req_cam_no_save = 0xFFFF;
+            req_cam_kind_save = 0xFF;
+            return 0.0f;
+        }
+
         req_cam_no_save = cn;
         req_cam_kind_save = kind;
-
-        MapCameraCdivideAB(cn, &xmin, &xmax, &zmin, &zmax, kind_tbl[kind]);
 
         if (id == 0)
         {
@@ -1902,6 +1914,11 @@ float GetMCLocalPosPer(u_short cn, u_char kind, u_char id)
             min = zmin;
             max = zmax;
         }
+    }
+
+    if (max == min)
+    {
+        return 0.0f;
     }
 
     if (id == 0)

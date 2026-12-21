@@ -2,6 +2,12 @@
 
 **v2.0.0 · EU only · `PZEROEU01`**
 
+<p>
+  <a href="https://ko-fi.com/anezium" target="_blank">
+    <img height="36" style="border:0px;height:36px;" src="https://storage.ko-fi.com/cdn/kofi4.png?v=6" border="0" alt="Buy Me a Coffee at ko-fi.com" />
+  </a>
+</p>
+
 Explore Himuro Mansion with the Camera Obscura. This unofficial port by
 [Anezium](https://github.com/Anezium) runs natively on PS Vita at **960 × 544**.
 It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) (`v1.0.0+`,

@@ -1,6 +1,6 @@
 # Project Zero (Fatal Frame) for PS Vita
 
-**v2.0.0 · EU only · `PZEROEU01`**
+**v2.1.0 · EU only · `PZEROEU01`**
 
 <p>
   <a href="https://ko-fi.com/anezium" target="_blank">
@@ -14,7 +14,7 @@ It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) (`v1.0.0+`,
 `5a11cd66`) and [Himuro](https://github.com/Mikompilation/Himuro) by the
 Mikompilation team.
 
-[Download v2.0.0](https://github.com/Anezium/MikuPan-PSVita/releases/tag/v2.0.0) · [Changelog](https://github.com/Anezium/MikuPan-PSVita/blob/v2.0.0/CHANGELOG.md) · [Install](#installation--updating) · [Japanese audio & text](#japanese-voices-movies--text) · [Controls](#controls) · [Performance & limitations](#what-to-expect-performance--limitations) · [Technical overview](#technical-overview)
+[Download v2.1.0](https://github.com/Anezium/MikuPan-PSVita/releases/tag/v2.1.0) · [Changelog](https://github.com/Anezium/MikuPan-PSVita/blob/v2.1.0/CHANGELOG.md) · [Install](#installation--updating) · [Japanese audio & text](#japanese-voices-movies--text) · [Controls](#controls) · [Performance & limitations](#what-to-expect-performance--limitations) · [Technical overview](#technical-overview)
 
 <p>
   <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png" alt="A spirit caught in the blue ring of the Camera Obscura"></a>
@@ -27,7 +27,20 @@ Mikompilation team.
 
 ---
 
-## What’s new in v2.0.0
+## What’s new in v2.1.0
+
+- **Miku's Xbox costumes.** Import nine costumes from your own European Xbox
+  copy, among them three kimonos with a paper lantern, the China dress, and
+  the Japanese school uniform ([how to](#xbox-costumes)).
+- **Cheats.** **Settings → Special** now has one-shot ghosts, infinite health,
+  infinite film, a costume picker, an item refill, and all camera upgrades
+  ([details](#cheats)).
+- **Finer film grain.** The grain is again made of three fading layers of
+  small grains, like on the PS2, in place of large, frozen blocks.
+- **Undistorted photo effect.** Taking a photo no longer squeezes the negative
+  image or leaves bands at the sides of the screen.
+
+### Since v2.0.0
 
 - **Full MikuPan `v1.0.0+` visual & gameplay parity.** Brings upstream
   flashlight starbursts and halos, ghost glow/trails/fade-out effects, depth
@@ -48,7 +61,7 @@ Mikompilation team.
 - **Vita-native extras.** Gyro viewfinder aiming, numbered door puzzle overlay,
   PNG album photo export, borderless `ad0` LiveArea, and an in-game PlayStation
   auto-updater (**Settings → Special → Check for Updates**,
-  [updater guide](https://github.com/Anezium/MikuPan-PSVita/blob/v2.0.0/docs/VITA-UPDATER.md)).
+  [updater guide](https://github.com/Anezium/MikuPan-PSVita/blob/v2.1.0/docs/VITA-UPDATER.md)).
 
 ## Installation & updating
 
@@ -56,19 +69,19 @@ The Vita port supports only the European PS2 edition of **Project Zero**
 (`SLES-50821`). Use your own disc to prepare the data for `PZEROEU01`.
 Allow **5 GB** on the Vita, or **7 GB** with the optional Japanese pack.
 
-> **Already playing `v1.1.0`–`v1.2.1 Beta`?** Back up `ux0:data/MikuPan/` with
+> **Already playing `v1.1.0`–`v2.0.0`?** Back up `ux0:data/MikuPan/` with
 > your saves, album, and settings, then update directly from the title screen
 > via the **in-game PlayStation auto-updater** (or install the new VPK over your
 > existing `PZEROEU01` bubble with VitaShell). Your EU data, saves, settings,
 > and existing `JapaneseText.bin` stay untouched. *(If you are on `v1.00 Beta`,
 > install the VPK once over your existing bubble with VitaShell.)*
 
-1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.0.0/Project-Zero-EU-25th.vpk)
-   for the Vita and [VitaDataKit-EU-v2.0.0.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.0.0/VitaDataKit-EU-v2.0.0.zip)
-   for your computer. The [installation guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.0.0/INSTALL.md)
+1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.1.0/Project-Zero-EU-25th.vpk)
+   for the Vita and [VitaDataKit-EU-v2.1.0.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.1.0/VitaDataKit-EU-v2.1.0.zip)
+   for your computer. The [installation guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.1.0/INSTALL.md)
    is available in English and French. *(The VPK keeps the filename
    `Project-Zero-EU-25th.vpk` so the built-in auto-updater in `v1.1.0`–`v1.2.1`
-   can find and install `v2.0.0` automatically.)*
+   can find and install `v2.1.0` automatically.)*
 2. Extract the kit and install Python 3.10 or later. A texture tool is included
    for Windows x64. On macOS or Linux, install CMake 3.20+ and a C++17
    compiler and use `python3` in place of `py -3`.
@@ -205,7 +218,7 @@ flat for a moment).
 
 ## Reporting a problem
 
-Include the game version (`v2.0.0`), night, room, language, Japanese audio/text
+Include the game version (`v2.1.0`), night, room, language, Japanese audio/text
 settings, frame rate mode, 3D resolution, and what happened. Attach
 `ux0:data/MikuPan/logs/boot.log` if available (do not share game data or disc
 images).
@@ -298,7 +311,7 @@ Measured on retail PS Vita (`444 / 222 / 222 / 166 MHz`, native `960 × 544`,
 | **Battle Stage 14 (`R023_IKESU`) heavy combat** | 60 FPS Exp | **~36.6 FPS** | `15.8 ms` | Heaviest multi-light combat room (`4` copies/f, `167` draws/f) |
 | **Host CI & Release Gates** | Automated | **52/52 suites PASS** | — | ASan/UBSan host suites, offline updater/rollback (85 cases), GXM `VPCK` shader audit, ELF/VELF/VPK gates |
 
-See [docs/V30-PERFORMANCE.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.0.0/docs/V30-PERFORMANCE.md)
+See [docs/V30-PERFORMANCE.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.1.0/docs/V30-PERFORMANCE.md)
 for full round-by-round profiling history.
 
 ### Technical limitations & platform trade-offs
@@ -319,18 +332,18 @@ for full round-by-round profiling history.
   CDRAM / 256 MiB user RAM limits.
 - **Updater asset & transition policy:** The release VPK must stay named
   `Project-Zero-EU-25th.vpk` with the 102-file inventory (`60` packaged + `11`
-  embedded shaders) and a 3-part release tag (`v2.0.0`) so shipped
+  embedded shaders) and a 3-part release tag (`v2.1.0`) so shipped
   `v1.1.0`–`v1.2.1 Beta` clients can auto-update cleanly. The temporary
   embedded `JapaneseText.bin` installer (`01.21`–`01.23`) is retired in `02.00`;
   existing files on `ux0:` are preserved and fresh installs use `VitaDataKit`.
 
 ### Source, rebuild & credits
 
-[Download the matching source (`Project-Zero-EU-v2.0.0-Source.zip`)](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.0.0/Project-Zero-EU-v2.0.0-Source.zip)
-or [browse the release tag (`v2.0.0`)](https://github.com/Anezium/MikuPan-PSVita/tree/v2.0.0).
-The archive contains the Vita and engine sources, [REBUILD.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.0.0/REBUILD.md),
-[CHANGELOG.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.0.0/CHANGELOG.md),
-and the hardware profiling notes in [docs/V30-PERFORMANCE.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.0.0/docs/V30-PERFORMANCE.md).
+[Download the matching source (`Project-Zero-EU-v2.1.0-Source.zip`)](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.1.0/Project-Zero-EU-v2.1.0-Source.zip)
+or [browse the release tag (`v2.1.0`)](https://github.com/Anezium/MikuPan-PSVita/tree/v2.1.0).
+The archive contains the Vita and engine sources, [REBUILD.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.1.0/REBUILD.md),
+[CHANGELOG.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.1.0/CHANGELOG.md),
+and the hardware profiling notes in [docs/V30-PERFORMANCE.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.1.0/docs/V30-PERFORMANCE.md).
 
 Thanks to **Mikompilation** for [Himuro](https://github.com/Mikompilation/Himuro),
 the matching PS2 decompilation, and [MikuPan](https://github.com/Mikompilation/MikuPan),

@@ -2,6 +2,26 @@
 
 All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) are documented here.
 
+## v2.1.0 (`APP_VER 02.10`)
+
+### Player highlights
+
+- **Xbox costumes:** Import nine of Miku's costumes from your own European Xbox copy with **Settings → Special → Xbox Costumes**: three kimonos with a paper lantern, the China dress, the Japanese school uniform, and the Xbox versions of the normal and special outfits. The README has a step-by-step guide. No Xbox files are included.
+- **Cheats (`Settings → Special`):** One-Shot Ghosts, Infinite Health, and Infinite Film (off again at each start), Miku's Costume without unlocking it, and Refill Items and Camera Upgrades for the story being played, after a confirmation.
+- **Film grain:** Fine, moving grain made of three fading layers like on the PS2, in place of large, frozen blocks.
+- **Photo effect:** The negative image shown when taking a photo fills the screen, no longer squeezed between two bands.
+
+### Technical details
+
+- **Grain:** The three cross-fading PS2 noise layers are combined into one texture, so the GPU cost stays the same, with grains one whole scene pixel wide.
+- **Photo review:** The negative covers the whole scene and no longer samples a wide capture through the 4:3 content rectangle. The fade-out starts from the actual review frame.
+- **Xbox costumes:** Port of MikuPan `4178fa1c` by wagrenier. The import runs on an SDL thread, because `std::thread` cannot start in the Vita build. Costume textures are uploaded behind the loading screen, and their memory is given back.
+
+### Upgrade notes
+
+- **Updating from `v1.1.0` or later:** Update from the title screen with the in-game updater. Saves, albums, settings, and `JapaneseText.bin` are kept.
+- **Updating from `v1.00 Beta`:** Install `Project-Zero-EU-25th.vpk` once over your existing `PZEROEU01` bubble with VitaShell.
+
 ## v2.0.0 (`APP_VER 02.00`)
 
 ### Player highlights

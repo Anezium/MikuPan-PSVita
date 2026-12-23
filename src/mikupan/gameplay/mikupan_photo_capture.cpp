@@ -717,6 +717,12 @@ void MikuPan_RenderPhotoNegativeInFrame(void)
     MikuPan_RenderPhotoNegativePreviewOverlayForFrame();
 }
 
+int MikuPan_RenderPhotoFrameFade(u_char alpha)
+{
+    return MikuPan_RenderPhotoReviewFade(PHOTO_CAPTURE_X, PHOTO_CAPTURE_Y,
+                                         PHOTO_CAPTURE_W, PHOTO_CAPTURE_H, alpha);
+}
+
 int MikuPan_UsePhotoFrameOverlay(void)
 {
     return g_photo_capture_valid != 0 && g_photo_frame_overlay_active != 0;

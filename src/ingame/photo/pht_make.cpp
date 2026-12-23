@@ -1250,10 +1250,15 @@ void DispPhotoFrame00(int flag)
             ds.g = 0x80;
             ds.b = 0x80;
 
-            if (photo_fade)
-                DispSprDTextureInfo(&ds, photo_fade);
-            else
-                DispSprD(&ds);
+            // The copy above is a 640x224 image of the 4:3 area only. Fade
+            // the full review frame when the renderer still has it.
+            if (!MikuPan_RenderPhotoFrameFade(a))
+            {
+                if (photo_fade)
+                    DispSprDTextureInfo(&ds, photo_fade);
+                else
+                    DispSprD(&ds);
+            }
 
             if (cnt >= 20)
             {

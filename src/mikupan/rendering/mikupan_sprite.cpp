@@ -699,6 +699,10 @@ void MikuPan_RenderMovieSprite(MikuPan_Rect src, MikuPan_Rect dst, u_char r,
 }
 #endif
 
+// Replaces the texture named by the TEX0 of the film grain while
+// MikuPan_RenderScreenGrain draws.
+static unsigned int g_screen_grain_texture = 0;
+
 static void MikuPan_RenderSprite2DInternal(sceGsTex0 *tex, float *buffer,
                                            int depth_enabled,
                                            int depth_write,
@@ -726,7 +730,8 @@ static void MikuPan_RenderSprite2DInternal(sceGsTex0 *tex, float *buffer,
 
     if (MikuPan_IsLate2DOverlayQueueActive()
         && shader == SPRITE_SHADER
-        && nearest_sampler == 0)
+        && nearest_sampler == 0
+        && g_screen_grain_texture == 0)
     {
         if (!MikuPan_QueueLate2DTexturedOverlay(tex, buffer, depth_enabled,
                                                 depth_write, depth_func, blend_mode))
@@ -743,7 +748,15 @@ static void MikuPan_RenderSprite2DInternal(sceGsTex0 *tex, float *buffer,
     MikuPan_PipelineInfo* pipeline = MikuPan_GetPipelineInfo(UV4_COLOUR4_POSITION4);
 
     MikuPan_BindVAO(pipeline->vao);
-    MikuPan_SetTexture(tex);
+    if (g_screen_grain_texture != 0)
+    {
+        MikuPan_ActiveTextureCached(GL_TEXTURE0);
+        MikuPan_BindTexture2DCached(g_screen_grain_texture);
+    }
+    else
+    {
+        MikuPan_SetTexture(tex);
+    }
 
     const int soft = MikuPan_IsScreenDitherSoft(tex);
 #ifdef MIKUPAN_USE_GXM_BACKEND
@@ -985,6 +998,16 @@ void MikuPan_RenderSprite2DFilteredGSAlpha(sceGsTex0 *tex, float *buffer,
 {
     MikuPan_RenderSprite2DGSAlphaInternal(tex, buffer, 0, 0, GL_LEQUAL,
                                           nearest_sampler, gs_alpha);
+}
+
+void MikuPan_RenderScreenGrain(sceGsTex0 *tex, unsigned int texture_id,
+                               float *buffer, int nearest_sampler,
+                               u_long gs_alpha)
+{
+    g_screen_grain_texture = texture_id;
+    MikuPan_RenderSprite2DGSAlphaInternal(tex, buffer, 0, 0, GL_LEQUAL,
+                                          nearest_sampler, gs_alpha);
+    g_screen_grain_texture = 0;
 }
 
 void MikuPan_RenderSprite2DDepthStateFilteredGSAlpha(

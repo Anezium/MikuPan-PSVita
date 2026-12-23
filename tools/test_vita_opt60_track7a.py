@@ -80,10 +80,11 @@ class NativeEffects(unittest.TestCase):
         self.assertIn(".sw = 0,", section(preset, ".df =", ".ng ="))
         grain = section(screen, "void SubDither3(", "void SetDither3(")
         self.assertIn("de2.alpha = 0x48", section(grain, "case 2:", "case 3:"))
-        vita = section(grain, "#ifdef __vita__", "#else")
-        self.assertIn("3.0f * alp", vita)
-        self.assertEqual(vita.count("SetTexDirectS2("), 1)
-        self.assertEqual(section(screen, "void SubDither4(", "void SetDither4(").count("SetTexDirectS2("), 3)
+        for body in (grain, section(screen, "void SubDither4(", "void SetDither4(")):
+            # One combined layer on Vita, the three GS layers otherwise.
+            self.assertEqual(body.count("EffectScrDrawGrain("), 1)
+            self.assertEqual(body.count("SetTexDirectS2("), 3)
+            self.assertLess(body.index("EffectScrDrawGrain("), body.index("SetTexDirectS2("))
         self.assertIn("MIKUPAN_GS_ALPHA_ADDITIVE = 0x48",
                       (RENDER / "mikupan_gpu.h").read_text(encoding="utf-8"))
         sprite = (RENDER / "mikupan_sprite.cpp").read_text(encoding="utf-8")

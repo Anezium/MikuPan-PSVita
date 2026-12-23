@@ -341,71 +341,27 @@ void MikuPan_ConvertPs2HalfScreenCoordToNDCMaintainAspectRatio(float *p,float w,
     p[0]=x/w; p[1]=y/h;
 }
 float MikuPan_ConvertGsDepthToNDC(float z){return z;}
-int stage, override_id=-1, layers;
-float grain[3][48];
-int MikuPan_GetShaderOverride(){return override_id;}
+int stage;
 void SetTexDirectS2(int,SPRITE_DATA*,DRAW_ENV*,int){assert(false);}
-void MikuPan_ApplyScreenDitherPresentationScale(sceGsTex0*,float*,int n){assert(n==4&&stage++==0);}
 void MikuPan_ExpandScreenEffectQuadNoStretch(float*,int n){assert(n==4&&stage++==1);}
-int MikuPan_GetScreenDitherNearestSampler(sceGsTex0*,int s){return s;}
 void MikuPan_RenderSprite2DFilteredGSAlpha(sceGsTex0*,float *v,int s,int a){
-    assert(a==0x44&&stage++==2);memcpy(got,v,48*sizeof(float));
-    if(s){assert(layers<3);memcpy(grain[layers++],v,sizeof(grain[0]));}
-    stage=0;
+    assert(a==0x44&&!s&&stage++==2);memcpy(got,v,48*sizeof(float));
 }
 void MikuPan_RenderScreenCopyTriangles3DScreenPosGSAlpha(sceGsTex0*,float *p,int n,int pos,u_long blend){
     assert(n==6 && pos==1 && blend==0x48);memcpy(got,p,72*sizeof(float));
 }
 """
     code += section(screen, "static void EffectScrBuildQuad(", "\n#endif")
-    code += section(screen, "static bool EffectScrDrawGrain(", "\n#endif")
-    dither = section(screen, "void SubDither4(", "void SetDither4(")
-    code += """
-constexpr float PI=3.1415927f;
-void layers4(float cx,float cy,float cnf,float alp){
-    SPRITE_DATA sd{{7},0,0};
-    DRAW_ENV de;
-    layers=0; stage=0;
-""" + section(dither, "sd.clamp_u =", "if (stop_effects == 0)") + "}\n"
     fade = section(screen, "void SubFadeFrame(", "void SetFadeFrame(")
     code += """
+constexpr float PI=3.1415927f;
 constexpr int SCE_GS_PSMT4=20,SCE_GS_PSMT8=19;
 void fade_frame(SPRITE_DATA sd,int alp){
     DRAW_ENV de;
 """ + section(fade, "if ((sd.g_GsTex0.PSM", "\n#endif") + "assert(false); }\n"
     code += r"""
-void check_grain(){
+void check_feedback(){
     SPRITE_DATA s{{7},0,0};
-    DRAW_ENV de;
-    assert(!EffectScrDrawGrain(s,de));
-    for(int layer=0;layer<3;layer++){
-        int x=13*16+(layer==1?1024:0),y=-9908638*16+(layer==2?1024:0);
-        s.clamp_u=(unsigned(x+10240)<<16)|unsigned(x);
-        s.clamp_v=(unsigned(y+8192)<<16)|unsigned(y);
-        s.alpha=layer*37+1; stage=0;
-        assert(EffectScrDrawGrain(s,de)&&stage==0);
-        for(int i=0;i<4;i++){
-            const float *v=got+i*12;
-            assert(v[0]==((s.clamp_u>>(16*(i%2)))&65535)/2048.f);
-            assert(v[1]==((s.clamp_v>>(16*(i/2)))&65535)/2048.f);
-            assert(v[4]==1 && v[5]==1 && v[6]==1 && v[7]==s.alpha/128.f);
-            assert(v[8]==(s.pos_x+(i%2)*640)/960 && v[9]==(s.pos_y+(i/2)*448)/544);
-        }
-    }
-    // Compare the actual three blend submissions, including quantization
-    // to zero and the override case where transparent draws stay live.
-    for(override_id=-1;override_id<=0;override_id++) for(int angle=0;angle<360;angle++){
-        layers4(11,17,angle,24);
-        int n=0;
-        for(int j=0;j<3;j++){
-            int a=int((SgSinf(((angle+j*120)*PI)/180.f)+1.f)*24.f);
-            if(!a && override_id<0) continue;
-            const auto &v=grain[n++];
-            assert(v[0]==(11+64*(j==1))/128.f && v[1]==(17+64*(j==2))/128.f);
-            assert(v[7]==a/128.f);
-        }
-        assert(n==layers);
-    }
     for(int blur=0;blur<2;blur++) for(int wide=0;wide<2;wide++){
         s.pos_x=wide?-395.f:-320.5f; s.size_w=wide?790.f:640.f;
         stage=1;
@@ -485,7 +441,7 @@ int main(){
     memcpy(ref,small,sizeof(ref));
     MikuPan_RenderScreenCopyDeformGrid(nullptr,small,24,16);
     assert(MikuPan_MapFullDeformUV(ref,425) && !memcmp(got,ref,sizeof(ref)));
-    check_grain();
+    check_feedback();
     EffectDrawHalo({{7,0,0,6,5,0,0},48,32},12,22,121,221,.75f,0x48,255,128,3,44);
     for(int i=0;i<4;i++){
         float *p=got+i*12;

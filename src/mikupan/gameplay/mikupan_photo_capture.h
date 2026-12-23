@@ -39,6 +39,7 @@ void MikuPan_ClearPhotoFrameOverlay(void);
 void MikuPan_ResetPhotoFrameOverlay(void);
 void MikuPan_RenderPhotoPreviewInFrame(void);
 void MikuPan_RenderPhotoNegativeInFrame(void);
+int MikuPan_RenderPhotoFrameFade(u_char alpha);
 int MikuPan_UsePhotoFrameOverlay(void);
 void MikuPan_ActivatePhotoNegativeFromSetNegaFilter(int type, float y12,
                                                     float y22);

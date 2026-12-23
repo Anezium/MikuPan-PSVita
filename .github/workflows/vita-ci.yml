@@ -75,6 +75,7 @@ jobs:
             tools/test_japanese_text.py \
             tools/test_make_undub_pack.py \
             tools/vita_data/test_data.py \
+            tools/test_vita_grain.py \
             tools/test_vita_grid.py \
             tools/test_vita_items.py \
             tools/test_vita_japanese_seed.py \

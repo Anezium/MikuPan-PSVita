@@ -12,7 +12,10 @@
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_iostream.h>
+#include <SDL3/SDL_mutex.h>
+#include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_thread.h>
 
 #include <algorithm>
 #include <atomic>
@@ -20,9 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
-#include <mutex>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -453,7 +454,15 @@ bool Save(const std::string &relative, const Bytes &data, std::string &error)
         return false;
     }
     const std::string part = path + ".part";
-    if (!SDL_SaveFile(part.c_str(), data.data(), data.size())
+    const bool written = SDL_SaveFile(part.c_str(), data.data(), data.size());
+#ifdef __vita__
+    /// Renaming over an existing file fails there, and an import can be redone.
+    if (written)
+    {
+        SDL_RemovePath(path.c_str());
+    }
+#endif
+    if (!written
         || !SDL_RenamePath(part.c_str(), path.c_str()))
     {
         error = SDL_GetError();
@@ -504,9 +513,11 @@ Bytes MakeBundle(int index, const Bytes &model, const Bytes &accessories,
 
 /// The worker is detached: it is never waited for, so quitting mid-import
 /// just leaves a .part file behind.
+/// SDL's thread and lock, not the standard ones: in the Vita build starting a
+/// std::thread throws and std::mutex does not lock.
 struct Job
 {
-    std::mutex mutex;
+    SDL_Mutex *mutex = SDL_CreateMutex();
     std::atomic<bool> running{false};
     std::atomic<bool> finished{false};
     std::string status;   ///< guarded by mutex
@@ -515,19 +526,38 @@ struct Job
     int failed = 0;
     int without_accessories = 0;
     bool fatal = false;   ///< status already says what went wrong
+    /// The worker's log lines, guarded by mutex; the game thread writes them.
+    std::vector<std::pair<spdlog::level::level_enum, std::string>> log;
 };
 
 Job g_job;
 
+struct JobLock
+{
+    JobLock() { SDL_LockMutex(g_job.mutex); }
+    ~JobLock() { SDL_UnlockMutex(g_job.mutex); }
+    JobLock(const JobLock &) = delete;
+    JobLock &operator=(const JobLock &) = delete;
+};
+
+template <typename... Args>
+void JobLog(spdlog::level::level_enum level, spdlog::format_string_t<Args...> format,
+            Args &&...args)
+{
+    std::string line = spdlog::fmt_lib::format(format, std::forward<Args>(args)...);
+    const JobLock lock;
+    g_job.log.emplace_back(level, std::move(line));
+}
+
 void SetStatus(const std::string &text)
 {
-    std::lock_guard<std::mutex> lock(g_job.mutex);
+    const JobLock lock;
     g_job.status = text;
 }
 
 void FailJob(const std::string &text)
 {
-    std::lock_guard<std::mutex> lock(g_job.mutex);
+    const JobLock lock;
     g_job.fatal = true;
     g_job.status = text;
     g_job.finished = true;
@@ -579,8 +609,9 @@ bool ImportCostume(int index, const std::string &dir, std::string &why, bool &ac
         if (!MikuPanXboxConvert::ConvertAccessories(acs, kAccessoryInfo, acs_out, images,
                                                     acs_stats, acs_why))
         {
-            spdlog::info("Xbox costumes: {} not used ({}); the PS2 accessories stand in",
-                         acs_path, acs_why);
+            JobLog(spdlog::level::info,
+                   "Xbox costumes: {} not used ({}); the PS2 accessories stand in", acs_path,
+                   acs_why);
             acs_out.clear();
         }
     }
@@ -597,10 +628,11 @@ bool ImportCostume(int index, const std::string &dir, std::string &why, bool &ac
     {
         return false;
     }
-    spdlog::info("Xbox costumes: {} from {} and {}: {} SGDs, {} meshes in {} batches, "
-                 "{} images, {} bytes of model, {} of accessories",
-                 c.name, mpx_path, xpr_path, stats.sgds, stats.meshes, stats.batches,
-                 images.size(), model.size(), acs_out.size());
+    JobLog(spdlog::level::info,
+           "Xbox costumes: {} from {} and {}: {} SGDs, {} meshes in {} batches, "
+           "{} images, {} bytes of model, {} of accessories",
+           c.name, mpx_path, xpr_path, stats.sgds, stats.meshes, stats.batches,
+           images.size(), model.size(), acs_out.size());
     return true;
 }
 
@@ -610,12 +642,13 @@ void ImportThread(std::string chosen)
     const std::string dir = FindModelFolder(chosen);
     if (dir.empty())
     {
-        spdlog::warn("Xbox costumes: no folder of .mpx and .xpr files under {}", chosen);
+        JobLog(spdlog::level::warn,
+               "Xbox costumes: no folder of .mpx and .xpr files under {}", chosen);
         FailJob("That folder does not hold the Xbox game. Choose the one with "
                 "default.xbe in it.");
         return;
     }
-    spdlog::info("Xbox costumes: importing from {}", dir);
+    JobLog(spdlog::level::info, "Xbox costumes: importing from {}", dir);
 
     /// The morphs of the Xbox meshes: without them blinking and hand grips
     /// would pull at the wrong vertices, so nothing is imported.
@@ -626,7 +659,7 @@ void ImportThread(std::string chosen)
     Bytes anm;
     if (anm_path.empty() || !LoadFile(anm_path, anm) || !ValidAnm(anm))
     {
-        spdlog::warn("Xbox costumes: no Xbox m000_miku.anm beside {}", dir);
+        JobLog(spdlog::level::warn, "Xbox costumes: no Xbox m000_miku.anm beside {}", dir);
         FailJob("The game's animation file (3ddata/man/anm/m000_miku.anm) is "
                 "missing, so nothing was imported.");
         return;
@@ -634,7 +667,7 @@ void ImportThread(std::string chosen)
     std::string why;
     if (!Save(kAnmName, anm, why))
     {
-        spdlog::warn("Xbox costumes: cannot write {}: {}", kAnmName, why);
+        JobLog(spdlog::level::warn, "Xbox costumes: cannot write {}: {}", kAnmName, why);
         FailJob("The animation file could not be written: " + why);
         return;
     }
@@ -650,24 +683,32 @@ void ImportThread(std::string chosen)
         bool accessories = false;
         why.clear();
         const bool ok = ImportCostume(i, dir, why, accessories);
-        std::lock_guard<std::mutex> lock(g_job.mutex);
-        if (ok)
+        const bool missing = !ok && why == "missing";
+        if (missing)
         {
-            g_job.converted++;
-            g_job.without_accessories += accessories ? 0 : 1;
+            JobLog(spdlog::level::info, "Xbox costumes: {} is not in that copy",
+                   kCostumes[i].name);
         }
-        else if (why == "missing")
+        else if (!ok)
         {
-            spdlog::info("Xbox costumes: {} is not in that copy", kCostumes[i].name);
-            g_job.missing++;
+            JobLog(spdlog::level::warn, "Xbox costumes: {} failed: {}", kCostumes[i].name,
+                   why);
         }
-        else
-        {
-            spdlog::warn("Xbox costumes: {} failed: {}", kCostumes[i].name, why);
-            g_job.failed++;
-        }
+        const JobLock lock;
+        g_job.converted += ok ? 1 : 0;
+        g_job.without_accessories += ok && !accessories ? 1 : 0;
+        g_job.missing += missing ? 1 : 0;
+        g_job.failed += !ok && !missing ? 1 : 0;
     }
     g_job.finished = true;
+}
+
+int SDLCALL ImportEntry(void *data)
+{
+    std::string *const chosen = static_cast<std::string *>(data);
+    ImportThread(std::move(*chosen));
+    delete chosen;
+    return 0;
 }
 
 }// namespace
@@ -881,7 +922,12 @@ void MikuPan_XboxCostumePoll(void)
     g_generation++;
     Scan();
 
-    std::lock_guard<std::mutex> lock(g_job.mutex);
+    const JobLock lock;
+    for (const auto &[level, line] : g_job.log)
+    {
+        spdlog::log(level, "{}", line);
+    }
+    g_job.log.clear();
     if (g_job.fatal)
     {
         return; /// the worker's own message stands
@@ -930,7 +976,7 @@ bool StartImport(const std::string &folder)
         return false;
     }
     {
-        std::lock_guard<std::mutex> lock(g_job.mutex);
+        const JobLock lock;
         g_job.status.clear();
         g_job.converted = 0;
         g_job.missing = 0;
@@ -940,7 +986,23 @@ bool StartImport(const std::string &folder)
     }
     g_job.finished = false;
     g_job.running = true;
-    std::thread(ImportThread, folder).detach();
+
+    std::string *const chosen = new std::string(folder);
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER,
+                           (void *)ImportEntry);
+    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, chosen);
+    SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, "xbox-import");
+    SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, 512 * 1024);
+    SDL_Thread *const thread = SDL_CreateThreadWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (thread == nullptr)
+    {
+        delete chosen;
+        FailJob(std::string("The import could not start: ") + SDL_GetError());
+        return false;
+    }
+    SDL_DetachThread(thread);
     return true;
 }
 
@@ -951,7 +1013,7 @@ bool ImportRunning()
 
 std::string ImportStatus()
 {
-    std::lock_guard<std::mutex> lock(g_job.mutex);
+    const JobLock lock;
     return g_job.status;
 }
 

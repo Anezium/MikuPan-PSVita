@@ -113,6 +113,30 @@ together in `ux0:data/MikuPan/`.
   `ux0:data/MikuPan/JapaneseText.bin`; fresh `v2.0.0` installs generate it via
   `VitaDataKit` (or `Data-JP-Text.zip`).
 
+## Xbox costumes
+
+The Xbox version added costumes for Miku: a China dress, three kimonos, a school
+uniform (European disc only), and its own versions of Normal and Special 1–3. To
+wear them, use your own Xbox copy of the game:
+
+1. Copy the disc's `Media` folder into `ux0:data/MikuPan/xbox/`. Only
+   `Media/3ddata/man/mdl` and `Media/3ddata/man/anm` are needed.
+2. Choose **Settings → Special → Xbox Costumes → Import**.
+3. Pick a costume in the Story Mode menu, or in **Settings → Special → Miku's
+   Costume**.
+
+The kimonos carry a paper lantern when they come from the European disc; from
+the American one they keep the PS2 flashlight. Once the import is done, you can
+delete the copied `Media` folder.
+
+## Cheats
+
+**Settings → Special → Cheats** holds **One-Shot Ghosts**, **Infinite Health** and
+**Infinite Film** (all off again when the game closes), **Miku's Costume** (any
+costume without unlocking it, from the next chapter or save you load), and, while
+playing the story, **Refill Items** and **Camera Upgrades**. If you save after using
+those last two, the change stays in that save.
+
 ## Controls
 
 | Vita input | Action |

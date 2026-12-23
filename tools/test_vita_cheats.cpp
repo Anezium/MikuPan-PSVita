@@ -114,6 +114,11 @@ int main()
     ReqPlyrHPdown(250, 1);
     PlyrHPdwonCtrl();
     assert(plyr_wrk.hp == 98 && !game_over && MikuPanCheats::blocked_hits == 2);
+    // An attack that kills outright must not leave a single HP behind.
+    MOVE_BOX box{};
+    EJob06C(&box);
+    PlyrHPdwonCtrl();
+    assert(plyr_wrk.hp == 98 && !game_over && MikuPanCheats::blocked_hits == 3);
 
     // Empty film, cooldown and a missed shot must not award a kill.
     poss_item[1] = 0;
@@ -222,4 +227,9 @@ int main()
     ReqPlyrHPdown(250, 1);
     for (int i = 0; i < 49; ++i) PlyrHPdwonCtrl();
     assert(plyr_wrk.hp == 0 && game_over == 1);
+    plyr_wrk.sta = 0;
+    plyr_wrk.hp = 98;
+    hp_down_deg = 0;
+    EJob06C(&box);
+    assert(plyr_wrk.hp == 1 && hp_down_deg == 100);
 }

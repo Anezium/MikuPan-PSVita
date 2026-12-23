@@ -23,6 +23,8 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <exception>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
@@ -144,9 +146,17 @@ bool LoadFile(const std::string &path, Bytes &out)
         return false;
     }
     const uint8_t *bytes = static_cast<const uint8_t *>(data);
-    out.assign(bytes, bytes + size);
+    bool ok = true;
+    try
+    {
+        out.assign(bytes, bytes + size);
+    }
+    catch (const std::bad_alloc &)
+    {
+        ok = false;
+    }
     SDL_free(data);
-    return true;
+    return ok;
 }
 
 int64_t FileSize(const std::string &path)
@@ -706,7 +716,16 @@ void ImportThread(std::string chosen)
 int SDLCALL ImportEntry(void *data)
 {
     std::string *const chosen = static_cast<std::string *>(data);
-    ImportThread(std::move(*chosen));
+    /// An exception leaving this thread would close the game.
+    try
+    {
+        ImportThread(std::move(*chosen));
+    }
+    catch (const std::exception &)
+    {
+        FailJob("There is not enough free memory. Restart the game and import "
+                "from the title screen.");
+    }
     delete chosen;
     return 0;
 }

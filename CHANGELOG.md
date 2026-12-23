@@ -21,6 +21,7 @@ All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) 
 
 - **Updating from `v1.1.0` or later:** Update from the title screen with the in-game updater. Saves, albums, settings, and `JapaneseText.bin` are kept.
 - **Updating from `v1.00 Beta`:** Install `Project-Zero-EU-25th.vpk` once over your existing `PZEROEU01` bubble with VitaShell.
+- **Going back to `v2.0.0`:** First save with one of the PS2 costumes. `v2.0.0` cannot load a save made with an Xbox costume.
 
 ## v2.0.0 (`APP_VER 02.00`)
 

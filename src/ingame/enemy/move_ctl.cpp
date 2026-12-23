@@ -7,6 +7,7 @@
 #include "sce/libvu0.h"
 
 #include "main/glob.h"
+#include "mikupan/gameplay/mikupan_cheats.h"
 #include "mikupan/mikupan_config.h"
 #include "os/eeiop/eese.h"
 #include "os/eeiop/se_foot.h"
@@ -3613,7 +3614,9 @@ void EJob06B(MOVE_BOX *mb)
 
 void EJob06C(MOVE_BOX *mb)
 {
-    plyr_wrk.hp = 1;
+    // Infinite Health blocks the hit below, so do not leave its single HP.
+    if (!MikuPanCheats::assists.protect_hp)
+        plyr_wrk.hp = 1;
 
     ReqPlyrHPdown(100, 1);
 

@@ -16,6 +16,8 @@ def snippets(src):
     plyr = "ingame/plyr/plyr_ctl.cpp"
     yield block(plyr, "u_char charge_max_tbl[]", "float photo_dist_ratio[]")
     yield block(plyr, "void ReqPlyrHPdown(", "void PlyrSpotLightOnChk(")
+    yield "static void FinderEndSet() {}\n"
+    yield block("ingame/enemy/move_ctl.cpp", "void EJob06C(MOVE_BOX *mb)\n{", "void EJob06D(")
     yield block(plyr, "u_short PhotoDmgChkSub(ENE_WRK *ew)\n{", "void PhotoPointSet(")
     yield block(plyr, "u_short PhotoDmgChk()\n{", "u_short PhotoDmgChkSub(")
     yield block(plyr, "void PlyrPhotoChk()\n{", "void EneFrameHitChk(")

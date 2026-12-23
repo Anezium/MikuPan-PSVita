@@ -2,6 +2,7 @@
 #include "mikupan/ui/mikupan_rml_options.h"
 #include "mikupan/ui/mikupan_rml_save_load.h"
 
+#include "enums.h"
 #include "main/glob.h"
 #include "mikupan/ui/mikupan_ui.h"
 #include "mikupan/mikupan_config.h"
@@ -16,7 +17,7 @@
 #include "mikupan/mikupan_japanese_text.h"
 #include "mikupan/io/mikupan_finder_gyro.h"
 #include "mikupan/gameplay/mikupan_item_icon_hud.h"
-#include "mikupan/gameplay/mikupan_vita_qa.h"
+#include "mikupan/gameplay/mikupan_cheats.h"
 #include "mikupan/mikupan_i18n.h"
 #include "os/key_cnf.h"
 
@@ -178,9 +179,8 @@ struct Row
     /* The window and render size: the arrows move a pending choice, Enter
      * applies it and asks for it to be kept. */
     bool deferred = false;
-#ifdef MIKUPAN_VITA_QA
+    /* Not a stored setting: changing it leaves nothing to save. */
     bool session_only = false;
-#endif
     int pending = -1;
 
     /* Slider.  `neutral` puts a tick on the track where the setting sits by
@@ -1654,36 +1654,63 @@ Page GamePage(void)
     return page;
 }
 
-#ifdef MIKUPAN_VITA_QA
-void AddPlaytestRows(std::vector<Row>& rows)
+bool InStory(void)
 {
-    const bool fr = MikuPan_GetUiLanguage() == 1;
-    rows.push_back(Heading(fr ? "QA - Sauvegardes de test" : "QA - Separate test saves"));
+    return g_opt.in_game && ingame_wrk.game == INGAME_GAME_STORY;
+}
+
+void AddCheatRows(std::vector<Row>& rows)
+{
+    rows.push_back(Heading("Cheats"));
     auto add = [&rows](const char* label, const char* help, bool* flag) {
         Row row = Toggle(label, Fixed(help), [flag] { return *flag; },
                          [flag](bool enabled) { *flag = enabled; });
         row.session_only = true;
         rows.push_back(std::move(row));
     };
-    add(fr ? "Une photo fatale" : "One-shot ghosts",
-        fr ? "Une photo qui inflige des dégâts suffit. Les protections restent actives."
-           : "One damaging photo defeats a vulnerable ghost. Protected phases still apply.",
-        &MikuPanQA::assists.one_shot);
-    add(fr ? "Protéger les PV" : "Protect HP",
-        fr ? "Les attaques ne retirent plus de PV. Les réactions aux coups restent actives."
-           : "Keep your current HP. Attacks still interrupt you.",
-        &MikuPanQA::assists.protect_hp);
-    add(fr ? "Conserver le film" : "Keep film",
-        fr ? "Ne consomme pas le film chargé. Il faut encore posséder au moins une vue."
-           : "Shots use no film. You still need at least one frame of the selected type.",
-        &MikuPanQA::assists.keep_film);
-    rows.push_back(Action(
-        fr ? "Aides de test" : "Test assists",
-        Fixed(fr ? "Désactive les trois aides. Elles se désactivent aussi à la fermeture du jeu."
-                 : "Turn off all three assists. Closing the game also resets them."),
-        fr ? "Tout désactiver" : "Disable all", [] { MikuPanQA::assists = {}; }));
+    add("One-Shot Ghosts",
+        "Any photo that deals damage defeats the ghost, except while it is protected. Off again when the game closes.",
+        &MikuPanCheats::assists.one_shot);
+    add("Infinite Health",
+        "Attacks no longer take health, but still interrupt you. Off again when the game closes.",
+        &MikuPanCheats::assists.protect_hp);
+    add("Infinite Film",
+        "Photos use no film. You still need at least one shot of the loaded type. Off again when the game closes.",
+        &MikuPanCheats::assists.keep_film);
+    rows.push_back(Choice(
+        "Miku's Costume",
+        Fixed("Wear any costume without unlocking it. Applies the next time a chapter or a save is loaded."),
+        {"Story Menu", "Normal", "Special 1", "Special 2", "Special 3"},
+        [] { return mikupan_configuration.costume_override; },
+        [](int value) {
+            mikupan_configuration.costume_override = value;
+            MarkDirty();
+        }));
+
+    /* These two change the story being played, and its next save. */
+    auto grant = [&rows](const char* label, const char* help, const char* action,
+                         bool (*done)(void), void (*run)(void)) {
+        Row row = Action(label, Fixed(help), action, [done, run] {
+            if (done())
+            {
+                return;
+            }
+            ConfirmOpen(T("Change the current story?"),
+                        T("If you save afterwards, the change stays in that save."),
+                        run, nullptr);
+        });
+        row.action_text = [done, action] {
+            return InStory() && done() ? T("Done") : T(action);
+        };
+        rows.push_back(When(std::move(row), InStory));
+    };
+    grant("Refill Items",
+          "Fill up film, spirit stones, herbs and sacred water, and get a Mirror Stone. Only while playing the story.",
+          "Refill", MikuPanCheats::SuppliesFull, MikuPanCheats::RefillSupplies);
+    grant("Camera Upgrades",
+          "Get every camera upgrade and ability. Only while playing the story.",
+          "Unlock", MikuPanCheats::CameraUpgraded, MikuPanCheats::UpgradeCamera);
 }
-#endif
 
 Page SpecialPage(void)
 {
@@ -1776,9 +1803,7 @@ Page SpecialPage(void)
         const std::string status = MikuPan_Undub_GetStatus();
         return status.empty() ? status : T(status.c_str());
     }));
-#ifdef MIKUPAN_VITA_QA
-    AddPlaytestRows(rows);
-#endif
+    AddCheatRows(rows);
     return page;
 }
 
@@ -2441,10 +2466,10 @@ void Adjust(Row& row, int direction)
         if (next != current)
         {
             row.set(next);
-#ifdef MIKUPAN_VITA_QA
             if (!row.session_only)
-#endif
+            {
                 Changed();
+            }
             PlayCursor();
         }
     }

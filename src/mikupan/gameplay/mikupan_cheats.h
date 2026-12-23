@@ -1,13 +1,13 @@
 #pragma once
 
-#ifdef MIKUPAN_VITA_QA
 #include "mikupan/mikupan_region.h"
 
 MIKUPAN_NAMESPACE_BEGIN
 
-// Main-thread only. Neither the configuration nor the game's save structures
-// contain these flags. Starting a new process always starts unassisted.
-namespace MikuPanQA
+// The Cheats section of Settings > Special. Main-thread only. The assists are
+// in neither the configuration nor the game's save structures: starting the
+// game always starts unassisted.
+namespace MikuPanCheats
 {
 struct Assists
 {
@@ -17,7 +17,7 @@ struct Assists
 };
 inline Assists assists;
 
-// Keep the evidence of assisted play even after "Reset" in the menu.
+// Keep the evidence of assisted play even after the assists are turned off.
 inline unsigned boosted_hits = 0;
 inline unsigned blocked_hits = 0;
 inline unsigned spared_frames = 0;
@@ -33,7 +33,21 @@ inline unsigned short PhotoDamage(unsigned short damage, unsigned short hp, unsi
     ++boosted_hits;
     return hp;
 }
+
+// The costume to load: `forced` is the setting, 0 for the one picked in the
+// story menu, 1..4 for costume 0..3. Never written to the game's own state,
+// so neither the save nor the unlocks change.
+inline int Costume(int forced, int chosen)
+{
+    return forced >= 1 && forced <= 4 ? forced - 1 : chosen;
+}
+
+// Stocks and camera upgrades of the story being played. These do go into the
+// next save, so the menu asks first.
+bool SuppliesFull(void);
+void RefillSupplies(void);
+bool CameraUpgraded(void);
+void UpgradeCamera(void);
 }
 
 MIKUPAN_NAMESPACE_END
-#endif

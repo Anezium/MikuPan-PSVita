@@ -18,8 +18,10 @@ MIKUPAN_NAMESPACE_END
 #include "main/gamemain.h"
 #include "main/glob.h"
 #include "mikupan/debug/mikupan_logging_c.h"
+#include "mikupan/gameplay/mikupan_cheats.h"
 #include "mikupan/gameplay/mikupan_enemy_motion.h"
 #include "mikupan/gameplay/mikupan_graph3d_compat.h"
+#include "mikupan/mikupan_config.h"
 #include "mikupan/mikupan_memory.h"
 #include "mikupan/rendering/mikupan_baked_texture.h"
 #include "mikupan/rendering/mikupan_profiler.h"
@@ -717,7 +719,7 @@ char MsnInitPlyr()
         mim_nigiri_l_id = 6;
         mim_nigiri_r_id = 7;
         plyr_mdl_no = 0;
-        pk2_id = cribo.costume;
+        pk2_id = MikuPanCheats::Costume(mikupan_configuration.costume_override, cribo.costume);
     }
 
     switch (plyr_init_ctrl.step)

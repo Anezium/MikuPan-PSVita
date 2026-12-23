@@ -1500,6 +1500,61 @@ msgstr "Usa i caratteri HD se disponibili"
 msgid "Use matching HD font textures when installed; otherwise use the original fonts."
 msgstr "Usa le texture dei caratteri HD corrispondenti se installate; altrimenti usa i caratteri originali."
 
+# --- mikupan_rml_options.cpp (Special: cheats) ---
+msgid "Cheats"
+msgstr "Trucchi"
+
+msgid "One-Shot Ghosts"
+msgstr "Fantasmi in una foto"
+
+msgid "Any photo that deals damage defeats the ghost, except while it is protected. Off again when the game closes."
+msgstr "Ogni foto che infligge danni sconfigge il fantasma, tranne quando è protetto. Si disattiva alla chiusura del gioco."
+
+msgid "Infinite Health"
+msgstr "Salute infinita"
+
+msgid "Attacks no longer take health, but still interrupt you. Off again when the game closes."
+msgstr "Gli attacchi non tolgono più salute, ma ti interrompono comunque. Si disattiva alla chiusura del gioco."
+
+msgid "Infinite Film"
+msgstr "Pellicola infinita"
+
+msgid "Photos use no film. You still need at least one shot of the loaded type. Off again when the game closes."
+msgstr "Le foto non consumano pellicola. Serve almeno uno scatto del tipo caricato. Si disattiva alla chiusura del gioco."
+
+msgid "Miku's Costume"
+msgstr "Costume di Miku"
+
+msgid "Wear any costume without unlocking it. Applies the next time a chapter or a save is loaded."
+msgstr "Indossa qualsiasi costume senza sbloccarlo. Si applica al prossimo caricamento di un capitolo o di un salvataggio."
+
+msgid "Story Menu"
+msgstr "Menu Storia"
+
+msgid "Refill Items"
+msgstr "Ricarica oggetti"
+
+msgid "Fill up film, spirit stones, herbs and sacred water, and get a Mirror Stone. Only while playing the story."
+msgstr "Riempie pellicole, pietre spirituali, erbe e acqua sacra e dà una pietra specchio. Solo durante la storia."
+
+msgid "Refill"
+msgstr "Ricarica"
+
+msgid "Camera Upgrades"
+msgstr "Potenziamenti fotocamera"
+
+msgid "Get every camera upgrade and ability. Only while playing the story."
+msgstr "Dà tutti i potenziamenti e le abilità della fotocamera. Solo durante la storia."
+
+msgid "Unlock"
+msgstr "Sblocca"
+
+msgid "Change the current story?"
+msgstr "Modificare la partita in corso?"
+
+msgid "If you save afterwards, the change stays in that save."
+msgstr "Se poi salvi, la modifica resta in quel salvataggio."
+
 # --- mikupan_rml_options.cpp / mikupan_undub.cpp (Special: undub) ---
 msgid "Special"
 msgstr "Speciale"

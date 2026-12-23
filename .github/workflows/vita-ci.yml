@@ -89,7 +89,7 @@ jobs:
             tools/test_vita_opt60_track7a.py \
             tools/test_vita_opt_v31.py \
             tools/test_vita_photo_fade.py \
-            tools/test_vita_qa.py \
+            tools/test_vita_cheats.py \
             tools/test_vita_r10a_fidelity.py \
             tools/test_vita_r10b_shadow_scissor.py \
             tools/test_vita_r10c_light_cpu.py \

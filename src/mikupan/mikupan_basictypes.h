@@ -413,6 +413,8 @@ typedef struct
     int vita_updates_disabled;
 #endif
     int japanese_text_enabled;
+    /* 0 = the costume picked in the story menu, 1..4 = always costume 0..3. */
+    int costume_override;
 } MikuPan_Config;
 
 enum MikuPan_PipelineType

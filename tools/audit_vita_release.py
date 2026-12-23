@@ -232,7 +232,7 @@ def inspect(path, root, version, previous, private_qa=False, with_japanese_text=
             elif name == "eboot.bin":
                 timing = jp_windows(root)
                 has_experimental = False
-                qa_controls = {b"One-shot ghosts\0", b"qa_one_shot\0", b"qa_diary\0",
+                qa_controls = {b"qa_one_shot\0", b"qa_diary\0",
                                b"qa_protect_hp\0", b"qa_keep_film\0"}
                 assists = set()
                 missing = dict(embedded_shaders(root))

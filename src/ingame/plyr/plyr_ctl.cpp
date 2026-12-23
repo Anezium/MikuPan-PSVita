@@ -1,6 +1,6 @@
 #include "mikupan/mikupan_region.h"
 #include "mikupan/mikupan_vita_finder_diag.h"
-#include "mikupan/gameplay/mikupan_vita_qa.h"
+#include "mikupan/gameplay/mikupan_cheats.h"
 #include "common.h"
 #include "typedefs.h"
 #include "enums.h"
@@ -1250,13 +1250,11 @@ void ReqPlyrHPdown(u_short deg, u_char prio)
     {
         if (((plyr_wrk.sta & 0x800) == 0 || prio != 0) && (plyr_wrk.sta & 0x4000) == 0)
         {
-#ifdef MIKUPAN_VITA_QA
-            if (MikuPanQA::assists.protect_hp)
+            if (MikuPanCheats::assists.protect_hp)
             {
-                if (deg) ++MikuPanQA::blocked_hits;
+                if (deg) ++MikuPanCheats::blocked_hits;
                 return;
             }
-#endif
             plyr_wrk.sta |= 0x800;
 
             hp_down_deg = deg;
@@ -1270,14 +1268,12 @@ void PlyrHPdwonCtrl()
 
     if (plyr_wrk.sta & 0x800)
     {
-#ifdef MIKUPAN_VITA_QA
         // A hit may still be draining when the pause menu is opened.
-        if (MikuPanQA::assists.protect_hp && hp_down_deg != 0)
+        if (MikuPanCheats::assists.protect_hp && hp_down_deg != 0)
         {
-            ++MikuPanQA::blocked_hits;
+            ++MikuPanCheats::blocked_hits;
             hp_down_deg = 0;
         }
-#endif
         if (hp_down_deg > 2)
         {
             down = 2;
@@ -2021,11 +2017,9 @@ void PlyrPhotoChk()
 
         if (cam_custom_wrk.set_spe != 3)
         {
-#ifdef MIKUPAN_VITA_QA
-            if (MikuPanQA::assists.keep_film)
-                ++MikuPanQA::spared_frames;
+            if (MikuPanCheats::assists.keep_film)
+                ++MikuPanCheats::spared_frames;
             else
-#endif
                 poss_item[plyr_wrk.film_no] -= 1;
         }
 
@@ -2505,9 +2499,7 @@ u_short PhotoDmgChkSub(ENE_WRK *ew)
     }
 
     ew->dmg = photo_dmg_tbl[i];
-#ifdef MIKUPAN_VITA_QA
-    ew->dmg = MikuPanQA::PhotoDamage(ew->dmg, ew->hp, ew->sta);
-#endif
+    ew->dmg = MikuPanCheats::PhotoDamage(ew->dmg, ew->hp, ew->sta);
 
     if (ew->hp <= ew->dmg)
     {

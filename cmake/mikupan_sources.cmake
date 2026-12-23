@@ -311,6 +311,8 @@ set(MIKUPAN_SOURCES
         src/mikupan/mikupan_rng.h
         src/mikupan/ui/mikupan_framegraph.cpp
         src/mikupan/ui/mikupan_framegraph.h
+        src/mikupan/gameplay/mikupan_cheats.cpp
+        src/mikupan/gameplay/mikupan_cheats.h
         src/mikupan/ui/mikupan_ui_cheats.cpp
         src/mikupan/ui/mikupan_ui_cheats.h
         src/mikupan/ui/mikupan_ui_debug.cpp

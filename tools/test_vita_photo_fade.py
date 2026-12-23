@@ -60,6 +60,10 @@ def negative_definitions(root, gpu):
     frame = function(renderer, "MikuPan_EndFrame")
     start = frame.index("float quad[] = {")
     yield "static const " + frame[start:frame.index("};", start) + 2]
+    start = frame.index("float photo_negative_content_rect[4] = ")
+    yield "static const " + frame[start:frame.index("};", start) + 2]
+    if "ConvertPs2RectToRenderTextureUv(photo_negative_content_rect" in re.sub(r"\s+", "", frame):
+        raise ValueError("the negative must cover the whole scene, like its source")
     start = shader.index("bool in_content =")
     end = shader.index("{", shader.index("if (in_content", start))
     yield ("bool ShaderMask(UV vUV, Rect uPhotoNegativeContentRect, Rect uPhotoNegativeRect) {\n"

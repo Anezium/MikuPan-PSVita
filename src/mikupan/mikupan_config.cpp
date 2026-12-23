@@ -1,3 +1,4 @@
+#include "mikupan/io/mikupan_xbox_costume.h"
 #include "mikupan/mikupan_region.h"
 #include "mikupan_config.h"
 #include "mikupan_utils.h"
@@ -486,6 +487,8 @@ void MikuPan_ConfigurationValidate(void)
         mikupan_configuration.text_mods_enabled ? 1 : 0;
     mikupan_configuration.japanese_text_enabled =
         mikupan_configuration.japanese_text_enabled ? 1 : 0;
+    mikupan_configuration.costume_override =
+        MikuPan_ClampInt(mikupan_configuration.costume_override, 0, MIKUPAN_COSTUME_COUNT);
     mikupan_configuration.undub_enabled =
         mikupan_configuration.undub_enabled ? 1 : 0;
 }

@@ -570,6 +570,7 @@ bool BuildBatch(const Folder& source, const Folder* destination,
                 {
                     return false;
                 }
+                LimitCostumeToPs2(payload);
             }
             else
             {

@@ -1500,6 +1500,110 @@ msgstr "Utiliser les polices HD si disponibles"
 msgid "Use matching HD font textures when installed; otherwise use the original fonts."
 msgstr "Utiliser les textures de polices HD correspondantes si elles sont installées ; sinon, utiliser les polices originales."
 
+# --- mikupan_rml_options.cpp (Special: cheats) ---
+msgid "Cheats"
+msgstr "Triches"
+
+msgid "One-Shot Ghosts"
+msgstr "Fantômes en une photo"
+
+msgid "Any photo that deals damage defeats the ghost, except while it is protected. Off again when the game closes."
+msgstr "Toute photo qui inflige des dégâts élimine le fantôme, sauf quand il est protégé. Se désactive à la fermeture du jeu."
+
+msgid "Infinite Health"
+msgstr "Santé infinie"
+
+msgid "Attacks no longer take health, but still interrupt you. Off again when the game closes."
+msgstr "Les attaques ne retirent plus de santé, mais vous interrompent toujours. Se désactive à la fermeture du jeu."
+
+msgid "Infinite Film"
+msgstr "Pellicule infinie"
+
+msgid "Photos use no film. You still need at least one shot of the loaded type. Off again when the game closes."
+msgstr "Les photos ne consomment pas de pellicule. Il faut garder au moins une vue du type chargé. Se désactive à la fermeture du jeu."
+
+msgid "Miku's Costume"
+msgstr "Costume de Miku"
+
+msgid "Wear any costume without unlocking it. Applies the next time a chapter or a save is loaded."
+msgstr "Porter n'importe quel costume sans le débloquer. S'applique au prochain chargement d'un chapitre ou d'une sauvegarde."
+
+msgid "Story Menu"
+msgstr "Menu Histoire"
+
+msgid "Refill Items"
+msgstr "Recharger les objets"
+
+msgid "Fill up film, spirit stones, herbs and sacred water, and get a Mirror Stone. Only while playing the story."
+msgstr "Remplit les pellicules, pierres spirituelles, herbes et eau sacrée, et donne une pierre miroir. Uniquement pendant l'histoire."
+
+msgid "Refill"
+msgstr "Recharger"
+
+msgid "Camera Upgrades"
+msgstr "Améliorations de l'appareil"
+
+msgid "Get every camera upgrade and ability. Only while playing the story."
+msgstr "Donne toutes les améliorations et capacités de l'appareil photo. Uniquement pendant l'histoire."
+
+msgid "Unlock"
+msgstr "Débloquer"
+
+msgid "Change the current story?"
+msgstr "Modifier la partie en cours ?"
+
+msgid "If you save afterwards, the change stays in that save."
+msgstr "Si vous sauvegardez ensuite, la modification reste dans cette sauvegarde."
+
+# --- mikupan_rml_options.cpp / mikupan_xbox_costume.cpp (Special: Xbox) ---
+msgid "Xbox Costumes"
+msgstr "Costumes Xbox"
+
+msgid "Miku's costumes from your own Xbox copy of the game: copy its Media folder into ux0:data/MikuPan/xbox/, then choose Import."
+msgstr "Les costumes de Miku, depuis votre propre copie Xbox du jeu : copiez son dossier Media dans ux0:data/MikuPan/xbox/, puis choisissez Importer."
+
+msgid "Import"
+msgstr "Importer"
+
+msgid "Re-import"
+msgstr "Réimporter"
+
+msgid "Working..."
+msgstr "En cours..."
+
+msgid "None are installed yet."
+msgstr "Aucun n'est installé."
+
+msgid "%d of %d are installed."
+msgstr "%d sur %d installés."
+
+msgid "Normal (Xbox)"
+msgstr "NORMAL (XBOX)"
+
+msgid "China Dress"
+msgstr "ROBE CHINOISE"
+
+msgid "Special 1 (Xbox)"
+msgstr "SPÉCIAL 1 (XBOX)"
+
+msgid "Special 2 (Xbox)"
+msgstr "SPÉCIAL 2 (XBOX)"
+
+msgid "Special 3 (Xbox)"
+msgstr "SPÉCIAL 3 (XBOX)"
+
+msgid "Kimono (Red)"
+msgstr "KIMONO (ROUGE)"
+
+msgid "Kimono (Blue)"
+msgstr "KIMONO (BLEU)"
+
+msgid "Kimono (Floral)"
+msgstr "KIMONO (FLEURI)"
+
+msgid "School Uniform"
+msgstr "UNIFORME SCOLAIRE"
+
 # --- mikupan_rml_options.cpp / mikupan_undub.cpp (Special: undub) ---
 msgid "Special"
 msgstr "Spécial"

@@ -281,6 +281,8 @@ bool TryLoadConfigurationFile(const std::filesystem::path& path)
                mikupan_configuration.text_mods_enabled);
     ApplyValue(ini, "gameplay", "japanese_text",
                mikupan_configuration.japanese_text_enabled);
+    ApplyValue(ini, "gameplay", "costume_override",
+               mikupan_configuration.costume_override);
     ApplyValue(ini, "gameplay", "album_photo_png_export_enabled",
                mikupan_configuration.album_photo_png_export_enabled);
     ApplyValue(ini, "third_person_camera", "enabled",
@@ -523,6 +525,8 @@ bool TrySaveConfigurationFile(const std::filesystem::path& path)
              mikupan_configuration.text_mods_enabled);
     SetValue(ini, "gameplay", "japanese_text",
              mikupan_configuration.japanese_text_enabled);
+    SetValue(ini, "gameplay", "costume_override",
+             mikupan_configuration.costume_override);
     SetValue(ini, "gameplay", "album_photo_png_export_enabled",
              mikupan_configuration.album_photo_png_export_enabled);
     SetValue(ini, "third_person_camera", "enabled",

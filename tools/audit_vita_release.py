@@ -57,7 +57,7 @@ LIVEAREA = {
 HOST_PATH = re.compile(rb"(?:/Users/|/home/|/private/var/|/Volumes/|/opt/homebrew/|/mnt/[a-z]/|[a-zA-Z]:[\\/]Users[\\/])[^\x00-\x1f]{1,384}", re.I)
 MAX_BYTES = 64 * 1024 * 1024
 EU_ASSET = "Project-Zero-EU-25th.vpk"
-EU_VERSION = "02.00"
+EU_VERSION = "02.10"
 TEXT_INSTALLER_VERSIONS = {"01.21", "01.22", "01.23"}
 
 
@@ -232,7 +232,7 @@ def inspect(path, root, version, previous, private_qa=False, with_japanese_text=
             elif name == "eboot.bin":
                 timing = jp_windows(root)
                 has_experimental = False
-                qa_controls = {b"One-shot ghosts\0", b"qa_one_shot\0", b"qa_diary\0",
+                qa_controls = {b"qa_one_shot\0", b"qa_diary\0",
                                b"qa_protect_hp\0", b"qa_keep_film\0"}
                 assists = set()
                 missing = dict(embedded_shaders(root))

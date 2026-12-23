@@ -5,6 +5,7 @@
 #include "mikupan/bake/mikupan_bake_format.h"
 #include "mikupan/io/mikupan_file.h"
 #include "mikupan/io/mikupan_undub.h"
+#include "mikupan/io/mikupan_xbox_costume.h"
 #include "mikupan/mikupan_japanese_text.h"
 #include "mikupan/mikupan_config.h"
 #include "mikupan_gl_compat.h"
@@ -747,6 +748,7 @@ int MikuPan_BakedTexture_CanBatchMesh(const void *slot)
     std::memcpy(w, slot, sizeof(w));
     if (w[2] != kSlotMarker) return 0;
     if (w[0] == kNoTexture) return 1;
+    if (w[1] & kInfoXbox) return MikuPan_XboxCostumeTexture(w[0]) != 0;
     const uint32_t id = SelectedMeshTexture(w[0], w[1]);
     return id < g_textures.size() && g_textures[id] != 0;
 }
@@ -769,14 +771,23 @@ void MikuPan_BakedTexture_BindMesh(const void* slot)
     }
 
     const uint32_t info = w[1];
-    const uint32_t id = SelectedMeshTexture(w[0], info);
-    if (id >= g_textures.size())
-    {
-        return;
-    }
+    unsigned int texture = 0;
 
-    const unsigned int texture =
-        g_textures[id] != 0 ? g_textures[id] : CreateTexture(id);
+    if (info & kInfoXbox)
+    {
+        /// An Xbox costume's mesh: the id is one of its own images.
+        texture = MikuPan_XboxCostumeTexture(w[0]);
+    }
+    else
+    {
+        const uint32_t id = SelectedMeshTexture(w[0], info);
+        if (id >= g_textures.size())
+        {
+            return;
+        }
+
+        texture = g_textures[id] != 0 ? g_textures[id] : CreateTexture(id);
+    }
 
     if (texture == 0)
     {
@@ -1082,6 +1093,7 @@ void MikuPan_BakedTexture_Shutdown(void)
 
     g_textures.clear();
     g_pack.reset();
+    MikuPan_XboxCostumeShutdown();
     g_state = MIKUPAN_BAKE_IDLE;
 }
 

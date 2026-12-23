@@ -751,6 +751,70 @@ static void MikuPan_RenderPhotoTextureInfo(const MikuPan_TextureInfo *texture_in
     }
 }
 
+// The review shows the negative of the whole picture around the photo. That
+// negative only exists in the final postprocess pass, so a copy of the scene
+// lacks it. Fade the two images that made up the last review frame instead:
+// both cover the full screen shape at the resolution the review used.
+int MikuPan_RenderPhotoReviewFade(int x, int y, int w, int h, u_char alpha)
+{
+    const unsigned int negative = g_photo_debug.negative_source_texture_id;
+    const unsigned int photo = PhotoPreview().id;
+    if (negative == 0 || photo == 0 || w <= 0 || h <= 0)
+        return 0;
+    if (alpha == 0)
+        return 1;
+
+    float render_w, render_h, tl[2], br[2];
+    MikuPan_GetFrameRenderResolution(&render_w, &render_h);
+    MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(
+        tl, render_w, render_h, (float)x, (float)y);
+    MikuPan_ConvertPs2ScreenCoordToNDCMaintainAspectRatio(
+        br, render_w, render_h, (float)(x + w), (float)(y + h));
+
+    const float a = MikuPan_ConvertScaleColor(alpha);
+    float verts[5][6][12];
+    auto quad = [a](float (*v)[12], float x0, float y0, float x1, float y1, bool screen_uv) {
+        static const int corners[6] = {0, 2, 1, 1, 2, 3};
+        for (int i = 0; i < 6; ++i)
+        {
+            const bool right = corners[i] & 1, bottom = corners[i] & 2;
+            const float px = right ? x1 : x0, py = bottom ? y1 : y0;
+            const float u = screen_uv ? (px + 1.0f) * 0.5f : (right ? 1.0f : 0.0f);
+            const float t = screen_uv ? (1.0f - py) * 0.5f : (bottom ? 1.0f : 0.0f);
+            const float vertex[12] = {u, t, 0, 0, 1, 1, 1, a, px, py, 0, 1};
+            memcpy(v[i], vertex, sizeof(vertex));
+        }
+    };
+    quad(verts[0], -1.0f, 1.0f, 1.0f, tl[1], true);
+    quad(verts[1], -1.0f, br[1], 1.0f, -1.0f, true);
+    quad(verts[2], -1.0f, tl[1], tl[0], br[1], true);
+    quad(verts[3], br[0], tl[1], 1.0f, br[1], true);
+    quad(verts[4], tl[0], tl[1], br[0], br[1], false);
+
+    MikuPan_FlushTexturedSpriteBatch();
+    MikuPan_SetCurrentShaderProgram(SPRITE_SHADER);
+    MikuPan_SetUniform1iToCurrentShader(0, "uTexture");
+    MikuPan_SetRenderState2D();
+    MikuPan_PipelineInfo *pipeline = MikuPan_GetPipelineInfo(UV4_COLOUR4_POSITION4);
+    MikuPan_BindVAO(pipeline->vao);
+    MikuPan_ActiveTextureCached(GL_TEXTURE0);
+
+    MikuPan_BindTexture2DCached(negative);
+    MikuPan_SetUniform1fToCurrentShader(1.0f, "uPhotoNegativeStrength");
+    MikuPan_StreamUploadFull(GL_ARRAY_BUFFER, pipeline->buffers[0].id,
+                             (GLsizeiptr)sizeof(verts[0]) * 4, &verts[0][0][0]);
+    MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, 4 * 6);
+    MikuPan_PerfDrawCall();
+
+    MikuPan_BindTexture2DCached(photo);
+    MikuPan_SetUniform1fToCurrentShader(0.0f, "uPhotoNegativeStrength");
+    MikuPan_StreamUploadFull(GL_ARRAY_BUFFER, pipeline->buffers[0].id,
+                             (GLsizeiptr)sizeof(verts[4]), &verts[4][0][0]);
+    MikuPan_TimedDrawArrays(GL_TRIANGLES, 0, 6);
+    MikuPan_PerfDrawCall();
+    return 1;
+}
+
 static void MikuPan_RenderPhotoBasePreviewTexture(int x, int y, int w, int h,
                                                   u_char alpha)
 {

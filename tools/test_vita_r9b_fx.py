@@ -308,6 +308,7 @@ int MikuPan_GetShaderOverride(){return -1;}
 struct {int uPadFlags[4];float uParams1[4];} g_uniforms;
 struct {int depth_write,blend_enabled,blend_mode_low;float fixed_alpha;} g_state;
 int writes, last_x, last_y;
+float last_phase;
 void MikuPan_SetUniform1iToCurrentShader(int n,const char *key){
     assert(!strcmp(key,"uDitherSoftMode")); ++writes;g_uniforms.uPadFlags[2]=n;
 }
@@ -318,14 +319,16 @@ void MikuPan_SetUniform2fToCurrentShader(float x,float y,const char *key){
         code += section(compat, "#define MIKUPAN_SCREEN_DITHER_TBP0", "void MikuPan_ExpandScreenEffectQuadNoStretch(")
         code += section(gpu, "void MikuPan_GPUSetBlendMode(", "void MikuPan_GPUSetCullBack(")
         code += r"""
-bool EffectScrDrawGrain(SPRITE_DATA &sd,const DRAW_ENV &de){
+unsigned char grain_alpha[16384], grain_grey[16384];
+bool grain_changed;
+bool EffectScrDrawGrain(SPRITE_DATA &sd,unsigned long blend,float cx,float cy,float phase,float alp){
     assert(!mikupan_hidden_game_tick);
     auto *tex=&sd.g_GsTex0;
     assert(MikuPan_IsScreenDitherTexture(tex));
-    last_x=sd.clamp_u&65535;last_y=sd.clamp_v&65535;
+    last_x=int(cx*16);last_y=int(cy*16);last_phase=phase;
     ++draws;
-    if(de.alpha==0x44) return true;
-    assert(de.alpha==0x48 && sd.alpha==30);
+    if(blend==0x44) return true;
+    assert(blend==0x48 && alp==10);
     writes=0;
     MikuPan_GPUSetBlendMode(1,MIKUPAN_GPU_BLEND_ADDITIVE);
 """
@@ -360,6 +363,7 @@ int main(){
     camera.i[0]=10; camera.i[1]=20;
     grain();
     assert(draws==1 && uploads==2 && waits==1 && rng==16640);
+    assert(grain_changed && grain_alpha[0]==32 && grain_alpha[16383]==32 && grain_grey[16383]==64);
     EFFECT_CONT ec{};
     ec.dat.uc8[1]=4; ec.dat.uc8[2]=2; ec.dat.uc8[3]=64; ec.dat.uc8[4]=128;
     ec.dat.fl32[2]=10; ec.dat.fl32[3]=8;
@@ -371,10 +375,12 @@ int main(){
     SubDither4(10,8);
     assert(resets==2 && draws==1);
     mikupan_hidden_game_tick=false;
+    float last=8*8; // one visible tick, then seven hidden ones
     for(int mode:{0,1,0}){
         mikupan_configuration.renderer.dither_mode=mode;
         grain();
         assert(last_x==32 && last_y==32);
+        assert(last_phase==last+8);last=last_phase;
     }
     assert(draws==4 && uploads==2 && rng==16640 && waits==1);
 }

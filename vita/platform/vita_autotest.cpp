@@ -14,7 +14,7 @@
 #include "main/glob.h"
 #include "main/gamemain.h"
 #include "mikupan/ui/mikupan_ui_cheats.h"
-#include "mikupan/gameplay/mikupan_vita_qa.h"
+#include "mikupan/gameplay/mikupan_cheats.h"
 #include "outgame/btl_mode/btl_mode.h"
 
 #include <math.h>
@@ -237,11 +237,11 @@ static void AutotestParseLine(const char *key, const char *value)
     else if (strcmp(key, "qa_diary") == 0)
         cfg->qa_diary = strcmp(value, "1") == 0;
     else if (strcmp(key, "qa_one_shot") == 0)
-        MikuPanQA::assists.one_shot = strcmp(value, "1") == 0;
+        MikuPanCheats::assists.one_shot = strcmp(value, "1") == 0;
     else if (strcmp(key, "qa_protect_hp") == 0)
-        MikuPanQA::assists.protect_hp = strcmp(value, "1") == 0;
+        MikuPanCheats::assists.protect_hp = strcmp(value, "1") == 0;
     else if (strcmp(key, "qa_keep_film") == 0)
-        MikuPanQA::assists.keep_film = strcmp(value, "1") == 0;
+        MikuPanCheats::assists.keep_film = strcmp(value, "1") == 0;
 #endif
     else
     {
@@ -330,14 +330,14 @@ static void AutotestLogState(void)
         (int) plyr_wrk.move_box.pos[2],
         plyr_wrk.mode == PMODE_FINDER ? 1 : 0);
 #ifdef MIKUPAN_VITA_QA
-    const auto& aids = MikuPanQA::assists;
+    const auto& aids = MikuPanCheats::assists;
     const unsigned film = plyr_wrk.film_no;
     MikuPan_DiagLogDeferred(
         "[QA] frame=%d one_shot=%d protect_hp=%d keep_film=%d "
         "boosted=%u blocked=%u spared=%u hp=%u film=%u left=%u "
         "enemy_hp=%u,%u,%u,%u",
         g_autotest_frames, aids.one_shot, aids.protect_hp, aids.keep_film,
-        MikuPanQA::boosted_hits, MikuPanQA::blocked_hits, MikuPanQA::spared_frames,
+        MikuPanCheats::boosted_hits, MikuPanCheats::blocked_hits, MikuPanCheats::spared_frames,
         (unsigned) plyr_wrk.hp, film, film >= 1 && film <= 4 ? (unsigned) poss_item[film] : 0u,
         (unsigned) ene_wrk[0].hp, (unsigned) ene_wrk[1].hp,
         (unsigned) ene_wrk[2].hp, (unsigned) ene_wrk[3].hp);
@@ -607,7 +607,7 @@ MIKUPAN_NAMESPACE_END
 void MikuPan_AutotestInit(void)
 {
 #ifdef MIKUPAN_VITA_QA
-    MIKUPAN_NAMESPACE::MikuPanQA::assists = {};
+    MIKUPAN_NAMESPACE::MikuPanCheats::assists = {};
 #endif
     g_autotest_active = 0;
     g_autotest_state = AUTOTEST_WAIT_READY;

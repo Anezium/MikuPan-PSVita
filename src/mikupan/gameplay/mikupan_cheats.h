@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mikupan/io/mikupan_xbox_costume.h"
 #include "mikupan/mikupan_region.h"
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -35,11 +36,12 @@ inline unsigned short PhotoDamage(unsigned short damage, unsigned short hp, unsi
 }
 
 // The costume to load: `forced` is the setting, 0 for the one picked in the
-// story menu, 1..4 for costume 0..3. Never written to the game's own state,
+// story menu, else the costume plus one, counting the Xbox ones
+// (mikupan_xbox_costume.h). An out of range value is ignored. Never written to the game's own state,
 // so neither the save nor the unlocks change.
 inline int Costume(int forced, int chosen)
 {
-    return forced >= 1 && forced <= 4 ? forced - 1 : chosen;
+    return forced >= 1 && forced <= MIKUPAN_COSTUME_COUNT ? forced - 1 : chosen;
 }
 
 // Stocks and camera upgrades of the story being played. These do go into the

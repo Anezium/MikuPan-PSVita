@@ -1555,6 +1555,55 @@ msgstr "Modifier la partie en cours ?"
 msgid "If you save afterwards, the change stays in that save."
 msgstr "Si vous sauvegardez ensuite, la modification reste dans cette sauvegarde."
 
+# --- mikupan_rml_options.cpp / mikupan_xbox_costume.cpp (Special: Xbox) ---
+msgid "Xbox Costumes"
+msgstr "Costumes Xbox"
+
+msgid "Miku's costumes from your own Xbox copy of the game: copy its Media folder into ux0:data/MikuPan/xbox/, then choose Import."
+msgstr "Les costumes de Miku, depuis votre propre copie Xbox du jeu : copiez son dossier Media dans ux0:data/MikuPan/xbox/, puis choisissez Importer."
+
+msgid "Import"
+msgstr "Importer"
+
+msgid "Re-import"
+msgstr "Réimporter"
+
+msgid "Working..."
+msgstr "En cours..."
+
+msgid "None are installed yet."
+msgstr "Aucun n'est installé."
+
+msgid "%d of %d are installed."
+msgstr "%d sur %d installés."
+
+msgid "Normal (Xbox)"
+msgstr "NORMAL (XBOX)"
+
+msgid "China Dress"
+msgstr "ROBE CHINOISE"
+
+msgid "Special 1 (Xbox)"
+msgstr "SPÉCIAL 1 (XBOX)"
+
+msgid "Special 2 (Xbox)"
+msgstr "SPÉCIAL 2 (XBOX)"
+
+msgid "Special 3 (Xbox)"
+msgstr "SPÉCIAL 3 (XBOX)"
+
+msgid "Kimono (Red)"
+msgstr "KIMONO (ROUGE)"
+
+msgid "Kimono (Blue)"
+msgstr "KIMONO (BLEU)"
+
+msgid "Kimono (Floral)"
+msgstr "KIMONO (FLEURI)"
+
+msgid "School Uniform"
+msgstr "UNIFORME SCOLAIRE"
+
 # --- mikupan_rml_options.cpp / mikupan_undub.cpp (Special: undub) ---
 msgid "Special"
 msgstr "Spécial"

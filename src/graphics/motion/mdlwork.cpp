@@ -21,6 +21,7 @@ MIKUPAN_NAMESPACE_END
 #include "mikupan/gameplay/mikupan_cheats.h"
 #include "mikupan/gameplay/mikupan_enemy_motion.h"
 #include "mikupan/gameplay/mikupan_graph3d_compat.h"
+#include "mikupan/io/mikupan_xbox_costume.h"
 #include "mikupan/mikupan_config.h"
 #include "mikupan/mikupan_memory.h"
 #include "mikupan/rendering/mikupan_baked_texture.h"
@@ -703,6 +704,11 @@ void ReqMsnInitPlyr(u_char msn_no)
 char MsnInitPlyr()
 {
     static char sync_flg;
+    /// An Xbox costume (mikupan_xbox_costume.h), decided when the load
+    /// starts: its model, accessories and animations are copied into place
+    /// instead of loaded, and its textures need no upload or CLUT files.
+    static char xbox_costume;
+    int costume = 0;
     char pk2_id;
 
     if (plyr_init_ctrl.msn_no == 0)
@@ -719,12 +725,20 @@ char MsnInitPlyr()
         mim_nigiri_l_id = 6;
         mim_nigiri_r_id = 7;
         plyr_mdl_no = 0;
-        pk2_id = MikuPanCheats::Costume(mikupan_configuration.costume_override, cribo.costume);
+        /// Where an Xbox costume (or one whose files are gone) needs PS2
+        /// files, it takes Normal's.
+        costume = MikuPanCheats::Costume(mikupan_configuration.costume_override, cribo.costume);
+        pk2_id = MikuPan_IsXboxCostume(costume) ? 0 : costume;
     }
 
     switch (plyr_init_ctrl.step)
     {
     case 0:
+        xbox_costume = plyr_init_ctrl.msn_no != 0
+                       && MikuPan_IsXboxCostume(costume)
+                       && MikuPan_XboxCostumeBegin(
+                           costume,
+                           GetImgArrangementP(plyr_file_id[0].acs)->size);
         init_load_id = SeFileLoadAndSet(plyr_mdl_no + SV000_MIKU_BD, SE_ADDRNO_VOICE);
         plyr_init_ctrl.step = 1;
         break;
@@ -738,6 +752,13 @@ char MsnInitPlyr()
     case 2:
         // Costume loads reuse the same storage, even within a single room.
         ShadowForgetPlayerCaster();
+        if (xbox_costume)
+        {
+            sync_flg = 0;
+            plyr_init_ctrl.step = 4;
+            break;
+        }
+
         init_load_id = LoadReq(plyr_file_id[pk2_id].pk2, PLYR_FILE_ADDRESS);
         plyr_init_ctrl.step = 3;
         break;
@@ -764,6 +785,16 @@ char MsnInitPlyr()
             break;
         }
 
+        if (xbox_costume)
+        {
+            MikuPan_XboxCostumeCopyModel(MikuPan_GetHostPointer(PLYR_FILE_ADDRESS));
+            init_load_adr = PlayerModelInit();
+            plyr_bwc_addr = NULL;
+            plyr_clut_addr = NULL;
+            plyr_init_ctrl.step = 6;
+            break;
+        }
+
         init_load_id = LoadReq(plyr_file_id[pk2_id].mpk, PLYR_FILE_ADDRESS);
         plyr_init_ctrl.step = 5;
         break;
@@ -776,6 +807,15 @@ char MsnInitPlyr()
 
         break;
     case 6:
+        /// Its own camera and flashlight, or else the PS2 ones.
+        if (xbox_costume
+            && MikuPan_XboxCostumeCopyAccessories((void *)(uintptr_t)init_load_adr) != 0)
+        {
+            init_load_adr = PlayerAccessoryInit(init_load_adr);
+            plyr_init_ctrl.step = 12;
+            break;
+        }
+
         init_load_id = LoadReqToHostPointer(plyr_file_id[pk2_id].acs,
                                             (void *)(uintptr_t)init_load_adr);
         plyr_init_ctrl.step = 7;
@@ -784,7 +824,7 @@ char MsnInitPlyr()
         if (IsLoadEnd(init_load_id) != 0)
         {
             init_load_adr = PlayerAccessoryInit(init_load_adr);
-            plyr_init_ctrl.step = 8;
+            plyr_init_ctrl.step = xbox_costume ? 12 : 8;
         }
 
         break;
@@ -819,6 +859,15 @@ char MsnInitPlyr()
         plyr_init_ctrl.step = 12;
         break;
     case 12:
+        if (xbox_costume)
+        {
+            /// The PS2 motions, with morphs made for the Xbox meshes.
+            MikuPan_XboxCostumeCopyAnimation(MikuPan_GetHostPointer(PLAYER_ANM_ADDRESS));
+            motInitPlayerAnm(plyr_mdl_no);
+            motInitMsn();
+            return 1;
+        }
+
         plyr_init_ctrl.step = 13;
         init_load_id = LoadReq(plyr_file_id[pk2_id].anm, PLAYER_ANM_ADDRESS);
         break;

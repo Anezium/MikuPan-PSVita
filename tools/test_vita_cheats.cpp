@@ -7,10 +7,12 @@
 #include "enums.h"
 #include "main/glob.h"
 #include "mikupan/gameplay/mikupan_cheats.h"
+#include "mikupan/io/mikupan_xbox_costume.h"
 
 static struct { int costume_override; } mikupan_configuration;
 static struct { int costume; } cribo;
 static struct { bool in_game; } g_opt;
+static int wanted;
 
 decltype(plyr_wrk) plyr_wrk{};
 decltype(ene_wrk) ene_wrk{};
@@ -43,6 +45,7 @@ struct Row {
     std::function<std::string()> action_text;
     std::function<bool()> enabled;
     std::vector<std::string> names;
+    std::function<bool(int)> choosable;
     bool session_only = false;
 };
 static int dirty, asked;
@@ -55,6 +58,18 @@ static Row Heading(const char*) { return {}; }
 static Row Choice(const char*, const char*, std::vector<std::string> names,
                   std::function<int()> get, std::function<void(int)> set)
 { Row row; row.get = get; row.set = set; row.names = names; return row; }
+static Row ListChoice(const char*, const char*, std::function<int()> count,
+                      std::function<const char*(int)> name, std::function<int()> get,
+                      std::function<void(int)> set)
+{
+    Row row; row.get = get; row.set = set;
+    for (int i = 0; i < count(); ++i) row.names.push_back(name(i));
+    return row;
+}
+// The console's costume table: only the China dress (5) is installed.
+int MikuPan_IsXboxCostume(int costume) { return costume >= 4 && costume < MIKUPAN_COSTUME_COUNT; }
+int MikuPan_CostumeInstalled(int costume) { return costume < 4 || costume == 5; }
+const char* MikuPan_XboxCostumeName(int costume) { return costume == 5 ? "China Dress" : "Xbox"; }
 static Row When(Row&& row, std::function<bool()> enabled) { row.enabled = enabled; return row; }
 static const char* Fixed(const char* text) { return text; }
 static Row Toggle(const char*, const char*, std::function<bool()> get,
@@ -142,15 +157,25 @@ int main()
     // The costume setting never touches the one the story menu picked.
     Row& costume = rows[4];
     cribo.costume = 2;
-    assert(costume.names.size() == 5 && !costume.session_only);
+    assert(costume.names.size() == 14 && !costume.session_only);
+    assert(costume.names[0] == "Story Menu" && costume.names[4] == "Special 3"
+           && costume.names[6] == "China Dress");
+    for (int i = 0; i < 14; ++i) assert(costume.choosable(i) == (i <= 4 || i == 6));
     assert(costume.get() == 0 && LoadedCostume() == 2);
     for (int i = 1; i <= 4; ++i) {
         costume.set(i);
         assert(costume.get() == i && LoadedCostume() == i - 1 && cribo.costume == 2);
     }
     assert(dirty == 4);
-    mikupan_configuration.costume_override = 9;
-    assert(LoadedCostume() == 2);
+    // An Xbox costume takes Normal's files wherever it needs PS2 ones.
+    costume.set(6);
+    assert(LoadedCostume() == 0 && wanted == 5);
+    costume.set(0);
+    cribo.costume = 7;
+    assert(LoadedCostume() == 0 && wanted == 7);
+    cribo.costume = 2;
+    mikupan_configuration.costume_override = 99;
+    assert(LoadedCostume() == 2 && wanted == 2);
 
     // Items and upgrades: only in the story, and only after a yes.
     Row& refill = rows[5];

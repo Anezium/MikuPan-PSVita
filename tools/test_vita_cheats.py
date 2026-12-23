@@ -23,9 +23,9 @@ def snippets(src):
                 "u_char PlyrOutAreaChk(")
     yield block("mikupan/ui/mikupan_rml_options.cpp", "bool InStory(void)", "Page SpecialPage(")
     # The costume that is loaded must go through the setting.
-    yield "static int LoadedCostume() { char pk2_id;"
-    yield block("graphics/motion/mdlwork.cpp", "        pk2_id = MikuPanCheats::Costume(", "    }")
-    yield "return pk2_id; }"
+    yield "static int LoadedCostume() { char pk2_id; int costume = 0;"
+    yield block("graphics/motion/mdlwork.cpp", "        costume = MikuPanCheats::Costume(", "    }")
+    yield "wanted = costume; return pk2_id; }"
 
 
 def main():

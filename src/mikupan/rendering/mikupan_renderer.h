@@ -266,6 +266,9 @@ void MikuPan_ClearScreenNegativeOverlay(void);
 void MikuPan_ClearPhotoPreviewOverlay(void);
 void MikuPan_ClearPhotoBasePreviewOverlay(void);
 void MikuPan_ClearPhotoNegativeOverlay(void);
+/// Draws the last photo review frame over the scene, for its fade-out.
+/// Returns 0, drawing nothing, if its images are not available.
+int MikuPan_RenderPhotoReviewFade(int x, int y, int w, int h, u_char alpha);
 void MikuPan_RenderPhotoPreviewTexture(int x, int y, int w, int h,
                                        u_char alpha);
 int MikuPan_RenderPhotoPreviewOverlayForFrame(void);
@@ -297,6 +300,10 @@ void MikuPan_RenderSpriteTextureId2DDepthStateFiltered(
     int nearest_sampler);
 void MikuPan_RenderSprite2DGSAlpha(sceGsTex0 *tex, float *buffer,
                                    u_long gs_alpha);
+/// Film grain: tex is the grain's TEX0, texture_id the RGBA8 image to draw.
+void MikuPan_RenderScreenGrain(sceGsTex0 *tex, unsigned int texture_id,
+                               float *buffer, int nearest_sampler,
+                               u_long gs_alpha);
 void MikuPan_RenderSprite2DFilteredGSAlpha(sceGsTex0 *tex, float *buffer,
                                            int nearest_sampler,
                                            u_long gs_alpha);

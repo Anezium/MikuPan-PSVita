@@ -282,7 +282,7 @@ void Setup(int aspect = MIKUPAN_ASPECT_AUTO, bool auxiliary = true) {
     MikuPan_ConvertScreenToNDCCoord(g_viewport, W, H, texture.width, texture.height);
     g_uniforms = {{}, {0, 1, auxiliary}, {0, 0, 1, 1}, {0, auxiliary ? 1.f : .375f, 1},
                   {.2f, .4f, .6f, .001f}, {}, {}};
-    MikuPan_ConvertPs2RectToRenderTextureUv(g_uniforms.uPhotoNegativeContentRect, 0, 0, 640, 448);
+    std::copy_n(photo_negative_content_rect, 4, g_uniforms.uPhotoNegativeContentRect);
     MikuPan_ConvertPs2RectToRenderTextureUv(g_uniforms.uPhotoNegativeRect, 128, 80, 384, 256);
     g_target = MIKUPAN_GPU_TARGET_WINDOW;
     g_current_shader = POSTPROCESS_SHADER;
@@ -461,7 +461,7 @@ void RejectInvalid() {
     for (float &f : uploaded) { f += .01f; reject(); }
     g_uniforms.uPhotoNegativeContentRect[0] = NAN; reject();
     g_uniforms.uPhotoNegativeContentRect[3] = 1.1f; reject();
-    g_uniforms.uPhotoNegativeRect[0] = 0; reject(); // outside content
+    g_uniforms.uPhotoNegativeContentRect[0] = .5f; reject(); // photo outside content
     g_uniforms.uPhotoNegativeRect[2] = .2f; reject(); // inverted
     g_uniforms.uPhotoNegativeRect[2] = g_uniforms.uPhotoNegativeRect[0] + .00001f; reject();
 }
@@ -475,8 +475,14 @@ int main() {
     GradeSelection();
     RejectInvalid();
     for (int mode : {MIKUPAN_ASPECT_AUTO, MIKUPAN_ASPECT_4_3, MIKUPAN_ASPECT_16_9})
-    for (bool aux : {false, true}) {
+    for (bool aux : {false, true})
+    for (bool inset : {false, true}) {
         Setup(mode, aux);
+        // The renderer covers the whole scene. The passes take any rectangle.
+        const float *content = g_uniforms.uPhotoNegativeContentRect;
+        assert(content[0] == 0 && content[1] == 0 && content[2] == 1 && content[3] == 1);
+        if (inset)
+            MikuPan_ConvertPs2RectToRenderTextureUv(g_uniforms.uPhotoNegativeContentRect, 0, 0, 640, 448);
         if (mode == MIKUPAN_ASPECT_AUTO) assert(g_viewport[2] == 960 && g_viewport[3] == 544);
         if (mode == MIKUPAN_ASPECT_4_3) assert(g_viewport[0] == 118 && g_viewport[2] == 724);
         if (mode == MIKUPAN_ASPECT_16_9) assert(g_viewport[1] == 2 && g_viewport[3] == 540);

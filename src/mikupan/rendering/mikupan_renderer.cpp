@@ -2372,6 +2372,9 @@ void MikuPan_EndFrame()
     }
     {
         const MikuPan_PhotoDebugInfo *photo_debug = MikuPan_GetPhotoDebugInfo();
+        // The negative source is a capture of the whole scene, in the scene's
+        // own shape. Mapping it to the 4:3 area squeezed the picture sideways
+        // and left the live scene visible at both sides of a wide screen.
         float photo_negative_content_rect[4] = {0.0f, 0.0f, 1.0f, 1.0f};
         float photo_negative_rect[4] = {0.0f, 0.0f, 1.0f, 1.0f};
         const int negative_w =
@@ -2392,9 +2395,6 @@ void MikuPan_EndFrame()
         const int photo_negative_source_enabled =
             photo_debug->negative_source_texture_id != 0;
 
-        MikuPan_ConvertPs2RectToRenderTextureUv(photo_negative_content_rect,
-                                                0.0f, 0.0f,
-                                                640.0f, 448.0f);
         MikuPan_ConvertPs2RectToRenderTextureUv(
             photo_negative_rect,
             (float)negative_x,

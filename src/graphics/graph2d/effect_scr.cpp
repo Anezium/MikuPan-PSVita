@@ -3611,6 +3611,13 @@ void SetForcusDepth2(/* s0 16 */ EFFECT_CONT *ec)
     }
 }
 
+#ifdef __vita__
+// CPU copy of the uploaded noise. The palette is a ramp in alpha, so a
+// pixel's index is its GS alpha.
+static u_char grain_alpha[128 * 128], grain_grey[128 * 128];
+static bool grain_changed = true;
+#endif
+
 // Keep the pattern and CLUT off the per-tick stack. The two uploads and
 // their 16,640 RNG calls also have to run when a hidden tick changes grain.
 #ifdef __vita__
@@ -3629,6 +3636,14 @@ static void EffectScrUploadGrain(u_char alpmx, u_char colmx)
         const u_int grey = (u_char)(colmx * vu0Rand());
         pal[i] = (i << 24) | (grey << 16) | (grey << 8) | grey;
     }
+#ifdef __vita__
+    for (int i = 0; i < 128 * 128; ++i)
+    {
+        grain_alpha[i] = pat[i];
+        grain_grey[i] = (u_char)pal[pat[i]];
+    }
+    grain_changed = true;
+#endif
 
     sceGsSetDefLoadImage(&image, 0x37fc, 2, 0x13, 0, 0, 128, 128);
     sceGsSetDefLoadImage(&clut, 0x383c, 1, 0, 0, 0, 16, 32);
@@ -3644,25 +3659,133 @@ void MakeRDither3()
 }
 
 #ifdef __vita__
-// The two film effects use a fixed unrotated 640x448 quad. Keep the
-// native SetTexDirectS2 UV, depth, presentation and sampler conventions
-// without emitting a GIF packet. Leave unusual texture states to the shim.
-static bool EffectScrDrawGrain(SPRITE_DATA &sd, const DRAW_ENV &de)
+// Both film effects draw the noise three times, at texel offsets (0,0),
+// (64,0) and (0,64), and cross-fade the layers 120 degrees apart. That would
+// be up to six fullscreen passes per frame here. The layers share one texel
+// grid, so combine them into a single 128x128 layer on the CPU instead. It
+// gives the same picture for the cost of one layer:
+//   sign  1: Cd * (1 + As) [- Cs * As]   GS ALPHA 0x41, 0x49
+//   sign  0: Cd +- Cs * As               GS ALPHA 0x48, 0x42
+//   sign -1: Cd * (1 - As) + Cs * As     GS ALPHA 0x44
+// weight[] holds the three GS vertex alphas (128 = 1.0).
+static void EffectScrCombineGrain(u_int *out, const int weight[3], int sign)
 {
-    auto *tex = &sd.g_GsTex0;
-    if (!MikuPan_IsScreenDitherTexture(tex) || !sd.clamp_u || !sd.clamp_v)
-        return false;
+    constexpr int One = 128 * 128; // texel alpha times vertex alpha
 
+    // Grey is the summed Cs * As over the combined alpha.
+    static u_int per_alpha[256];
+    if (!per_alpha[1])
+        for (u_int i = 1; i < 256; ++i)
+            per_alpha[i] = (255u << 16) / (64u * i);
+
+    for (int y = 0; y < 128; ++y)
+    {
+        for (int half = 0; half < 128; half += 64)
+        {
+            const int here = y * 128 + half;
+            const int across = y * 128 + (half ^ 64);
+            const int below = ((y + 64) & 127) * 128 + half;
+            const u_char *a0 = &grain_alpha[here], *a1 = &grain_alpha[across], *a2 = &grain_alpha[below];
+            const u_char *g0 = &grain_grey[here], *g1 = &grain_grey[across], *g2 = &grain_grey[below];
+            u_int alpha[64], colour[64];
+
+            for (int x = 0; x < 64; ++x)
+            {
+                const u_int l0 = a0[x] * weight[0], l1 = a1[x] * weight[1], l2 = a2[x] * weight[2];
+                const u_int m0 = One + sign * (int)l0;
+                const u_int m1 = One + sign * (int)l1;
+                const u_int m2 = One + sign * (int)l2;
+                // Twice Cd is already the most a layer can do. Limiting the
+                // intermediates keeps every product within 32 bits.
+                const u_int first = (m0 * m1) >> 14;
+                const u_int product = ((first < 2 * One ? first : 2 * One) * m2) >> 14;
+                const u_int total = sign > 0 ? product - One : sign < 0 ? One - product : l0 + l1 + l2;
+                u_int c = (l0 * g0[x]) >> 8;
+                c = ((c * m1) >> 14) + ((l1 * g1[x]) >> 8);
+                c = c < 65535 ? c : 65535;
+                c = ((c * m2) >> 14) + ((l2 * g2[x]) >> 8);
+                const u_int scaled = (total * 255 + One / 2) >> 14;
+                alpha[x] = scaled < 255 ? scaled : 255;
+                colour[x] = c;
+            }
+            for (int x = 0; x < 64; ++x)
+            {
+                const u_int grey = (colour[x] * per_alpha[alpha[x]]) >> 16;
+                out[here + x] = (alpha[x] << 24) | ((grey < 255 ? grey : 255) * 0x010101u);
+            }
+        }
+    }
+}
+
+// One noise texel covers the same whole number of scene pixels everywhere,
+// as close as possible to the size of a PS2 pixel. A fractional size makes
+// nearest sampling alternate between narrow and wide grains.
+static void EffectScrGrainQuad(float (&vertices)[4][12], float cx, float cy,
+                               float scene_w, float scene_h)
+{
+    int cell = (int)(scene_h / 448.0f + 0.5f);
+    if (cell < 1)
+        cell = 1;
+    const float u = ((int)floorf(cx) & 127) / 128.0f;
+    const float v = ((int)floorf(cy) & 127) / 128.0f;
+    for (int i = 0; i < 4; ++i)
+    {
+        float *p = vertices[i];
+        p[0] = i & 1 ? u + scene_w / (128.0f * cell) : u;
+        p[1] = i & 2 ? v + scene_h / (128.0f * cell) : v;
+        p[8] = i & 1 ? 1.0f : -1.0f;
+        p[9] = i & 2 ? -1.0f : 1.0f;
+    }
+}
+
+static bool EffectScrDrawGrain(SPRITE_DATA &sd, u_long blend, float cx, float cy,
+                               float phase, float alp)
+{
+    alignas(16) static u_int pixels[128 * 128];
+    static unsigned int texture;
+    static int drawn[4];
+
+    int sign;
+    switch (blend & 0xff)
+    {
+    case 0x41: case 0x49: sign = 1; break;
+    case 0x42: case 0x48: sign = 0; break;
+    case 0x44: sign = -1; break;
+    default: return false;
+    }
+
+    int weight[4] = {0, 0, 0, sign};
+    for (int i = 0; i < 3; ++i)
+    {
+        const float a = (SgSinf(((phase + i * 120.0f) * PI) / 180.0f) + 1.0f) * alp;
+        weight[i] = !(a > 0.0f) ? 0 : a >= 255.0f ? 255 : (int)a;
+        if (sign < 0 && weight[i] > 128)
+            weight[i] = 128;
+    }
+    if (!(weight[0] | weight[1] | weight[2]))
+        return true;
+
+    if (!texture || grain_changed || memcmp(weight, drawn, sizeof(drawn)) != 0)
+    {
+        EffectScrCombineGrain(pixels, weight, sign);
+        if (texture)
+            MikuPan_GPUUploadTextureRGBA8(texture, 128, 128, pixels, 128 * 4);
+        else
+            texture = MikuPan_GPUCreateTextureRGBA8(128, 128, pixels, 128 * 4, 1, 0);
+        if (!texture)
+            return false;
+        memcpy(drawn, weight, sizeof(drawn));
+        grain_changed = false;
+    }
+
+    float w = (float)MikuPan_GPUGetSceneWidth(), h = (float)MikuPan_GPUGetSceneHeight();
+    if (w <= 0.0f || h <= 0.0f)
+        MikuPan_GetFrameRenderResolution(&w, &h);
     float vertices[4][12];
-    EffectScrBuildQuad(vertices, sd, (sd.clamp_u & 0xffffu) / 2048.0f,
-                       (sd.clamp_v & 0xffffu) / 2048.0f,
-                       ((u_int)sd.clamp_u >> 16) / 2048.0f,
-                       ((u_int)sd.clamp_v >> 16) / 2048.0f, sd.alpha);
-    float *quad = &vertices[0][0];
-    MikuPan_ApplyScreenDitherPresentationScale(tex, quad, 4);
-    MikuPan_ExpandScreenEffectQuadNoStretch(quad, 4);
-    MikuPan_RenderSprite2DFilteredGSAlpha(
-        tex, quad, MikuPan_GetScreenDitherNearestSampler(tex, 1), de.alpha);
+    EffectScrBuildQuad(vertices, sd, 0.0f, 0.0f, 1.0f, 1.0f, 128);
+    EffectScrGrainQuad(vertices, cx, cy, w, h);
+    MikuPan_RenderScreenGrain(&sd.g_GsTex0, texture, &vertices[0][0],
+                              MikuPan_GetScreenDitherNearestSampler(&sd.g_GsTex0, 1), blend);
     return true;
 }
 #endif
@@ -3843,28 +3966,13 @@ void SubDither3(/* s0 16 */ int type, /* f27 65 */ float alp, /* f28 66 */ float
     sd2.clamp_v = (int)((cy + 512.0f) * 16.0f) << 16 | (int)(cy * 16.0f);
 
 #ifdef __vita__
-    /*
-     * The PS2 draws the noise three times, at offsets (0,0), (64,0) and
-     * (0,64), cross-fading their alphas 120 degrees apart. Most modes here
-     * (0x41 in finder mode) take two fullscreen blended passes per layer on
-     * the GXM backend, so the three layers cost six fullscreen passes per
-     * frame on the SGX543. The three alphas always sum to 3 * alp, so draw
-     * one camera-scrolled layer carrying that summed alpha instead: two
-     * passes. The sprite path clamps vertex alpha at 0x80, so in the finder
-     * (alp 53..80) the layer runs at full texel alpha: the grain amplitude
-     * stays close to the three layers combined, the average contrast lift
-     * is a little lower, and the slow three-pattern cross-fade is dropped.
-     */
+    if (EffectScrDrawGrain(sd2, de2.alpha, cx, cy, cnf, alp))
     {
-        const float total_alpha = 3.0f * alp;
-
-        sd2.alpha = total_alpha >= 255.0f ? 255 :
-                    (!(total_alpha > 0.0f) ? 0 : (u_char)total_alpha);
+        if (stop_effects == 0)
+            cnf += spd;
+        return;
     }
-
-    if (!EffectScrDrawGrain(sd2, de2))
-        SetTexDirectS2(-2, &sd2, &de2, 0);
-#else
+#endif
     sd2.alpha = (SgSinf((cnf * PI) / 180.0f) + 1.0f) * alp;
 
     SetTexDirectS2(-2, &sd2, &de2, 0);
@@ -3880,7 +3988,6 @@ void SubDither3(/* s0 16 */ int type, /* f27 65 */ float alp, /* f28 66 */ float
     sd2.alpha = (SgSinf(((cnf + 240.0f) * PI) / 180.0f) + 1.0f) * alp;
 
     SetTexDirectS2(-2, &sd2, &de2, 0);
-#endif
     
     if (stop_effects == 0)
     {
@@ -4047,34 +4154,33 @@ void SubDither4(/* f27 65 */ float alp, /* f28 66 */ float spd)
         return;
     }
 #endif
+#ifdef __vita__
+    if (EffectScrDrawGrain(sd, de.alpha, cx, cy, cnf, alp))
+    {
+        if (stop_effects == 0)
+            cnf += spd;
+        return;
+    }
+#endif
     sd.clamp_u = (u_int)(int)((cx + 640.0f) * 16.0f) << 16 | (u_int)(int)(cx * 16.0f);
     sd.clamp_v = (u_int)(int)((cy + 512.0f) * 16.0f) << 16 | (u_int)(int)(cy * 16.0f);
     // Unlike SubDither3, these layers use source-over at three distinct
     // UV offsets. Summing their alpha would change both grain and contrast.
     sd.alpha = (SgSinf((cnf * PI) / 180.0f) + 1.0f) * alp;
 
-#ifdef __vita__
-    if ((sd.alpha != 0 || MikuPan_GetShaderOverride() >= 0) && !EffectScrDrawGrain(sd, de))
-#endif
-        SetTexDirectS2(-2, &sd, &de, 0);
+    SetTexDirectS2(-2, &sd, &de, 0);
 
     sd.clamp_u = (u_int)(int)((cx + 704.0f) * 16.0f) << 16 | (u_int)(int)((cx + 64.0f) * 16.0f);
     sd.clamp_v = (u_int)(int)((cy + 512.0f) * 16.0f) << 16 | (u_int)(int)(cy * 16.0f);
     sd.alpha = (SgSinf(((cnf + 120.0f) * PI) / 180.0f) + 1.0f) * alp;
 
-#ifdef __vita__
-    if ((sd.alpha != 0 || MikuPan_GetShaderOverride() >= 0) && !EffectScrDrawGrain(sd, de))
-#endif
-        SetTexDirectS2(-2, &sd, &de, 0);
+    SetTexDirectS2(-2, &sd, &de, 0);
 
     sd.clamp_u = (u_int)(int)((cx + 640.0f) * 16.0f) << 16 | (u_int)(int)(cx * 16.0f);
     sd.clamp_v = (u_int)(int)((cy + 576.0f) * 16.0f) << 16 | (u_int)(int)((cy + 64.0f) * 16.0f);
     sd.alpha = (SgSinf(((cnf + 240.0f) * PI) / 180.0f) + 1.0f) * alp;
 
-#ifdef __vita__
-    if ((sd.alpha != 0 || MikuPan_GetShaderOverride() >= 0) && !EffectScrDrawGrain(sd, de))
-#endif
-        SetTexDirectS2(-2, &sd, &de, 0);
+    SetTexDirectS2(-2, &sd, &de, 0);
     
     if (stop_effects == 0)
     {

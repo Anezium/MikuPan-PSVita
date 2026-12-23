@@ -157,8 +157,9 @@ European data is still what the game runs on.
    Miku's Costume**. That setting applies from the next chapter or save you load.
 
 You can delete `ux0:data/MikuPan/xbox/Media` afterwards, but keep the rest of the
-`xbox` folder: it holds the imported costumes. Battle Mode keeps the PS2 costumes,
-and a save made with an Xbox costume loads as Normal if that costume is missing.
+`xbox` folder: it holds the imported costumes. Battle Mode's own menu lists only the
+PS2 costumes; to wear an Xbox one there, use **Miku's Costume**. A save made with an
+Xbox costume loads as Normal if that costume is missing.
 
 If the import finds nothing, check that both folders are at the paths above, and
 that the files come from the Xbox version rather than the PS2 one.

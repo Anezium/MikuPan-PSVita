@@ -115,19 +115,40 @@ together in `ux0:data/MikuPan/`.
 
 ## Xbox costumes
 
-The Xbox version added costumes for Miku: a China dress, three kimonos, a school
-uniform (European disc only), and its own versions of Normal and Special 1–3. To
-wear them, use your own Xbox copy of the game:
+The Xbox version added costumes for Miku. The port can import them from **your own
+Xbox copy** of the game; no Xbox file is included in the download, and your PS2
+European data is still what the game runs on.
 
-1. Copy the disc's `Media` folder into `ux0:data/MikuPan/xbox/`. Only
-   `Media/3ddata/man/mdl` and `Media/3ddata/man/anm` are needed.
-2. Choose **Settings → Special → Xbox Costumes → Import**.
-3. Pick a costume in the Story Mode menu, or in **Settings → Special → Miku's
-   Costume**.
+| Xbox disc | Costumes | Kimono light |
+| --- | --- | --- |
+| **European** (*Project Zero*, recommended) | All 9: China dress, red, blue and floral kimonos, school uniform, and the Xbox versions of Normal and Special 1–3 | Paper lantern |
+| **American** (*Fatal Frame*) | 8: no school uniform | PS2 flashlight |
 
-The kimonos carry a paper lantern when they come from the European disc; from
-the American one they keep the PS2 flashlight. Once the import is done, you can
-delete the copied `Media` folder.
+1. **Extract the disc image on your PC** with a tool that reads Xbox images, such
+   as [extract-xiso](https://github.com/XboxDev/extract-xiso):
+   `extract-xiso -x "game.iso"`. You get a folder with `default.xbe` and `Media`.
+2. **Copy two folders to the Vita** (VitaShell, over USB or FTP), about 46 MB in
+   all. Create the missing folders so that you end up with:
+
+   ```text
+   ux0:data/MikuPan/xbox/Media/3ddata/man/mdl/   (m000_miku.mpx, m000_miku.xpr, ...)
+   ux0:data/MikuPan/xbox/Media/3ddata/man/anm/   (m000_miku.anm)
+   ```
+
+   Only the files whose names start with `m000_` are used (about 7 MB), so you can
+   leave the others out. Copying the whole `Media` folder works too, but takes
+   more than 1 GB.
+3. **Import them:** in the game, open **Settings → Special → Xbox Costumes** and
+   choose **Import**. The line below the list says how many were installed.
+4. **Wear one:** pick it in the Story Mode menu, or in **Settings → Special →
+   Miku's Costume**. That setting applies from the next chapter or save you load.
+
+You can delete `ux0:data/MikuPan/xbox/Media` afterwards, but keep the rest of the
+`xbox` folder: it holds the imported costumes. Battle Mode keeps the PS2 costumes,
+and a save made with an Xbox costume loads as Normal if that costume is missing.
+
+If the import finds nothing, check that both folders are at the paths above, and
+that the files come from the Xbox version rather than the PS2 one.
 
 ## Cheats
 

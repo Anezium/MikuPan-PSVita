@@ -396,14 +396,6 @@ static void PauseDraw(u_char alp)
     {
         DrawMessageBox(0xf000, 56.0f, 329.0f, 528.0f, 81.0f, ps_dsp.msg_alp);
 
-#ifdef BUILD_EU_VERSION
-        YesNoCrslOKR(0xa000, pause_wrk.csr[1] * 132 + 178, 368.0f, 0x808080,
-                     ps_dsp.msg_alp, 2.0f);
-#else
-        YesNoCrslOKR(0xa000, pause_wrk.csr[1] * 132 + 178, 366.0f, 0x808080,
-                     ps_dsp.msg_alp, 2.0f);
-#endif
-
         if (ingame_wrk.game == 1)
         {
             PutStringYW(6, 36, 320, 346, 0x808080, ps_dsp.msg_alp, 0x5000, 1);
@@ -413,7 +405,17 @@ static void PauseDraw(u_char alp)
             PutStringYW(6, 30, 320, 346, 0x808080, ps_dsp.msg_alp, 0x5000, 1);
         }
 
-        PutStringYW(6, 31, 48, 371, 0x808080, ps_dsp.msg_alp, 0x5000, 0);
+        if (!PutChineseChoiceMessageYW(6, 31, pause_wrk.csr[1], 48, 371, ps_dsp.msg_alp, 0x5000))
+        {
+#ifdef BUILD_EU_VERSION
+            YesNoCrslOKR(0xa000, pause_wrk.csr[1] * 132 + 178, 368.0f, 0x808080,
+                         ps_dsp.msg_alp, 2.0f);
+#else
+            YesNoCrslOKR(0xa000, pause_wrk.csr[1] * 132 + 178, 366.0f, 0x808080,
+                         ps_dsp.msg_alp, 2.0f);
+#endif
+            PutStringYW(6, 31, 48, 371, 0x808080, ps_dsp.msg_alp, 0x5000, 0);
+        }
     }
 }
 

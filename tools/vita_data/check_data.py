@@ -19,6 +19,9 @@ if not UNDUB_TOOL.is_file() and (KIT.parent / "make_undub_pack.py").is_file():
 EU_UNDUB = "IMG_TEX_EU_UNDUB.BIN"
 JP_TEXT = "JapaneseText.bin"
 JP_TEXT_SHA256 = "7a1b5019506622da4406a068dc920dc69a9e304d3b843d490149dd5921fa10ad"
+CN_TEXT = "ChineseText.bin"
+CN_TEXT_SIZE = 642943
+CN_TEXT_SHA256 = "360d63ebf77a0c3d90cb6e96005db7f90bea3e68f83f399710cc37dfdc47839c"
 ENTRY_COUNT = 2169
 MESSAGE_ENTRY = 40
 EU_PACK = "IMG_TEX_EU.BIN"
@@ -222,6 +225,12 @@ def check_japanese_text(path):
             f"Invalid {path}. Regenerate it with make_japanese_text.py from the Japanese disc.")
 
 
+def check_chinese_text(path):
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size == CN_TEXT_SIZE and
+            hashlib.sha256(path.read_bytes()).hexdigest() == CN_TEXT_SHA256,
+            f"Invalid {path}. Regenerate it with make_chinese_text.py from the Simplified Chinese disc.")
+
+
 def check_folder(root, *, archives_only=False, require_movies=False, japanese=False):
     require(root.is_dir(), f"Expected an extracted data directory at {root}.")
     warnings = list(configuration_warnings(root, japanese))
@@ -239,6 +248,10 @@ def check_folder(root, *, archives_only=False, require_movies=False, japanese=Fa
     if not archives_only and (text.exists() or text.is_symlink()):
         check_japanese_text(text)
         result.append(f"{text} / Japanese messages and original fonts verified")
+    cn_text = folder / CN_TEXT
+    if not archives_only and (cn_text.exists() or cn_text.is_symlink()):
+        check_chinese_text(cn_text)
+        result.append(f"{cn_text} / Simplified Chinese messages and fonts verified")
     if not archives_only:
         packs = [p / EU_PACK for p in folders if (p / EU_PACK).is_file()]
         require(packs, f"Missing {EU_PACK}. Bake it from this disc on a computer.")

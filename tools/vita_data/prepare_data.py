@@ -12,11 +12,12 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from check_data import (BD, DISC_ID, EU_PACK, HD, JP_TEXT, TITLE_ID, UNDUB_TOOL, InvalidData,
+from check_data import (BD, CN_TEXT, DISC_ID, EU_PACK, HD, JP_TEXT, TITLE_ID, UNDUB_TOOL, InvalidData,
                         check_archives, check_folder, check_index_size, eu_only, movie_paths, require)
 
 KIT = Path(__file__).resolve().parent
 TEXT_TOOL = UNDUB_TOOL.with_name("make_japanese_text.py")
+CHINESE_TEXT_TOOL = UNDUB_TOOL.with_name("make_chinese_text.py")
 SOURCE = KIT / "source"
 if not SOURCE.is_dir():
     SOURCE = KIT.parents[1] if (KIT.parents[1] / "src/mikupan").is_dir() else KIT.parents[1] / "engine/MikuPan"
@@ -159,7 +160,7 @@ def find_baker(work, requested):
     raise InvalidData("CMake finished without producing sgdstitch.")
 
 
-def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices_only=False):
+def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices_only=False, chinese=None):
     # Stage beside the final path. No source file, existing installation or save is updated.
     src = src.resolve(strict=True)
     require(not dest.is_symlink() and not dest.exists(), f"Output already exists at {dest}. Choose a new --out folder.")
@@ -175,6 +176,12 @@ def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices
         require(not japanese.samefile(src), "Select separate European and Japanese discs.")
         require(UNDUB_TOOL.is_file(), "Missing make_undub_pack.py. Extract the complete data kit.")
         require(voices_only or TEXT_TOOL.is_file(), "Missing make_japanese_text.py. Extract the complete data kit.")
+    if chinese is not None:
+        chinese = chinese.resolve(strict=True)
+        require(chinese.is_file() or chinese.is_dir(), "Select the Chinese ISO or an extracted directory.")
+        require(chinese not in dest.parents, "Choose an output folder outside the Chinese source directory.")
+        require(not chinese.samefile(src), "Select separate European and Chinese discs.")
+        require(CHINESE_TEXT_TOOL.is_file(), "Missing make_chinese_text.py. Extract the complete data kit.")
     with ExitStack() as stack:
         disc = Extracted(src) if src.is_dir() else Iso9660(stack.enter_context(src.open("rb")))
         hd, bd = disc.record(HD), disc.record(BD)
@@ -208,6 +215,11 @@ def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices
             subprocess.run([sys.executable, "-B", str(TEXT_TOOL), str(japanese), "--out", str(stage)],
                            check=True, stdout=subprocess.DEVNULL)
             require((stage / JP_TEXT).is_file(), "Japanese text extraction produced no file.")
+        if chinese is not None:
+            print("Extracting Simplified Chinese messages, fonts and menu labels...", flush=True)
+            subprocess.run([sys.executable, "-B", str(CHINESE_TEXT_TOOL), str(chinese), "--out", str(stage)],
+                           check=True, stdout=subprocess.DEVNULL)
+            require((stage / CN_TEXT).is_file(), "Chinese text extraction produced no file.")
         print("Copying disc archives and checking the message bank...", flush=True)
         disc.copy(hd, stage / HD)
         disc.copy(bd, stage / BD)
@@ -241,6 +253,8 @@ def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices
         print("Open Options > Special > Japanese Disc, choose Search, then restart. Select the subtitle language in the game.")
         if not voices_only:
             print("Japanese Text is available independently under Options > Special. Restart after changing it.")
+    if chinese is not None:
+        print("Simplified Chinese is available independently under Options > Special. Restart after changing it.")
     return "EU"
 
 
@@ -251,12 +265,13 @@ def main():
     parser.add_argument("--region", type=eu_only, metavar="EU", help="European Project Zero, SLES-50821")
     parser.add_argument("--japanese", type=Path, help="Also prepare voices, movies and text from Zero (SLPS-25074)")
     parser.add_argument("--voices-only", action="store_true", help="With --japanese, omit the text pack")
+    parser.add_argument("--chinese", type=Path, help="Also prepare Simplified Chinese text from the Feigao SLPS-25074 disc")
     parser.add_argument("--baker", type=Path, help="Use a locally built sgdstitch executable")
     parser.add_argument("--allow-missing-movies", action="store_true", help="Allow incomplete cutscene folders")
     args = parser.parse_args()
     try:
         prepare(args.source, args.out, baker=args.baker, allow_missing=args.allow_missing_movies,
-                japanese=args.japanese, voices_only=args.voices_only)
+                japanese=args.japanese, voices_only=args.voices_only, chinese=args.chinese)
     except (OSError, InvalidData, subprocess.CalledProcessError, OverflowError) as error:
         print(f"ERROR  {error}", file=sys.stderr)
         return 1

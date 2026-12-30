@@ -2,6 +2,7 @@
 #include "mikupan_i18n.h"
 
 #include "mikupan/io/mikupan_file.h"
+#include "mikupan/mikupan_config.h"
 #include "mikupan/mikupan_utils.h"
 
 #include <array>
@@ -15,20 +16,23 @@ MIKUPAN_NAMESPACE_BEGIN
 namespace
 {
 
-/* Index matches MikuPan_GetUiLanguage(): 0=EN, 1=FR, 2=DE, 3=ES, 4=IT.
+/* Index 0..4 matches MikuPan_GetUiLanguage(): 0=EN, 1=FR, 2=DE, 3=ES, 4=IT.
+ * Index 5 is Simplified Chinese (active when chinese_text_enabled is set).
  * English has no .po file - MikuPan_Translate falls back to msgid for it. */
-constexpr const char *kLanguagePoFile[5] = {
+constexpr int kChineseUiLanguageIndex = 5;
+constexpr const char *kLanguagePoFile[6] = {
     nullptr,
     "resources/lang/fr.po",
     "resources/lang/de.po",
     "resources/lang/es.po",
     "resources/lang/it.po",
+    "resources/lang/zh-Hans.po",
 };
 
 using TranslationTable = std::unordered_map<std::string, std::string>;
 
-std::array<TranslationTable, 5> g_translations;
-std::array<bool, 5> g_translations_loaded = {};
+std::array<TranslationTable, 6> g_translations;
+std::array<bool, 6> g_translations_loaded = {};
 
 std::string UnescapePoString(const std::string &raw)
 {
@@ -203,20 +207,31 @@ void LoadLanguageTable(int lang)
         return;
     }
 
+    std::string content;
     char po_path[1024];
-    if (!MikuPan_ResolveBasePath(relative_path, po_path, sizeof(po_path)))
+    if (MikuPan_ResolveBasePath(relative_path, po_path, sizeof(po_path)))
+    {
+        u_int file_size = MikuPan_GetFileSize(po_path);
+        if (file_size > 0)
+        {
+            content.resize(file_size);
+            MikuPan_ReadFullFile(po_path, content.data());
+        }
+    }
+#ifdef MIKUPAN_VITA_EMBEDDED_CHINESE_UI
+    if (content.empty())
+    {
+        std::vector<unsigned char> embedded;
+        if (MikuPan_LoadEmbeddedChineseAsset(relative_path, embedded))
+        {
+            content.assign(reinterpret_cast<const char *>(embedded.data()), embedded.size());
+        }
+    }
+#endif
+    if (content.empty())
     {
         return;
     }
-
-    u_int file_size = MikuPan_GetFileSize(po_path);
-    if (file_size == 0)
-    {
-        return;
-    }
-
-    std::string content(file_size, '\0');
-    MikuPan_ReadFullFile(po_path, content.data());
 
     ParsePoContent(content, g_translations[lang]);
 }
@@ -230,8 +245,14 @@ const char *MikuPan_Translate(const char *msgid)
         return msgid;
     }
 
+#ifdef BUILD_EU_VERSION
+    const int lang = mikupan_configuration.chinese_text_enabled != 0
+        ? kChineseUiLanguageIndex
+        : MikuPan_GetUiLanguage();
+#else
     const int lang = MikuPan_GetUiLanguage();
-    if (lang < 0 || lang >= 5 || kLanguagePoFile[lang] == nullptr)
+#endif
+    if (lang < 0 || lang >= 6 || kLanguagePoFile[lang] == nullptr)
     {
         return msgid;
     }
@@ -247,7 +268,7 @@ const char *MikuPan_Translate(const char *msgid)
 
 void MikuPan_TranslationsReset(void)
 {
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 6; i++)
     {
         g_translations[i].clear();
         g_translations_loaded[i] = false;

@@ -30,6 +30,8 @@
 #include "os/eeiop/cdvd/eecdvd.h"
 #include "os/eeiop/eese.h"
 
+#include <algorithm>
+#include <array>
 #include <string.h>
 
 #ifdef BUILD_EU_VERSION
@@ -1521,24 +1523,32 @@ static void MessageWindow(short int pos_x, short int pos_y, short int alpha)
         else if (item_use_dat[menu_item_wrk[ig_menu_wrk.csr[1]].item_no].type == 2)
         {
             PutStringYW(IGMSG_MENU_ITEM, 3, pos_x + 48, pos_y + 356, 0x808080, alpha, 0xf000, 0);
-            PutStringYW(25, 1, pos_x + 48, pos_y + 382, 0x808080, alpha, 0xf000, 0);
+            if (!PutChineseChoiceMessageYW(IGMSG_MENU_ITEM, 1, ig_menu_wrk.csr[2],
+                                           pos_x + 48, pos_y + 382, alpha, 0xf000))
+            {
+                PutStringYW(25, 1, pos_x + 48, pos_y + 382, 0x808080, alpha, 0xf000, 0);
 
 #ifdef BUILD_EU_VERSION
-            YesNoCrslOKR(0x14000, ig_menu_wrk.csr[2] * 132 + 178, 380.0f, 0x808080, 128.0f, 2.0f);
+                YesNoCrslOKR(0x14000, ig_menu_wrk.csr[2] * 132 + 178, 380.0f, 0x808080, 128.0f, 2.0f);
 #else
-            YesNoCrslOKR(0x14000, ig_menu_wrk.csr[2] * 132 + 178, 378.0f, 0x808080, 128.0f, 2.0f);
+                YesNoCrslOKR(0x14000, ig_menu_wrk.csr[2] * 132 + 178, 378.0f, 0x808080, 128.0f, 2.0f);
 #endif
+            }
         }
         else
         {
             PutStringYW(IGMSG_MENU_ITEM, 0, pos_x + 48, pos_y + 356, 0x808080, alpha, 0xf000, 0);
-            PutStringYW(IGMSG_MENU_ITEM, 1, pos_x + 48, pos_y + 382, 0x808080, alpha, 0xf000, 0);
+            if (!PutChineseChoiceMessageYW(IGMSG_MENU_ITEM, 1, ig_menu_wrk.csr[2],
+                                           pos_x + 48, pos_y + 382, alpha, 0xf000))
+            {
+                PutStringYW(IGMSG_MENU_ITEM, 1, pos_x + 48, pos_y + 382, 0x808080, alpha, 0xf000, 0);
 
 #ifdef BUILD_EU_VERSION
-            YesNoCrslOKR(0x14000, ig_menu_wrk.csr[2] * 132 + 178, 380.0f, 0x808080, 128.0f, 2.0f);
+                YesNoCrslOKR(0x14000, ig_menu_wrk.csr[2] * 132 + 178, 380.0f, 0x808080, 128.0f, 2.0f);
 #else
-            YesNoCrslOKR(0x14000, ig_menu_wrk.csr[2] * 132 + 178, 378.0f, 0x808080, 128.0f, 2.0f);
+                YesNoCrslOKR(0x14000, ig_menu_wrk.csr[2] * 132 + 178, 378.0f, 0x808080, 128.0f, 2.0f);
 #endif
+            }
         }
     }
     else if (ig_menu_wrk.mode == IGMENU_MODE_ITEM_USE_END)
@@ -1849,7 +1859,7 @@ int PutJapaneseCaptionYW(int sprite, int x, int y, int alpha, int pri)
         label.str = text;
         label.pos_x = x;
         label.pos_y = y + (mapLabel ? 0 : 3); // Button captions are 30 px tall.
-        if (sprite == MAP_FNT_PRESENT) label.x_wide = -2;
+        if (sprite == MAP_FNT_PRESENT && !JapaneseText::pack.IsChinese()) label.x_wide = -2;
         label.r = label.g = label.b = 0x80;
         label.alpha = alpha;
         label.pri = pri;
@@ -1858,6 +1868,148 @@ int PutJapaneseCaptionYW(int sprite, int x, int y, int alpha, int pri)
     }
 #endif
     return 0;
+}
+
+bool PutChineseChoiceMessageYW(u_char kind, u_char message, u_char selected,
+                               short x, short y, u_char alpha, int priority,
+                               int two_choice_spacing, short center_x)
+{
+#ifdef BUILD_EU_VERSION
+    if (!JapaneseText::pack.IsChinese())
+        return false;
+
+    const auto entry = JapaneseText::pack.Ingame(kind, message);
+    if (!entry.data || entry.size == 0 || entry.size > 512)
+        return false;
+
+    const u_char *text = entry.data;
+    const size_t size = entry.size;
+    size_t line_start = 0;
+    size_t stop = 0;
+    int row_y = y;
+    int line_spacing = 0;
+    for (size_t i = 0; i < size; )
+    {
+        const u_char code = text[i];
+        if (code == 0xff)
+        {
+            stop = i;
+            break;
+        }
+        size_t length = 1;
+        if ((code >= 0xf0 && code <= 0xf4) || code == 0xf7 || code == 0xf8)
+            length = 2;
+        else if (code == 0xfb)
+            length = 3;
+        else if (code == 0xfd)
+            length = 4;
+        else if (code == 0xfa || code == 0xfe)
+        {
+            line_start = i + 1;
+            row_y += 24 + line_spacing;
+        }
+        else if (code >= 0xf5)
+            return false;
+
+        if (length > size - i)
+            return false;
+        if (code == 0xf8)
+            line_spacing = text[i + 1];
+        i += length;
+    }
+
+    std::array<std::array<u_char, 64>, 3> labels{};
+    std::array<size_t, 3> lengths{};
+    int count = 0;
+    size_t i = line_start;
+    while (i < stop)
+    {
+        while (i < stop && text[i] == 0)
+            ++i;
+        if (i == stop)
+            break;
+        if (count == static_cast<int>(labels.size()))
+            return false;
+
+        const size_t begin = i;
+        size_t last_glyph = begin;
+        while (i < stop)
+        {
+            const u_char code = text[i];
+            if (code >= 0xf5 || (code == 0 && i + 1 < stop && text[i + 1] == 0))
+                break;
+            i += code >= 0xf0 ? 2 : 1;
+            if (code != 0)
+                last_glyph = i;
+        }
+        const size_t length = last_glyph - begin;
+        if (length == 0 || length >= labels[count].size() || i > stop)
+            return false;
+        memcpy(labels[count].data(), text + begin, length);
+        labels[count][length] = 0xff;
+        lengths[count] = length + 1;
+        ++count;
+    }
+
+    if (count < 2 || selected >= count)
+        return false;
+
+    STR_DAT style = {};
+    style.pos_x = x;
+    style.pos_y = y;
+    style.r = style.g = style.b = 0x80;
+    style.alpha = alpha;
+    style.pri = priority;
+    DISP_STR draw;
+    CopyStrDToStr(&draw, &style);
+
+    if (line_start > 0)
+    {
+        std::array<u_char, 512> prompt{};
+        memcpy(prompt.data(), text, line_start - 1);
+        prompt[line_start - 1] = 0xff;
+        if (u_char *owned = JapaneseText::pack.CopyScratch(prompt.data(), line_start))
+        {
+            draw.str = owned;
+            SetMessageV2(&draw);
+        }
+    }
+
+    const int spacing = count == 2 ? two_choice_spacing : 160;
+    MikuPan_BeginLate2DOverlayQueue();
+    for (int label = 0; label < count; ++label)
+    {
+        u_char *owned = JapaneseText::pack.CopyScratch(labels[label].data(), lengths[label]);
+        if (!owned)
+            continue;
+        const int width = GetStrWidth(owned);
+        const int center = center_x + (label * 2 - count + 1) * spacing / 2;
+        const int box_width = std::max(70, width + 22);
+        if (label == selected)
+        {
+            CmnCursol(center - box_width / 2, row_y - 3, box_width, 29,
+                      128.0f, alpha, priority + 1);
+        }
+        CopyStrDToStr(&draw, &style);
+        draw.str = owned;
+        draw.pos_x = center - width / 2;
+        draw.pos_y = row_y;
+        SetMessageV2(&draw);
+    }
+    MikuPan_EndLate2DOverlayQueue();
+    return true;
+#else
+    (void)kind;
+    (void)message;
+    (void)selected;
+    (void)x;
+    (void)y;
+    (void)alpha;
+    (void)priority;
+    (void)two_choice_spacing;
+    (void)center_x;
+    return false;
+#endif
 }
 
 void PutStringYW(u_char msg_knd, u_char msg_no, short int pos_x, short int pos_y, int rgb, u_char alpha, int pri, u_char type)

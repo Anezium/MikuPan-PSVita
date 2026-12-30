@@ -1510,9 +1510,12 @@ void CameraDsp(short int pos_x, short int pos_y, u_char alp, u_char msg)
         if (msg != 0xff)
         {
             PutStringYW(IGMSG_CAME_MSG, msg, 318, 356, 0x808080, alp, 0x5000, 1);
-            PutStringYW(IGMSG_CAME_MSG, 2, 48, 385, 0x808080, alp, 0x5000, 0);
+            if (!PutChineseChoiceMessageYW(IGMSG_CAME_MSG, 2, cmr_menu_wrk.csr[5], 48, 385, alp, 0x5000))
+            {
+                PutStringYW(IGMSG_CAME_MSG, 2, 48, 385, 0x808080, alp, 0x5000, 0);
 
-            YesNoCrslOKR(0x14000, cmr_menu_wrk.csr[5] * 132 + 178, 380.0f, 0x808080, alp, 2.0f);
+                YesNoCrslOKR(0x14000, cmr_menu_wrk.csr[5] * 132 + 178, 380.0f, 0x808080, alp, 2.0f);
+            }
         }
     }
     else

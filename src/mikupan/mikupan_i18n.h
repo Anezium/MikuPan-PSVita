@@ -2,6 +2,9 @@
 #ifndef MIKUPAN_MIKUPAN_I18N_H
 #define MIKUPAN_MIKUPAN_I18N_H
 
+#if defined(__cplusplus) && defined(MIKUPAN_VITA_EMBEDDED_CHINESE_UI)
+#include <vector>
+#endif
 
 MIKUPAN_NAMESPACE_BEGIN
 
@@ -28,6 +31,10 @@ void MikuPan_TranslationsReset(void);
 
 #ifdef __cplusplus
 }
+#ifdef MIKUPAN_VITA_EMBEDDED_CHINESE_UI
+bool MikuPan_LoadEmbeddedChineseAsset(const char *relative_path,
+                                      std::vector<unsigned char> &out);
+#endif
 #endif
 
 

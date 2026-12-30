@@ -15,6 +15,7 @@
 #include "ingame/info/inf_disp.h"
 #include "mikupan/io/mikupan_file.h"
 #include "mikupan/io/mikupan_controller.h"
+#include "mikupan/mikupan_i18n.h"
 #include "mikupan/mikupan_memory.h"
 #include "mikupan/rendering/mikupan_gl_compat.h"
 #include "os/eeiop/cdvd/eecdvd.h"
@@ -1339,11 +1340,13 @@ struct MikuPanRmlFontFace
 {
     const char* relative_path = nullptr;
     const char* family = nullptr;
+    bool fallback_face = false;
 };
 
 static constexpr MikuPanRmlFontFace kRmlFontFaces[] = {
-    {"resources/fonts/C059-Roman.ttf", "MikuPanRml"},
-    {"resources/fonts/URW Chancery L Medium Italic U.ttf", "MikuPanRmlZapf"},
+    {"resources/fonts/C059-Roman.ttf", "MikuPanRml", false},
+    {"resources/fonts/URW Chancery L Medium Italic U.ttf", "MikuPanRmlZapf", false},
+    {"resources/fonts/LXGWWenKai-Medium-Subset.ttf", "MikuPanRmlCjk", true},
 };
 
 static constexpr int kRmlFontFaceCount =
@@ -1465,37 +1468,53 @@ bool LoadFontFace(int index)
         return false;
     }
 
-    char font_path[1024];
-    if (!MikuPan_ResolveBasePath(kRmlFontFaces[index].relative_path,
-                                 font_path,
-                                 sizeof(font_path)))
-    {
-        return false;
-    }
-
-    const unsigned int font_size = MikuPan_GetFileSize(font_path);
-    if (font_size == 0 || font_size > static_cast<unsigned int>(INT_MAX))
-    {
-        return false;
-    }
-
     std::vector<Rml::byte>& font_data = g_rml.font_data[index];
-    font_data.resize(font_size);
-    MikuPan_ReadFullFile(font_path,
-                         reinterpret_cast<char*>(font_data.data()));
+    font_data.clear();
+
+    char font_path[1024];
+    if (MikuPan_ResolveBasePath(kRmlFontFaces[index].relative_path,
+                                font_path,
+                                sizeof(font_path)))
+    {
+        const unsigned int font_size = MikuPan_GetFileSize(font_path);
+        if (font_size > 0 && font_size <= static_cast<unsigned int>(INT_MAX))
+        {
+            font_data.resize(font_size);
+            MikuPan_ReadFullFile(font_path,
+                                 reinterpret_cast<char*>(font_data.data()));
+        }
+    }
+#ifdef MIKUPAN_VITA_EMBEDDED_CHINESE_UI
+    if (font_data.empty())
+    {
+        std::vector<unsigned char> embedded;
+        if (MikuPan_LoadEmbeddedChineseAsset(kRmlFontFaces[index].relative_path,
+                                             embedded)
+            && !embedded.empty()
+            && embedded.size() <= static_cast<size_t>(INT_MAX))
+        {
+            font_data.assign(embedded.begin(), embedded.end());
+        }
+    }
+#endif
+    if (font_data.empty())
+    {
+        return false;
+    }
 
     return Rml::LoadFontFace(
         Rml::Span<const Rml::byte>(font_data.data(), font_data.size()),
         kRmlFontFaces[index].family,
         Rml::Style::FontStyle::Normal,
-        Rml::Style::FontWeight::Normal);
+        Rml::Style::FontWeight::Normal,
+        kRmlFontFaces[index].fallback_face);
 }
 
 bool LoadFont(void)
 {
     for (int i = 0; i < kRmlFontFaceCount; i++)
     {
-        if (!LoadFontFace(i))
+        if (!LoadFontFace(i) && !kRmlFontFaces[i].fallback_face)
         {
             return false;
         }

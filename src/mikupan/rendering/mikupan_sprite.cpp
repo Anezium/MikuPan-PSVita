@@ -220,7 +220,7 @@ static int MikuPan_QueueLate2DMessageOverlay(MikuPan_Rect src,
     return 1;
 }
 
-void MikuPan_Render2DMessage(DISP_SPRT *sprite)
+void MikuPan_Render2DMessage(DISP_SPRT *sprite, float scale)
 {
     MikuPan_Rect dst_rect = {0};
     MikuPan_Rect src_rect = {0};
@@ -235,8 +235,8 @@ void MikuPan_Render2DMessage(DISP_SPRT *sprite)
     dst_rect.x = (float) sprite->x;
     dst_rect.y = (float) sprite->y;
 
-    dst_rect.w = (float) sprite->w;
-    dst_rect.h = (float) sprite->h;
+    dst_rect.w = (float) sprite->w * scale;
+    dst_rect.h = (float) sprite->h * scale;
 
     if (texture_info == NULL)
     {

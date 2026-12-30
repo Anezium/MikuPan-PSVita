@@ -7,6 +7,7 @@
 #include "mikupan/mikupan_memory.h"
 #include "mikupan/mikupan_rng.h"
 #include "mikupan/mikupan_config.h"
+#include "mikupan/mikupan_japanese_text.h"
 #include "mikupan/io/mikupan_controller.h"
 
 #include <cstdio>
@@ -2199,6 +2200,18 @@ void StarPuzzleDisp()
         DispSqrD(&dsq);
 
         DrawMessageBox(0x2000, 19.0f, 328.0f, 592.0f, 96.0f, 0x7f);
+
+#ifdef BUILD_EU_VERSION
+        if (u_char *text = JapaneseText::pack.MechanismActivated())
+        {
+            spev_str.str = text;
+            spev_str.pos_x = 50;
+            spev_str.pos_y = 350;
+            CopyStrDToStr(&ds, &spev_str);
+            SetMessageV2(&ds);
+            return;
+        }
+#endif
 
 #ifdef BUILD_EU_VERSION
         spev_str.str = (u_char *)GetIngameMSGAddr(IGMSG_SPEV_MSG, SPEV02_MSG06);

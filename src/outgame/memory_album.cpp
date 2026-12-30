@@ -1550,9 +1550,12 @@ char MenuPadCmn()
             int one = 1;
             DSP_MEM_ALBM *dm_albm_p = &dm_albm;
             
-            YesNoCrslOKR(0x2000, (dm_albm.csr[4] * 0x84) + 0x13e, 387.0f, 0x808080, 128.0f, 2.0f);
             PutStringYW(IGMSG_MENU_MSG, 0x22, 0x3c, 0x186, 0x808080, 0x80, 0x1000, 0);
-            PutStringYW(IGMSG_PRE_SV_MSG, 1, 0x166, 0x186, 0x808080, 0x80, 0x1000, 1);
+            if (!PutChineseChoiceMessageYW(IGMSG_PRE_SV_MSG, 1, dm_albm.csr[4], 48, 0x186, 0x80, 0x1000, 132, 448))
+            {
+                YesNoCrslOKR(0x2000, (dm_albm.csr[4] * 0x84) + 0x13e, 387.0f, 0x808080, 128.0f, 2.0f);
+                PutStringYW(IGMSG_PRE_SV_MSG, 1, 0x166, 0x186, 0x808080, 0x80, 0x1000, 1);
+            }
             
             if (TRIANGLE_PRESSED() == 1)
             {
@@ -1594,8 +1597,11 @@ char MenuPadCmn()
             
             PolySquareYW(34.0f, 315.0f, 0x241, 0x6b, 0, 48.0f, 1.0f, 1.0f, 0x4000, 0, 0, 0);
             DrawMessageBox(0x3000, 22.0f, 308.0f, 596.0f, 118.0f, 0x80);
-            YesNoCrslOKR(0x2000, (dm_albm.csr[4] * 0x84) + 0xb8, 382.0f, 0x808080, 128.0f, 2.0f);
-            PutStringYW(IGMSG_PRE_SV_MSG, 1, 0xe1, 0x181, 0x808080, 0x80, 0x1000, 1);
+            if (!PutChineseChoiceMessageYW(IGMSG_PRE_SV_MSG, 1, dm_albm.csr[4], 48, 0x181, 0x80, 0x1000, 132, 314))
+            {
+                YesNoCrslOKR(0x2000, (dm_albm.csr[4] * 0x84) + 0xb8, 382.0f, 0x808080, 128.0f, 2.0f);
+                PutStringYW(IGMSG_PRE_SV_MSG, 1, 0xe1, 0x181, 0x808080, 0x80, 0x1000, 1);
+            }
             PutStringYW(IGMSG_MENU_MSG, 0x27, 0x140, 0x143, 0x808080, 0x80, 0x1000, 1);
             PutStringYW(IGMSG_MENU_MSG, 0x25, 0x3c, 0x161, 0x808080, 0x80, 0x1000, 0);
             
@@ -1660,9 +1666,12 @@ char PasteCtrl()
         int one = 1;
         DSP_MEM_ALBM *dm_albm_p = &dm_albm;
         
-        YesNoCrslOKR(0x2000, (dm_albm.csr[4] * 0x84 + 0x13e), 387.0f, 0x808080, 128.0f, 2.0f); // Line 1443
-        PutStringYW(IGMSG_PRE_SV_MSG, 1, 0x166, 0x186, 0x808080, 0x80, 0x1000, 1); // Line 1444
         PutStringYW(IGMSG_MENU_MSG, 0x26, 0x3c, 0x186, 0x808080, 0x80, 0x1000, 0); // Line 1447
+        if (!PutChineseChoiceMessageYW(IGMSG_PRE_SV_MSG, 1, dm_albm.csr[4], 48, 0x186, 0x80, 0x1000, 132, 448))
+        {
+            YesNoCrslOKR(0x2000, (dm_albm.csr[4] * 0x84 + 0x13e), 387.0f, 0x808080, 128.0f, 2.0f); // Line 1443
+            PutStringYW(IGMSG_PRE_SV_MSG, 1, 0x166, 0x186, 0x808080, 0x80, 0x1000, 1); // Line 1444
+        }
         if (TRIANGLE_PRESSED() == 1) // Line 1450
         {
             SeStartFix(SE_CANCEL, 0, 0x1000, 0x1000, 0); // Line 1455

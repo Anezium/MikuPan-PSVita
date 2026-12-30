@@ -213,7 +213,7 @@ int MikuPan_GetWindowHeight();
 void MikuPan_GetFullScreenHalfExtent(float *half_w, float *half_h);
 int MikuPan_GetRenderMode();
 void MikuPan_RenderSetDebugValues();
-void MikuPan_Render2DMessage(DISP_SPRT* sprite);
+void MikuPan_Render2DMessage(DISP_SPRT* sprite, float scale = 1.0f);
 void MikuPan_Flush2DMessageQueue(void);
 void MikuPan_BeginLate2DOverlayQueue(void);
 void MikuPan_EndLate2DOverlayQueue(void);

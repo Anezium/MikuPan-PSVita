@@ -14,6 +14,7 @@
 #include "SDL3/SDL_video.h"
 #include "ingame/camera/camera.h"
 #include "mikupan/mikupan_config.h"
+#include "mikupan/mikupan_i18n.h"
 #include "mikupan/mikupan_audio_bus.h"
 #include "mikupan/io/mikupan_controller.h"
 #include "mikupan/io/mikupan_file.h"
@@ -519,9 +520,19 @@ static const char* const kPs2NativeLabel5[5] = {
 
 static void MikuPan_GetPictureSize(int* out_width, int* out_height);
 
+static const char* MikuPan_LocalizedLabel5(const char* const labels5[5])
+{
+#ifdef BUILD_EU_VERSION
+    if (mikupan_configuration.chinese_text_enabled != 0)
+    {
+        return MikuPan_Translate(labels5[0]);
+    }
+#endif
+    return labels5[MikuPan_GetUiLanguage()];
+}
+
 static void MikuPan_ApplyRenderResolutionLabels(void)
 {
-    const int lang = MikuPan_GetUiLanguage();
     int picture_width = 0;
     int picture_height = 0;
     MikuPan_GetPictureSize(&picture_width, &picture_height);
@@ -533,11 +544,13 @@ static void MikuPan_ApplyRenderResolutionLabels(void)
 
         if (mode == MIKUPAN_RENDER_RESOLUTION_MATCH_WINDOW)
         {
-            snprintf(label, sizeof(label), "%s", kMatchWindowLabel5[lang]);
+            snprintf(label, sizeof(label), "%s",
+                     MikuPan_LocalizedLabel5(kMatchWindowLabel5));
         }
         else if (mode == MIKUPAN_RENDER_RESOLUTION_WINDOW_SCALE)
         {
-            snprintf(label, sizeof(label), kPercentOfWindowLabel5[lang],
+            snprintf(label, sizeof(label),
+                     MikuPan_LocalizedLabel5(kPercentOfWindowLabel5),
                      resolution_scale_percent_list[i]);
         }
         else if (resolution_list[i].width > 0 && resolution_list[i].height > 0
@@ -551,7 +564,8 @@ static void MikuPan_ApplyRenderResolutionLabels(void)
                                           / (float)picture_height);
             if (resolution_list[i].width == PS2_RESOLUTION_X_INT)
             {
-                snprintf(label, sizeof(label), kPs2NativeLabel5[lang],
+                snprintf(label, sizeof(label),
+                         MikuPan_LocalizedLabel5(kPs2NativeLabel5),
                          width, height);
             }
             else
@@ -838,7 +852,7 @@ static void MikuPan_ApplyWindowSizeLabels(const SDL_DisplayMode* current_mode)
             && window_size_list[i].width == current_mode->w
             && window_size_list[i].height == current_mode->h;
 
-        const char* suffix = is_desktop ? kDesktopSuffix5[MikuPan_GetUiLanguage()] : "";
+        const char* suffix = is_desktop ? MikuPan_LocalizedLabel5(kDesktopSuffix5) : "";
         MikuPan_FormatWindowSizeLabel(window_size_labels[i],
                                       sizeof(window_size_labels[i]),
                                       window_size_list[i].width,
@@ -923,16 +937,14 @@ static const char* const kGpuUnsupportedSuffix5[5] = {
 
 static void MikuPan_ApplyGpuDriverLabels(void)
 {
-    const int lang = MikuPan_GetUiLanguage();
-
     snprintf(gpu_driver_labels[0], sizeof(gpu_driver_labels[0]), "%s",
-             kGpuAutoLabel5[lang]);
+             MikuPan_LocalizedLabel5(kGpuAutoLabel5));
 
     for (int idx = 1; idx < gpu_driver_count; idx++)
     {
         snprintf(gpu_driver_labels[idx], sizeof(gpu_driver_labels[idx]),
                  "%s%s", MikuPan_GpuDriverDisplayName(gpu_driver_names[idx]),
-                 gpu_driver_supported[idx] ? "" : kGpuUnsupportedSuffix5[lang]);
+                 gpu_driver_supported[idx] ? "" : MikuPan_LocalizedLabel5(kGpuUnsupportedSuffix5));
     }
 }
 
@@ -1922,7 +1934,7 @@ const char* MikuPan_GetMSAAOptionLabel(int index)
     if (msaa_list[index] == 0)
     {
         snprintf(labels[index], sizeof(labels[index]), "%s",
-                 kOffLabel5[MikuPan_GetUiLanguage()]);
+                 MikuPan_LocalizedLabel5(kOffLabel5));
     }
     else
     {
@@ -2426,7 +2438,7 @@ const char* MikuPan_GetDitherModeOptionLabel(int index)
         return NULL;
     }
 
-    return labels5[index][MikuPan_GetUiLanguage()];
+    return MikuPan_LocalizedLabel5(labels5[index]);
 }
 
 int MikuPan_SelectDitherModeOption(int index)
@@ -2532,7 +2544,7 @@ const char* MikuPan_GetFlashlightStyleOptionLabel(int index)
         return "";
     }
 
-    return labels5[index][MikuPan_GetUiLanguage()];
+    return MikuPan_LocalizedLabel5(labels5[index]);
 }
 
 int MikuPan_SelectFlashlightStyleOption(int index)

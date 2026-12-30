@@ -45,27 +45,61 @@ void MikuPan_PrepareJapaneseText()
 {
     auto &pack = JapaneseText::pack;
     if (pack.Active()) return;
+
+    auto readPack = [](const char *filename, size_t expectedSize,
+                       bool (*validator)(const uint8_t *, size_t),
+                       std::vector<uint8_t> &out) -> bool {
+        const auto size = MikuPan_GetDataFileSize(filename);
+        if (!size) return false;
+        if (size != expectedSize)
+        {
+            SDL_Log("MikuPan: invalid %s, keeping European text", filename);
+            return false;
+        }
+        out.resize(size);
+        if (!MikuPan_ReadDataFileRange(filename, 0, out.data(), size) ||
+            !validator(out.data(), out.size()))
+        {
+            out.clear();
+            SDL_Log("MikuPan: invalid %s, keeping European text", filename);
+            return false;
+        }
+        return true;
+    };
+
     if (!pack.Installed())
     {
-        const auto size = MikuPan_GetDataFileSize(JapaneseText::Filename);
-        if (!size) return;
-        std::vector<uint8_t> bytes;
-        if (size == JapaneseText::PackSize) bytes.resize(size);
-        if (bytes.empty() || !MikuPan_ReadDataFileRange(JapaneseText::Filename, 0, bytes.data(), size) ||
-            !pack.Load(std::move(bytes)))
+        std::vector<uint8_t> jpBytes;
+        std::vector<uint8_t> cnBytes;
+        const bool jpValid = readPack(JapaneseText::Filename, JapaneseText::PackSize,
+                                      &JapaneseText::Pack::IsValidJapanese, jpBytes);
+        const bool cnValid = readPack(JapaneseText::ChineseFilename, JapaneseText::ChinesePackSize,
+                                      &JapaneseText::Pack::IsValidChinese, cnBytes);
+        pack.SetAvailable(jpValid, cnValid);
+
+        if (mikupan_configuration.chinese_text_enabled && cnValid)
         {
-            SDL_Log("MikuPan: invalid JapaneseText.bin, keeping European text");
+            pack.LoadChinese(std::move(cnBytes));
+        }
+        else if (mikupan_configuration.japanese_text_enabled && jpValid)
+        {
+            pack.Load(std::move(jpBytes));
+        }
+        else
+        {
             return;
         }
     }
-    if (!mikupan_configuration.japanese_text_enabled) return;
+    if (!mikupan_configuration.japanese_text_enabled && !mikupan_configuration.chinese_text_enabled)
+        return;
 
+    const char *label = mikupan_configuration.chinese_text_enabled ? "Simplified Chinese" : "Japanese";
     MikuPanFonts::Atlases atlases;
     std::string error;
     if (!MikuPanFonts::Decode(pack.Font(), JapaneseText::FontSize, MikuPanFonts::BankTex0, atlases, error))
     {
         pack.FontFailure();
-        SDL_Log("MikuPan: Japanese font decode failed: %s", error.c_str());
+        SDL_Log("MikuPan: %s font decode failed: %s", label, error.c_str());
         return;
     }
     // Bank zero is the non-message ASCII font. EU menus still use it.
@@ -78,13 +112,13 @@ void MikuPan_PrepareJapaneseText()
         {
             ReleaseJapaneseFonts();
             pack.FontFailure();
-            SDL_Log("MikuPan: Japanese font upload failed, keeping European text");
+            SDL_Log("MikuPan: %s font upload failed, keeping European text", label);
             return;
         }
         jp_font[i] = {atlas.width, atlas.height, id, MikuPanFonts::BankTex0[i], 0};
     }
     pack.SetFontsReady(true);
-    SDL_Log("MikuPan: Japanese game text active");
+    SDL_Log("MikuPan: %s game text active", label);
 }
 #endif
 static MikuPan_TextureInfo *curr_fnt_texture = NULL;

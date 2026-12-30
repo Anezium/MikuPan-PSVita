@@ -1,6 +1,9 @@
 #include "mikupan/mikupan_region.h"
 #include "mikupan/ui/mikupan_rml_options.h"
+#include "mikupan/ui/mikupan_rml_mode_select.h"
 #include "mikupan/ui/mikupan_rml_save_load.h"
+#include "mikupan/ui/mikupan_rml_save_point.h"
+#include "mikupan/ui/mikupan_rml_title.h"
 
 #include "enums.h"
 #include "main/glob.h"
@@ -354,6 +357,7 @@ struct OptionsState
     bool in_game = false;
     bool exit_requested = false;
     bool dirty = false;
+    bool pending_language_refresh = false;
 #ifdef __vita__
     // Touch interaction must keep the built-in controller hints.
     static constexpr bool using_pad = true;
@@ -1848,16 +1852,52 @@ Page SpecialPage(void)
                [] { return mikupan_configuration.japanese_text_enabled != 0; },
                [](bool on) {
                    mikupan_configuration.japanese_text_enabled = on ? 1 : 0;
+                   if (on && mikupan_configuration.chinese_text_enabled != 0)
+                   {
+                       mikupan_configuration.chinese_text_enabled = 0;
+                       g_opt.pending_language_refresh = true;
+                   }
                    MarkDirty();
                }),
-        [] { return JapaneseText::pack.Installed() || mikupan_configuration.japanese_text_enabled != 0; }));
+        [] { return JapaneseText::pack.JapaneseAvailable() || mikupan_configuration.japanese_text_enabled != 0; }));
+    rows.push_back(Toggle(
+        "Simplified Chinese",
+        Fixed("Use Simplified Chinese menus immediately, and Chinese dialogue, notes and item text after restarting when ChineseText.bin is installed. Voices and timed subtitles stay unchanged."),
+        [] { return mikupan_configuration.chinese_text_enabled != 0; },
+        [](bool on) {
+            mikupan_configuration.chinese_text_enabled = on ? 1 : 0;
+            if (on)
+            {
+                mikupan_configuration.japanese_text_enabled = 0;
+            }
+            g_opt.pending_language_refresh = true;
+            MarkDirty();
+        }));
     rows.push_back(StatusNote([] {
-        if (!JapaneseText::pack.Installed())
-            return T("Install a valid JapaneseText.bin in the game data folder and restart.");
-        if (JapaneseText::pack.FontFailed() && mikupan_configuration.japanese_text_enabled)
-            return T("Japanese font unavailable. Using the selected game language.");
-        if (JapaneseText::pack.Active() != (mikupan_configuration.japanese_text_enabled != 0))
+        if (mikupan_configuration.chinese_text_enabled != 0)
+        {
+            if (!JapaneseText::pack.ChineseAvailable())
+                return T("Menus are in Simplified Chinese. Install ChineseText.bin in the game data folder and restart for Chinese in-game text.");
+            if (JapaneseText::pack.FontFailed())
+                return T("Chinese font unavailable. Using the selected game language.");
+            if (!JapaneseText::pack.ActiveChinese())
+                return T("Restart MikuPan to apply in-game text.");
+            return std::string();
+        }
+        if (mikupan_configuration.japanese_text_enabled != 0)
+        {
+            if (!JapaneseText::pack.JapaneseAvailable())
+                return T("Install a valid JapaneseText.bin in the game data folder and restart.");
+            if (JapaneseText::pack.FontFailed())
+                return T("Japanese font unavailable. Using the selected game language.");
+            if (!JapaneseText::pack.ActiveJapanese())
+                return T("Restart MikuPan to apply the change.");
+            return std::string();
+        }
+        if (JapaneseText::pack.Active())
             return T("Restart MikuPan to apply the change.");
+        if (!JapaneseText::pack.JapaneseAvailable() && !JapaneseText::pack.ChineseAvailable())
+            return T("Install a valid JapaneseText.bin or ChineseText.bin in the game data folder and restart.");
         return std::string();
     }));
 #endif
@@ -3721,6 +3761,17 @@ void MikuPan_RmlOptionsStartFrame(void)
         return;
     }
 
+    if (g_opt.pending_language_refresh)
+    {
+        g_opt.pending_language_refresh = false;
+        const int lang = MikuPan_GetUiLanguage();
+        MikuPan_RmlTitleApplyLanguage(lang);
+        MikuPan_RmlOptionsApplyLanguage(lang);
+        MikuPan_RmlModeSelectApplyLanguage(lang);
+        MikuPan_RmlSavePointApplyLanguage(lang);
+        MikuPan_RmlSaveLoadApplyLanguage(lang);
+    }
+
     UpdateFilm();
     UpdateCapture();
     ConfirmUpdate();
@@ -3913,6 +3964,9 @@ void MikuPan_RmlOptionsApplyLanguage(int language)
     if (g_opt.visible && !g_opt.pages.empty())
     {
         const int page = g_opt.page;
+        const int selected = (page >= 0 && page < static_cast<int>(g_opt.pages.size()))
+                                 ? g_opt.pages[static_cast<size_t>(page)].selected
+                                 : -1;
         const int panel = g_opt.panel_kind;
         BuildPages();
         g_opt.panel_kind = panel;
@@ -3922,6 +3976,15 @@ void MikuPan_RmlOptionsApplyLanguage(int language)
         g_opt.shown_panel_help.clear();
         g_opt.shown_panel_prompts.clear();
         ShowPage(page, false);
+        if (selected >= 0 && g_opt.page >= 0 && g_opt.page < static_cast<int>(g_opt.pages.size()))
+        {
+            const Page& active_page = g_opt.pages[static_cast<size_t>(g_opt.page)];
+            if (selected < static_cast<int>(active_page.rows.size())
+                && active_page.rows[static_cast<size_t>(selected)].Selectable())
+            {
+                Select(selected, true);
+            }
+        }
     }
 }
 

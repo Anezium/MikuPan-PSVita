@@ -43,6 +43,20 @@ Si tu as manqué les versions de transition, tu peux aussi créer un petit ZIP �
 py -3 pack_data.py MikuPan --text-only --out Data-JP-Text.zip
 ```
 
+### Textes chinois simplifié en option
+
+Pour jouer avec la traduction chinoise simplifiée (disque **SLPS-25074** patché par 非高汉化团), tu peux ajouter `--chinese` à `prepare_data.py` ou extraire uniquement `ChineseText.bin` :
+
+```sh
+py -3 make_chinese_text.py "Zero (CN).iso" --out MikuPan
+```
+
+Copie `ChineseText.bin` à côté de `IMG_HD.BIN` dans `ux0:data/MikuPan/`, puis active **Options → Spécial → Chinois simplifié** (les menus passent immédiatement en chinois simplifié ; redémarre le jeu pour les dialogues, notes, objets et menus PS2). Les voix et sous-titres synchronisés restent inchangés. Pour créer un ZIP autonome :
+
+```sh
+py -3 pack_data.py MikuPan --chinese-text-only --out Data-CN-Text.zip
+```
+
 ## Installation et mise à jour
 
 - Le dossier de sortie doit être neuf et en dehors des dossiers des disques. Si `MikuPan` existe déjà, choisis par exemple `--out MikuPan-neuf`. Le kit vérifie les fichiers avant de publier le résultat.
@@ -122,6 +136,20 @@ If you missed the transition builds, you can also make a small ZIP for extractio
 
 ```sh
 py -3 pack_data.py MikuPan --text-only --out Data-JP-Text.zip
+```
+
+### Optional Simplified Chinese text
+
+To play with the Simplified Chinese translation (Feigao-patched **SLPS-25074** disc), pass `--chinese` to `prepare_data.py` or build `ChineseText.bin` standalone:
+
+```sh
+py -3 make_chinese_text.py "Zero (CN).iso" --out MikuPan
+```
+
+Copy `ChineseText.bin` beside `IMG_HD.BIN` in `ux0:data/MikuPan/` and enable **Settings → Special → Simplified Chinese** (port menus switch immediately; restart the game for Chinese in-game dialogue, notes, items and compatible menu textures). Voices and timed subtitles stay unchanged. To create a standalone ZIP:
+
+```sh
+py -3 pack_data.py MikuPan --chinese-text-only --out Data-CN-Text.zip
 ```
 
 ## Install or upgrade

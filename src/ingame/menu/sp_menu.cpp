@@ -1266,14 +1266,6 @@ void SavePointMenuModeSlctDisp(u_char msn, u_char csr3, u_char csr4,
 
     if (dsp_svp.slct_mode != -1)
     {
-#ifdef BUILD_EU_VERSION
-        YesNoCrslOKR(0x14000, csr4 * 132 + 178, 372.0f, 0x808080, alp_max,
-                     2.0f);
-#else
-        YesNoCrslOKR(0x14000, csr4 * 132 + 178, 370.0f, 0x808080, alp_max,
-                     2.0f);
-#endif
-
         if (dsp_svp.str_no == 3 && msn == 2)
         {
             if (ingame_wrk.game == 1)
@@ -1290,7 +1282,17 @@ void SavePointMenuModeSlctDisp(u_char msn, u_char csr3, u_char csr4,
             PutStringYW(9, dsp_svp.str_no + 3, 320, 333, 0x808080, alp_max,
                         0xf000, 1);
         }
-        PutStringYW(9, 1, 48, 375, 0x808080, alp_max, 0xf000, 0);
+        if (!PutChineseChoiceMessageYW(9, 1, csr4, 48, 375, alp_max, 0xf000))
+        {
+#ifdef BUILD_EU_VERSION
+            YesNoCrslOKR(0x14000, csr4 * 132 + 178, 372.0f, 0x808080, alp_max,
+                         2.0f);
+#else
+            YesNoCrslOKR(0x14000, csr4 * 132 + 178, 370.0f, 0x808080, alp_max,
+                         2.0f);
+#endif
+            PutStringYW(9, 1, 48, 375, 0x808080, alp_max, 0xf000, 0);
+        }
     }
     else
     {

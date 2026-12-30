@@ -62,9 +62,16 @@ static void SetFontPacketHeader(int n, int type, u_char alp);
 static void SetFont(int pri, int type, int no, int x, int y, u_char r, u_char g, u_char b, u_char a);
 static void FontInit();
 #ifdef BUILD_EU_VERSION
+static constexpr int kChineseCellSize = JapaneseText::ChineseCellSize;
+static constexpr int kChineseColumns = JapaneseText::ChineseColumns;
+static constexpr int kChineseDrawSize = JapaneseText::ChineseDrawSize;
+static constexpr int kLatinCellSize = JapaneseText::ChineseLatinCellSize;
+static constexpr int kLatinColumns = JapaneseText::ChineseLatinColumns;
+static constexpr int kLatinGlyphs = JapaneseText::ChineseLatinGlyphs;
+
 static void SetFontTex(int path, int flg, int bank, bool japanese = false);
 static void SetFontEnv(int path);
-static void SetFontPat(int path, int pri, int fn, int x, int y, int fw, u_char r, u_char g, u_char b, u_char a);
+static void SetFontPat(int path, int pri, int fn, int x, int y, int fw, u_char r, u_char g, u_char b, u_char a, bool chinese = false, int atlas_y = 0);
 #else
 static void SetFontTex(int flg, int bank);
 static void SetFontEnv();
@@ -1059,7 +1066,7 @@ static void SetFontEnv()
 }
 
 #ifdef BUILD_EU_VERSION
-static void SetFontPat(int path, int pri, int fn, int x, int y, int fw, u_char r, u_char g, u_char b, u_char a)
+static void SetFontPat(int path, int pri, int fn, int x, int y, int fw, u_char r, u_char g, u_char b, u_char a, bool chinese, int atlas_y)
 #else
 static void SetFontPat(int pri, int fn, int x, int y, int fw, u_char r, u_char g, u_char b, u_char a)
 #endif
@@ -1079,8 +1086,19 @@ static void SetFontPat(int pri, int fn, int x, int y, int fw, u_char r, u_char g
     int dh;
     u_int z;
 
+#ifdef BUILD_EU_VERSION
+    Font_W = chinese ? kChineseCellSize : kLatinCellSize;
+    Num_W = chinese ? kChineseColumns : kLatinColumns;
+    const int draw_h = chinese ? kChineseDrawSize : static_cast<int>(Font_W);
+    const float scale = chinese ? static_cast<float>(kChineseDrawSize) / kChineseCellSize : 1.0f;
+#else
     Font_W = 24;
     Num_W = 21;
+    const int draw_h = 24;
+    const int atlas_y = 0;
+    const bool chinese = false;
+    const float scale = 1.0f;
+#endif
 
     div = g_bInterlace ? 2 : 1;
 
@@ -1089,15 +1107,15 @@ static void SetFontPat(int pri, int fn, int x, int y, int fw, u_char r, u_char g
     dx = (x + 0x6c0) * 16;
     dy = (((y - 0xe0) / div) + 0x800) * 16;
     dw = fw * 16;
-    dh = (Font_W / div) * 16;
+    dh = (draw_h / div) * 16;
 
     px2 = dx + dw;
     py2 = dy + dh;
 
     tw1 = ((fn % Num_W) * Font_W)       * 16;
-    th1 = (((fn / Num_W) * Font_W)) * 16;
-    tw2 = (((fn % Num_W) * Font_W) + fw) * 16;
-    th2 = (((fn / Num_W) * Font_W)) * 16 + (Font_W * 16);
+    th1 = (atlas_y + ((fn / Num_W) * Font_W)) * 16;
+    tw2 = tw1 + (chinese ? static_cast<int>(Font_W) : fw) * 16;
+    th2 = th1 + (Font_W * 16);
 
 
     DISP_SPRT dq = {0};
@@ -1114,7 +1132,7 @@ static void SetFontPat(int pri, int fn, int x, int y, int fw, u_char r, u_char g
     dq.v = th1/16;
     dq.z = z;
 
-    MikuPan_Render2DMessage(&dq);
+    MikuPan_Render2DMessage(&dq, scale);
 
 #ifdef BUILD_EU_VERSION
     if (path == 1)
@@ -1247,8 +1265,10 @@ struct MessageFont
     explicit MessageFont(const u_char *text)
 #ifdef BUILD_EU_VERSION
         : japanese(JapaneseText::pack.Owns(text))
+        , chinese(japanese && JapaneseText::pack.IsChinese())
 #else
         : japanese(false)
+        , chinese(false)
 #endif
     {}
 
@@ -1262,7 +1282,34 @@ struct MessageFont
         return widths[bank - 1][glyph];
     }
 
+    void Draw(int path, int bank, int pri, int fn, int x, int y, int fw,
+              u_char r, u_char g, u_char b, u_char a) const
+    {
+#ifdef BUILD_EU_VERSION
+        if (chinese && (bank > 1 || fn >= kLatinGlyphs))
+        {
+            int cell = fn;
+            int atlas_bank = bank;
+            int atlas_y = 0;
+            if (!JapaneseText::ResolveChineseGlyphCell(bank, cell, atlas_bank, atlas_y))
+            {
+                return;
+            }
+            SetFontTex(path, 1, atlas_bank, true);
+            SetFontPat(path, pri, cell, x, y, fw, r, g, b, a, true, atlas_y);
+            return;
+        }
+        SetFontTex(path, 1, bank, japanese);
+        SetFontPat(path, pri, fn, x, y, fw, r, g, b, a);
+#else
+        (void)path;
+        SetFontTex(1, bank);
+        SetFontPat(pri, fn, x, y, fw, r, g, b, a);
+#endif
+    }
+
     const bool japanese;
+    const bool chinese;
 };
 
 int SetMessageV2_2(DISP_STR *s)
@@ -1345,104 +1392,30 @@ int SetMessageV2_2(DISP_STR *s)
         switch(*c)
         {
         case 0xf0:
-            c++;
-            nfn = *c++;
-            nfw = font.Width(2, nfn);
-#ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 2, font.japanese);
-#else
-            SetFontTex(1, 2);
-#endif
-            if (column <= mesv22.cnt - line)
-            {
-                mesv22.mes_alps[line][column] = mesv22.mes_alps[line][column] + 4 > 0x80 ? 0x80 : mesv22.mes_alps[line][column] + 4;
-            }
-#ifdef BUILD_EU_VERSION
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, mesv22.mes_alps[line][column] * na >> 7);
-#else
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, mesv22.mes_alps[line][column] * na >> 7);
-#endif
-            nx += nfw + nxw;
-            if (sflg != 0)
-            {
-                pw[selnum-1] += nfw + nxw;
-            }
-            column++;
-        break;
         case 0xf1:
-            c++;
-            nfn = *c++;
-            nfw = font.Width(3, nfn);
-#ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 3, font.japanese);
-#else
-            SetFontTex(1, 3);
-#endif
-            if (column <= mesv22.cnt - line)
-            {
-                mesv22.mes_alps[line][column] = mesv22.mes_alps[line][column] + 4 > 0x80 ? 0x80 : mesv22.mes_alps[line][column] + 4;
-            }
-#ifdef BUILD_EU_VERSION
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, mesv22.mes_alps[line][column] * na >> 7);
-#else
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb,  mesv22.mes_alps[line][column] * na >> 7);
-#endif
-            nx += nfw + nxw;
-            if (sflg != 0)
-            {
-                pw[selnum-1] += nfw + nxw;
-            }
-            column++;
-        break;
         case 0xf2:
-            c++;
-            nfn = *c++;
-            nfw = font.Width(4, nfn);
-#ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 4, font.japanese);
-#else
-            SetFontTex(1, 4);
-#endif
-            if (column <= mesv22.cnt - line)
-            {
-                mesv22.mes_alps[line][column] = mesv22.mes_alps[line][column] + 4 > 0x80 ? 0x80 : mesv22.mes_alps[line][column] + 4;
-            }
-#ifdef BUILD_EU_VERSION
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, mesv22.mes_alps[line][column] * na >> 7);
-#else
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, mesv22.mes_alps[line][column] * na >> 7);
-#endif
-            nx += nfw + nxw;
-            if (sflg != 0)
-            {
-                pw[selnum-1] += nfw + nxw;
-            }
-            column++;
-        break;
         case 0xf3:
-            c++;
+        case 0xf4:
+        {
+            const int bank = 2 + (*c++ - 0xf0);
+            if (bank == 6 && !font.chinese)
+            {
+                break;
+            }
             nfn = *c++;
-            nfw = font.Width(5, nfn);
-#ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 5, font.japanese);
-#else
-            SetFontTex(1, 5);
-#endif
+            nfw = font.Width(bank, nfn);
             if (column <= mesv22.cnt - line)
             {
                 mesv22.mes_alps[line][column] = mesv22.mes_alps[line][column] + 4 > 0x80 ? 0x80 : mesv22.mes_alps[line][column] + 4;
             }
-#ifdef BUILD_EU_VERSION
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, mesv22.mes_alps[line][column] * na >> 7);
-#else
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, mesv22.mes_alps[line][column] * na >> 7);
-#endif
+            font.Draw(0, bank, npri, nfn, nx, ny, nfw, nr, ng, nb, mesv22.mes_alps[line][column] * na >> 7);
             nx += nfw + nxw;
             if (sflg != 0)
             {
                 pw[selnum-1] += nfw + nxw;
             }
             column++;
+        }
         break;
         case 0xf7:
             c++;
@@ -1552,20 +1525,14 @@ int SetMessageV2_2(DISP_STR *s)
             nfn = *c++;
 #ifdef BUILD_EU_VERSION
             nfw = font.Width(1, nfn);
-            SetFontTex(0, 1, 1, font.japanese);
 #else
             nfw = font_w_b0[nfn];
-            SetFontTex(1, 1);
 #endif
             if (column <= mesv22.cnt - line)
             {
                 mesv22.mes_alps[line][column] = mesv22.mes_alps[line][column] + 4 > 0x80 ? 0x80 : mesv22.mes_alps[line][column] + 4;
             }
-#ifdef BUILD_EU_VERSION
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, mesv22.mes_alps[line][column] * na >> 7);
-#else
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, mesv22.mes_alps[line][column] * na >> 7);
-#endif
+            font.Draw(0, 1, npri, nfn, nx, ny, nfw, nr, ng, nb, mesv22.mes_alps[line][column] * na >> 7);
             nx += nfw + nxw;
             if (sflg != 0)
             {
@@ -1741,72 +1708,25 @@ int SetMessageV2(DISP_STR *s)
         switch(*c)
         {
         case 0xf0:
-            c++;
-            nfn = *c++;
-            nfw = font.Width(2, nfn);
-#ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 2, font.japanese);
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#else
-            SetFontTex(1, 2);
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#endif
-            nx += nfw + nxw;
-            if (sflg != 0)
-            {
-                pw[selnum-1] += nfw + nxw;
-            }
-        break;
         case 0xf1:
-            c++;
-            nfn = *c++;
-            nfw = font.Width(3, nfn);
-#ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 3, font.japanese);
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#else
-            SetFontTex(1, 3);
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#endif
-            nx += nfw + nxw;
-            if (sflg != 0)
-            {
-                pw[selnum-1] += nfw + nxw;
-            }
-        break;
         case 0xf2:
-            c++;
-            nfn = *c++;
-            nfw = font.Width(4, nfn);
-#ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 4, font.japanese);
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#else
-            SetFontTex(1, 4);
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#endif
-            nx += nfw + nxw;
-            if (sflg != 0)
-            {
-                pw[selnum-1] += nfw + nxw;
-            }
-        break;
         case 0xf3:
-            c++;
+        case 0xf4:
+        {
+            const int bank = 2 + (*c++ - 0xf0);
+            if (bank == 6 && !font.chinese)
+            {
+                break;
+            }
             nfn = *c++;
-            nfw = font.Width(5, nfn);
-#ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 5, font.japanese);
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#else
-            SetFontTex(1, 5);
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#endif
+            nfw = font.Width(bank, nfn);
+            font.Draw(0, bank, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
             nx += nfw + nxw;
             if (sflg != 0)
             {
                 pw[selnum-1] += nfw + nxw;
             }
+        }
         break;
         case 0xf7:
             c++;
@@ -1903,13 +1823,10 @@ int SetMessageV2(DISP_STR *s)
             nfn = *c++;
 #ifdef BUILD_EU_VERSION
             nfw = font.Width(1, nfn);
-            SetFontTex(0, 1, 1, font.japanese);
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
             nfw = font_w_b0[nfn];
-            SetFontTex(1, 1);
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #endif
+            font.Draw(0, 1, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
             nx += nfw + nxw;
             if (sflg != 0)
             {
@@ -2145,73 +2062,19 @@ int SubMessageV3(u_char *s, int pri, int delflg)
         switch(*c)
         {
         case 0xf0:
-            c++;
-            nfn = *c++;
-            nfw = font.Width(2, nfn);
-#ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 2, font.japanese);
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#else
-            SetFontTex(1, 2);
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#endif
-            SetUnderLine(nul, npri, nx, ny, nfw, msdat.usrgb[1], msdat.usrgb[2], msdat.usrgb[3], (u_int)na);
-            nx += nfw + nxw;
-            msdat.fntcnt++;
-            if (sflg != 0)
-            {
-                pw[msdat.selnum-1] += nfw + nxw;
-            }
-        break;
         case 0xf1:
-            c++;
-            nfn = *c++;
-            nfw = font.Width(3, nfn);
-#ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 3, font.japanese);
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#else
-            SetFontTex(1, 3);
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#endif
-            SetUnderLine(nul, npri, nx, ny, nfw, msdat.usrgb[1], msdat.usrgb[2], msdat.usrgb[3], na);
-            nx += nfw + nxw;
-            msdat.fntcnt++;
-            if (sflg != 0)
-            {
-                pw[msdat.selnum-1] += nfw + nxw;
-            }
-        break;
         case 0xf2:
-            c++;
-            nfn = *c++;
-            nfw = font.Width(4, nfn);
-#ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 4, font.japanese);
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#else
-            SetFontTex(1, 4);
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#endif
-            SetUnderLine(nul, npri, nx, ny, nfw, msdat.usrgb[1], msdat.usrgb[2], msdat.usrgb[3], na);
-            nx += nfw + nxw;
-            msdat.fntcnt++;
-            if (sflg != 0)
-            {
-                pw[msdat.selnum-1] += nfw + nxw;
-            }
-        break;
         case 0xf3:
-            c++;
+        case 0xf4:
+        {
+            const int bank = 2 + (*c++ - 0xf0);
+            if (bank == 6 && !font.chinese)
+            {
+                break;
+            }
             nfn = *c++;
-            nfw = font.Width(5, nfn);
-#ifdef BUILD_EU_VERSION
-            SetFontTex(0, 1, 5, font.japanese);
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#else
-            SetFontTex(1, 5);
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-#endif
+            nfw = font.Width(bank, nfn);
+            font.Draw(0, bank, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
             SetUnderLine(nul, npri, nx, ny, nfw, msdat.usrgb[1], msdat.usrgb[2], msdat.usrgb[3], na);
             nx += nfw + nxw;
             msdat.fntcnt++;
@@ -2219,6 +2082,7 @@ int SubMessageV3(u_char *s, int pri, int delflg)
             {
                 pw[msdat.selnum-1] += nfw + nxw;
             }
+        }
         break;
         case 0xf5:
             i = *++c;
@@ -2369,13 +2233,10 @@ int SubMessageV3(u_char *s, int pri, int delflg)
             nfn = *c++;
 #ifdef BUILD_EU_VERSION
             nfw = font.Width(1, nfn);
-            SetFontTex(0, 1, 1, font.japanese);
-            SetFontPat(0, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #else
             nfw = font_w_b0[nfn];
-            SetFontTex(1, 1);
-            SetFontPat(npri, nfn, nx, ny, nfw, nr, ng, nb, na);
 #endif
+            font.Draw(0, 1, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
             SetUnderLine(nul, npri, nx, ny, nfw, msdat.usrgb[1], msdat.usrgb[2], msdat.usrgb[3], na);
             nx += nfw + nxw;
             msdat.fntcnt++;
@@ -2760,6 +2621,7 @@ int GetStrLength(u_char *str)
     int num;
     int loop;
 
+    const MessageFont font(str);
     c = str;
 
     num = 0;
@@ -2774,6 +2636,10 @@ int GetStrLength(u_char *str)
         case 0xf2:
         case 0xf3:
             c += 2;
+            num++;
+        break;
+        case 0xf4:
+            c += font.chinese ? 2 : 1;
             num++;
         break;
         case 0xf6:
@@ -2848,6 +2714,18 @@ int GetStrWidthMain(u_char *str, int type)
             n = c[1];
             c += 2;
             w += font.Width(5, n);
+        break;
+        case 0xf4:
+            if (font.chinese)
+            {
+                n = c[1];
+                c += 2;
+                w += font.Width(6, n);
+            }
+            else
+            {
+                c += 1;
+            }
         break;
         case 0xf6:
             c += 5;

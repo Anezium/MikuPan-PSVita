@@ -26,15 +26,23 @@ def filenames(japanese_only):
         yield from data.movie_paths()
 
 
-def pack(root, output, japanese_only=False, *, combined=False, text_only=False):
-    data.require(sum((japanese_only, combined, text_only)) <= 1, "Choose one archive type.")
+def pack(root, output, japanese_only=False, *, combined=False, text_only=False, chinese_text_only=False):
+    data.require(sum((japanese_only, combined, text_only, chinese_text_only)) <= 1, "Choose one archive type.")
     root = root.resolve(strict=True)
-    if not text_only and data.nonempty(root / data.HD):
+    if not (text_only or chinese_text_only) and data.nonempty(root / data.HD):
         data.check_index_size((root / data.HD).stat().st_size)
-    names = [data.JP_TEXT] if text_only else list(filenames(japanese_only))
-    # Text can be used without the undub. The base ZIP carries it once.
-    if not (japanese_only or text_only) and (root / data.JP_TEXT).is_file():
-        names.append(data.JP_TEXT)
+    if text_only:
+        names = [data.JP_TEXT]
+    elif chinese_text_only:
+        names = [data.CN_TEXT]
+    else:
+        names = list(filenames(japanese_only))
+    # Text packs can be used without the undub. The base ZIP carries them once.
+    if not (japanese_only or text_only or chinese_text_only):
+        if (root / data.JP_TEXT).is_file():
+            names.append(data.JP_TEXT)
+        if (root / data.CN_TEXT).is_file():
+            names.append(data.CN_TEXT)
     if combined:
         names.extend(filenames(True))
     for name in names:
@@ -43,6 +51,8 @@ def pack(root, output, japanese_only=False, *, combined=False, text_only=False):
                      f"Expected a regular, nonempty file at {source}. Run prepare_data.py first.")
     if text_only:
         data.check_japanese_text(root / data.JP_TEXT)
+    elif chinese_text_only:
+        data.check_chinese_text(root / data.CN_TEXT)
     else:
         data.check_folder(root, require_movies=True, japanese=japanese_only or combined)
     # Catalog installers supply ux0:data/MikuPan as the destination themselves.
@@ -97,12 +107,14 @@ def main():
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--japanese-only", action="store_true", help="Only the 43 add-on files")
     kind.add_argument("--text-only", action="store_true", help="Just JapaneseText.bin for existing EU installs")
+    kind.add_argument("--chinese-text-only", action="store_true", help="Just ChineseText.bin for existing EU installs")
     kind.add_argument("--combined", action="store_true",
                       help="EU + Japanese in one ZIP64 archive for extraction at ux0:data/MikuPan")
     args = parser.parse_args()
     try:
         count, size = pack(args.folder, args.out, args.japanese_only,
-                           combined=args.combined, text_only=args.text_only)
+                           combined=args.combined, text_only=args.text_only,
+                           chinese_text_only=args.chinese_text_only)
     except (OSError, ValueError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
         parser.exit(1, f"Error: {exc}\n")
     dest = "ux0:data/MikuPan" if args.combined else "ux0:/"

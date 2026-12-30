@@ -55,7 +55,7 @@ option(MIKUPAN_VITA_QA "Private playthrough aids and a separate test memory card
 set(MIKUPAN_SANITIZE "" CACHE STRING "Host sanitizers, e.g. address,undefined")
 set(FFV_DEPS_DIR "$ENV{HOME}/vita-j0/fatal-frame/deps" CACHE PATH "Out-of-tree pinned dependency cache")
 set(MIKUPAN_VITA_LIVEAREA_DIR "$ENV{HOME}/vita-j0/fatal-frame/livearea" CACHE PATH "Out-of-tree LiveArea art, under eu/")
-set(MIKUPAN_RW_PIN "0x81940000" CACHE STRING "Explicit .init_array start address for Vita ELF (RX end + >=256 KiB)")
+set(MIKUPAN_RW_PIN "0x81980000" CACHE STRING "Explicit .init_array start address for Vita ELF (RX end + >=256 KiB)")
 
 if(NOT MIKUPAN_REGION STREQUAL "EU")
     message(FATAL_ERROR "Project Zero EU only: MIKUPAN_REGION must be EU, got '${MIKUPAN_REGION}'")
@@ -314,6 +314,22 @@ if(MIKUPAN_PLATFORM STREQUAL "vita" AND MIKUPAN_GPU_BACKEND STREQUAL "gxm")
         DEPENDS "${_audit_script}" ${_embedded_gxp}
         VERBATIM)
     target_sources(${ENGINE_LIB} PRIVATE "${_embedded_inc}")
+
+    # Embed Simplified Chinese UI catalog and subsetted OFL font in eboot.bin
+    # so the VPK retains the exact 102-entry inventory required by v1.1.x updaters.
+    set(_embedded_cn_inc "${GENERATED_DIR}/embedded_chinese_ui.inc")
+    set(_embedded_cn_inputs
+        "${UPSTREAM_ROOT}/resources/lang/zh-Hans.po"
+        "${UPSTREAM_ROOT}/resources/fonts/LXGWWenKai-Medium-Subset.ttf")
+    add_custom_command(OUTPUT "${_embedded_cn_inc}"
+        COMMAND "${Python3_EXECUTABLE}" -B "${_audit_script}" --root "${PORT_ROOT}"
+                --embed-chinese-ui "${_embedded_cn_inc}"
+        DEPENDS "${_audit_script}" ${_embedded_cn_inputs}
+        VERBATIM)
+    target_sources(${ENGINE_LIB} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/platform/vita_embedded_chinese.cpp"
+        "${_embedded_cn_inc}")
+    target_compile_definitions(${ENGINE_LIB} PRIVATE MIKUPAN_VITA_EMBEDDED_CHINESE_UI=1)
 
     # Presentation always fits the picture into the 960x544 display, whatever
     # size the 3D scene is rendered at. mikupan_utils.cpp needs the flag for
@@ -582,6 +598,8 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
         "${_resources_src}/rml/images/*")
     file(GLOB _language_resources LIST_DIRECTORIES false
         RELATIVE "${_resources_src}" CONFIGURE_DEPENDS "${_resources_src}/lang/*.po")
+    # zh-Hans.po is embedded in eboot.bin on Vita to preserve v1.1.x OTA compatibility.
+    list(REMOVE_ITEM _language_resources "lang/zh-Hans.po")
     set(_resource_files
         ${_rml_resources}
         ${_language_resources}

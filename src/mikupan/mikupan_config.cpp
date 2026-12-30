@@ -490,6 +490,12 @@ void MikuPan_ConfigurationValidate(void)
         mikupan_configuration.text_mods_enabled ? 1 : 0;
     mikupan_configuration.japanese_text_enabled =
         mikupan_configuration.japanese_text_enabled ? 1 : 0;
+    mikupan_configuration.chinese_text_enabled =
+        mikupan_configuration.chinese_text_enabled ? 1 : 0;
+    if (mikupan_configuration.chinese_text_enabled)
+    {
+        mikupan_configuration.japanese_text_enabled = 0;
+    }
     mikupan_configuration.costume_override =
         MikuPan_ClampInt(mikupan_configuration.costume_override, 0, MIKUPAN_COSTUME_COUNT);
     mikupan_configuration.undub_enabled =

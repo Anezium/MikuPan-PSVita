@@ -1100,13 +1100,16 @@ static void IngameAlbumMenuDsp(u_char *csr0, u_char *csr1, u_char *pic, u_char *
                     PutStringYW(IGMSG_MENU_ALBUM, 1, 48, 179, 0x808080, 0x80, 0x5000, 0);
                 }
 
-                PutStringYW(IGMSG_MENU_ALBUM, 4, 48, 205, 0x808080, 0x80, 0x5000, 0);
+                if (!PutChineseChoiceMessageYW(IGMSG_MENU_ALBUM, 4, *csr1, 48, 205, 0x80, 0x5000))
+                {
+                    PutStringYW(IGMSG_MENU_ALBUM, 4, 48, 205, 0x808080, 0x80, 0x5000, 0);
 
 #ifdef BUILD_EU_VERSION
-                YesNoCrslOKR(0xa000, *csr1 * 132 + 178, 203.0f, 0x808080, 128.0f, 2.0f);
+                    YesNoCrslOKR(0xa000, *csr1 * 132 + 178, 203.0f, 0x808080, 128.0f, 2.0f);
 #else
-                YesNoCrslOKR(0xa000, *csr1 * 132 + 178, 201.0f, 0x808080, 128.0f, 2.0f);
+                    YesNoCrslOKR(0xa000, *csr1 * 132 + 178, 201.0f, 0x808080, 128.0f, 2.0f);
 #endif
+                }
 
                 return;
             }
@@ -1167,9 +1170,12 @@ static void IngameAlbumMenuDsp(u_char *csr0, u_char *csr1, u_char *pic, u_char *
                 PutStringYW(IGMSG_MENU_ALBUM, 1, 48, 179, 0x808080, 0x80, 0x5000, 0);
             }
 
-            PutStringYW(IGMSG_MENU_ALBUM, 4, 48, 205, 0x808080, 0x80, 0x5000, 0);
+            if (!PutChineseChoiceMessageYW(IGMSG_MENU_ALBUM, 4, *csr1, 48, 205, 0x80, 0x5000))
+            {
+                PutStringYW(IGMSG_MENU_ALBUM, 4, 48, 205, 0x808080, 0x80, 0x5000, 0);
 
-            YesNoCrslOKR(0xa000, *csr1 * 132 + 184, 203.0f, 0x808080, 128.0f, 2.0f);
+                YesNoCrslOKR(0xa000, *csr1 * 132 + 184, 203.0f, 0x808080, 128.0f, 2.0f);
+            }
 
             return;
         }

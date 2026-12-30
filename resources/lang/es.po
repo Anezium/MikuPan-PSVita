@@ -1983,3 +1983,21 @@ msgstr "Miku (rápida)"
 
 msgid "Player (Sharp)"
 msgstr "Miku (nítida)"
+
+msgid "Simplified Chinese"
+msgstr "Chino simplificado"
+
+msgid "Use Simplified Chinese menus immediately, and Chinese dialogue, notes and item text after restarting when ChineseText.bin is installed. Voices and timed subtitles stay unchanged."
+msgstr "Cambia los menús a chino simplificado de inmediato; los diálogos, notas y objetos pasan a chino tras reiniciar si ChineseText.bin está instalado. Las voces y los subtítulos sincronizados no cambian."
+
+msgid "Menus are in Simplified Chinese. Install ChineseText.bin in the game data folder and restart for Chinese in-game text."
+msgstr "Los menús están en chino simplificado. Instala ChineseText.bin en la carpeta de datos y reinicia para el texto del juego."
+
+msgid "Chinese font unavailable. Using the selected game language."
+msgstr "Fuente china no disponible. Se usará el idioma seleccionado del juego."
+
+msgid "Restart MikuPan to apply in-game text."
+msgstr "Reinicia MikuPan para aplicar el texto del juego."
+
+msgid "Install a valid JapaneseText.bin or ChineseText.bin in the game data folder and restart."
+msgstr "Instala un JapaneseText.bin o ChineseText.bin válido en la carpeta de datos y reinicia."

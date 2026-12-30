@@ -115,6 +115,9 @@ void FlashStarYW(FLSH_CORE *flsh, u_char flsh_max, u_char flsh_min, u_char flsh_
 void CLRtoRGB(int *rgb, u_char r, u_char g, u_char b);
 void RGBtoCLR(int rgb, u_char *r, u_char *g, u_char *b);
 int PutJapaneseCaptionYW(int sprite, int x, int y, int alpha, int pri);
+bool PutChineseChoiceMessageYW(u_char kind, u_char message, u_char selected,
+                               short x, short y, u_char alpha, int priority,
+                               int two_choice_spacing = 132, short center_x = 320);
 void PutStringYW(u_char msg_knd, u_char msg_no, short int pos_x, short int pos_y, int rgb, u_char alpha, int pri, u_char type);
 void RstMessageYW();
 u_char PutMessageYW(u_char msg_knd, u_char msg_no, short int pos_x, short int pos_y, int rgb, u_char alpha, int pri);

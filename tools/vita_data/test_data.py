@@ -548,6 +548,48 @@ class KitTests(unittest.TestCase):
         with self.assertRaisesRegex(c.InvalidData, "Truncated ISO"):
             self.prepare(self.iso)
 
+    def test_optional_chinese_text_is_checked_and_packed(self):
+        fixture(self.src, movies=True)
+        path = self.src / c.CN_TEXT
+        out = self.root / "cn.zip"
+        path.write_bytes(b"bad")
+        with self.assertRaises(c.InvalidData):
+            pack_data.pack(self.src, out)
+        self.assertFalse(out.exists())
+        payload = bytes(c.CN_TEXT_SIZE)
+        path.write_bytes(payload)
+        with self.assertRaises(c.InvalidData):
+            c.check_folder(self.src)
+        with patch.object(c, "CN_TEXT_SHA256", hashlib.sha256(payload).hexdigest()):
+            pack_data.pack(self.src, out)
+            only = self.root / "Data-CN-Text.zip"
+            self.assertEqual(pack_data.pack(self.src, only, chinese_text_only=True)[0], 1)
+        with zipfile.ZipFile(out) as archive:
+            self.assertEqual(archive.read("data/MikuPan/" + c.CN_TEXT), payload)
+            self.assertEqual(len(archive.namelist()), 94)
+        with zipfile.ZipFile(only) as archive:
+            self.assertEqual(archive.namelist(), ["data/MikuPan/" + c.CN_TEXT])
+            self.assertEqual(archive.read(archive.namelist()[0]), payload)
+        with self.assertRaises(c.InvalidData):
+            pack_data.pack(self.src, self.root / "invalid-cn.zip", text_only=True, chinese_text_only=True)
+
+    def test_prepare_with_chinese_disc(self):
+        fixture(self.src, movies=True)
+        self.iso.write_bytes(b"Chinese fixture")
+        payload = bytes(c.CN_TEXT_SIZE)
+
+        def fake_prepare(command, **kwargs):
+            if command[:3] == [sys.executable, "-B", str(p.CHINESE_TEXT_TOOL)]:
+                self.assertEqual(command[3:5], [str(self.iso), "--out"])
+                (Path(command[-1]) / c.CN_TEXT).write_bytes(payload)
+                return
+            return fake_bake(command, **kwargs)
+
+        with patch.object(c, "CN_TEXT_SHA256", hashlib.sha256(payload).hexdigest()):
+            with patch.object(p.subprocess, "run", side_effect=fake_prepare):
+                self.prepare(self.src, chinese=self.iso)
+            self.assertEqual((self.dest / c.CN_TEXT).read_bytes(), payload)
+
 
 if __name__ == "__main__":
     unittest.main()

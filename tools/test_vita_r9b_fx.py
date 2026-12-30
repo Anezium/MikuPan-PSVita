@@ -141,7 +141,9 @@ bool photo;
 int rng_calls, draws, flushes;
 bool MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed(){return photo;}
 void MikuPan_FlushTexturedSpriteBatch(){++flushes;}
-""" + section(gpu, "struct OpaqueHeatGrid {", "static SceGxmFragmentProgram *FallbackHeat")
+"""
+        code += section(gpu, 'extern "C" bool MikuPan_VitaIsTrustedDeformGrid(', "#endif")
+        code += section(gpu, "struct OpaqueHeatGrid {", "static SceGxmFragmentProgram *FallbackHeat")
         code += section(gpu, "void MikuPan_GPUSetBlendMode(", "void MikuPan_GPUSetCullBack(")
         code += section(sprite, "static GLenum MikuPan_GetDepthFuncForMode(", "static void MikuPan_ApplyParticleTriangleState(")
         code += section(sprite, "static void MikuPan_ApplyHeatHazeTriangleState(", "static void MikuPan_RestoreParticleTriangleState(")
@@ -188,7 +190,7 @@ DEFWORK dw[25][33];
 """
         code += section(sprite, "static unsigned int PrepareDeformSource(", "void MikuPan_RenderScreenCopyTriangles3DSTQ(")
         code += section(sprite, "void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(", "const MikuPan_TextureInfo *MikuPan_GetScreenCopyTextureInfo(").replace("reason, bool ghost)", "reason, bool ghost = false)")
-        code += section(sprite, "void MikuPan_RenderScreenCopyDeformGrid(", "\n#endif") + "\n"
+        code += section(sprite, "static constexpr void BuildDeformIndices(", "\n#endif") + "\n"
         code += section(screen, "static u_char EffectScrClampColor", "static float EffectScrFullScreenHalfWidth")
         code += section(screen, "struct EffectScrGridTransform", "\n#endif\n\nvoid MakeScrDeformPacket(")
         code += section(screen, "static inline int EffectScrDeformDrawRows(", "void SetDeform4(")
@@ -226,8 +228,14 @@ int main(){
     }
     auto warp=[](int alpha){
         rng_calls=0;
+        const unsigned serial=g_texture_write_serial;
         EffectScrRadialGrid<false,true>(&tex,alpha,.24f,5.f,-75.29413f,24.705883f,.375f);
         assert(rng_calls==825);
+        if(mikupan_hidden_game_tick || photo) assert(g_texture_write_serial==serial);
+        else {
+            assert(g_textures[scratch].write_serial==serial+1);
+            assert(g_textures[scene].write_serial==serial+2);
+        }
     };
     mikupan_hidden_game_tick=1;
     warp(128);
@@ -240,6 +248,21 @@ int main(){
     expected=FS_HEAT_PAIR;
     warp(128);
     assert(draws==1 && full==1 && crops==1 && g_screen_copy_reuse.partial);
+    assert(offset==39600+9216);
+    uint16_t ref[4608];
+    int n=0;
+    for(int y=0;y<24;++y) for(int x=0;x<32;++x)
+        for(int d:{0,33,1,1,33,34}) ref[n++]=y*33+x+d;
+    assert(!memcmp(memory+39600,ref,sizeof(ref)));
+    const void *trusted=full_deform_grid.indices;
+    assert(MikuPan_VitaIsTrustedDeformGrid(trusted,825,4608));
+    assert(!MikuPan_VitaIsTrustedDeformGrid(trusted,425,2304));
+    assert(!MikuPan_VitaIsTrustedDeformGrid(trusted,825,4607));
+    assert(!MikuPan_VitaIsTrustedDeformGrid(ref,825,4608));
+    assert(g_opaque_grid.trusted(trusted) && !g_opaque_grid.trusted(ref));
+    assert(g_opaque_grid.inBounds(ref));
+    ref[4607]=825;
+    assert(!g_opaque_grid.inBounds(ref));
     assert(!g_screen_copy_phase.aura_bridge_valid);
     MikuPan_ScreenCopyPhaseEnd();
     reset();
@@ -271,7 +294,8 @@ struct SPRITE_DATA {
     int r,g,b,alpha,mask;
 };
 struct DRAW_ENV {int tex1,alpha,zbuf,test,clamp,prim;};
-struct {struct {int dither_mode;} renderer;} mikupan_configuration;
+enum { MIKUPAN_NOISE_ORIGINAL, MIKUPAN_NOISE_RENDER, MIKUPAN_NOISE_OFF };
+struct {struct {int dither_mode,noise_mode;} renderer;} mikupan_configuration;
 struct {int mode;} plyr_wrk;
 struct {sceVu0FVECTOR i;} camera;
 struct EFFECT_CONT {
@@ -325,6 +349,7 @@ bool EffectScrDrawGrain(SPRITE_DATA &sd,unsigned long blend,float cx,float cy,fl
     assert(!mikupan_hidden_game_tick);
     auto *tex=&sd.g_GsTex0;
     assert(MikuPan_IsScreenDitherTexture(tex));
+    if(MikuPan_IsScreenDitherHidden(tex)) return true;
     last_x=int(cx*16);last_y=int(cy*16);last_phase=phase;
     ++draws;
     if(blend==0x44) return true;
@@ -360,6 +385,7 @@ int main(){
     grain();
     assert(draws==1 && !uploads);
     mikupan_hidden_game_tick=true;
+    mikupan_configuration.renderer.noise_mode=MIKUPAN_NOISE_OFF;
     camera.i[0]=10; camera.i[1]=20;
     grain();
     assert(draws==1 && uploads==2 && waits==1 && rng==16640);
@@ -375,7 +401,10 @@ int main(){
     SubDither4(10,8);
     assert(resets==2 && draws==1);
     mikupan_hidden_game_tick=false;
-    float last=8*8; // one visible tick, then seven hidden ones
+    grain();
+    assert(draws==1 && uploads==2 && rng==16640);
+    mikupan_configuration.renderer.noise_mode=MIKUPAN_NOISE_RENDER;
+    float last=9*8; // one visible tick, seven hidden, one Off
     for(int mode:{0,1,0}){
         mikupan_configuration.renderer.dither_mode=mode;
         grain();

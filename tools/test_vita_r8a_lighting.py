@@ -82,6 +82,19 @@ void SetUpSortUnit() {}
 void GsImageProcess(...) {}
 void LoadTRI2Files(unsigned *p) { assert(p != (u_int *)0xFFFFFFFF); }
 void SgSortUnitPrimP(...) { ++blocks; }
+#define MIKUPAN_VITA_HARDWARE 1
+enum { MIKUPAN_DRAW_SOURCE_ROOM_NEAR, MIKUPAN_DRAW_SOURCE_ROOM_SS, FURNITURE };
+struct MikuPan_DrawSourceState { int kind; };
+int kind, clip_value_check, wscissor_flg, SgSpotNum, builds, batched;
+bool mirror, overlay;
+bool MikuPan_IsMirrorReflectionPass() { return mirror; }
+bool MikuPan_IsBoundingBoxRendering() { return overlay; }
+void MikuPan_DrawSourceGetCurrent(MikuPan_DrawSourceState *s) { s->kind=kind; }
+void BuildRoomSpotPlanes(float (*p)[2]) { p[0][0]=++builds; }
+void SortPresetBlock(unsigned *, const float (*p)[2]) {
+    ++blocks;
+    if (p) { assert(p[0][0]==builds); ++batched; }
+}
 SgCOORDUNIT *GetCoordP(...) { return &coord; }
 bool SgShouldPrepareMesh() { return visible; }
 unsigned *GetTopProcUnitHeaderPtr(HeaderSection *h, int) { return h->primitives; }
@@ -90,6 +103,7 @@ bool MikuPan_BakedTexture_IsList(unsigned *p) { return p[0] == 123; }
 void MikuPan_BakedTexture_SetAnimationFrame(int n) { frame = n; }
 void MikuPan_BakedTexture_LoadList(unsigned *) { ++loads; }
 """ + section(DMA, "void SelectTextureAnimationFrame(", "MIKUPAN_NAMESPACE_END")
+            + function(SUP, "static bool CanBatchRoomPlanes")
             + function(SUP, "void SgSortPreProcessP") + function(SUP, "void SgSortUnitP") + r"""
 TextureAnimation &init(HeaderSection &h) {
     auto p = h.primitives;
@@ -123,6 +137,20 @@ int main() {
     assert(blocks==4 && loads==3 && a.AnmCnt==2 && b.AnmCnt==2);
     SgSortUnitP(&nearModel,0);
     assert(a.AnmCnt==2 && frame==1 && loads==3);
+    nearModel.blocks=5;
+    SgSpotNum=16;
+    SgSortUnitP(&nearModel,-1);
+    kind=MIKUPAN_DRAW_SOURCE_ROOM_SS;
+    SgSortUnitP(&nearModel,-1);
+    assert(builds==2 && batched==8);
+    kind=FURNITURE; SgSortUnitP(&nearModel,-1); kind=MIKUPAN_DRAW_SOURCE_ROOM_NEAR;
+    mirror=true; SgSortUnitP(&nearModel,-1); mirror=false;
+    overlay=true; SgSortUnitP(&nearModel,-1); overlay=false;
+    clip_value_check=1; SgSortUnitP(&nearModel,-1); clip_value_check=0;
+    wscissor_flg=1; SgSortUnitP(&nearModel,-1); wscissor_flg=0;
+    SgSpotNum=17; SgSortUnitP(&nearModel,-1);
+    SgSpotNum=0; SgSortUnitP(&nearModel,-1);
+    assert(builds==2 && batched==8);
     a.AnmON=0; a.AnmCnt=4;
     LoadTextureAnimation(nearModel.primitives);
     assert(frame==4 && a.AnmCnt==4);
@@ -398,7 +426,7 @@ void _MulMatrix(...) {}
             + function(room.NEON_PRELUDE, "static inline void Vu0MulVectorX")
             + function(room.NEON_PRELUDE, "static inline float Vu0DotProduct")
             + function(room.NEON_PRELUDE, "static inline float _CalcLen")
-            + function(SG, "void SelectLight")
+            + section(SG, "static inline void SpotPlaneTerms", "void SgPreRenderPrim")
             + function(SUP, "static int CheckPresetBounds")
             + section(room.EPOCH_MAIN, "void init_packet_memory(", "int main()") + r"""
 int main() {

@@ -44,7 +44,165 @@ static uint64_t SDL_GetPerformanceCounter() { return 0; }
 static unsigned long long MikuPan_MeshCache_GetInsertCount() { return 0; }
 """
 
+def lighting_driver():
+    # Compile the actual producer as a different translation unit, including
+    # its weak reference to the private GXM entry point.
+    root = mesh.ROOT / "src/mikupan"
+    types = (root / "mikupan_types.h").read_text(encoding="utf-8")
+    light = (root / "rendering/mikupan_lighting.cpp").read_text(encoding="utf-8")
+    return r"""
+#include <cglm/cglm.h>
+#include <cstring>
+#define __vita__ 1
+#define MIKUPAN_USE_GXM_BACKEND 1
+#define MIKUPAN_PACKED
+using sceVu0FVECTOR = float[4];
+struct SgLIGHT {
+    float direction[4], pos[4], diffuse[4], intens, intens_b, power;
+    int Enable, SEnable;
+};
+struct LIGHT_PACK {
+    float ambient[4];
+    int parallel_num, point_num, spot_num;
+    SgLIGHT parallel[3], point[3], spot[3];
+};
+int loadbw_flg, MikuPan_SgLightEpoch;
+bool mikupan_hidden_game_tick;
+mat4 WorldView = GLM_MAT4_IDENTITY_INIT;
+struct MikuPan_PipelineInfo { struct { unsigned id; } buffers[1]; };
+constexpr int LIGHTING_DATA = 0;
+MikuPan_PipelineInfo *MikuPan_GetPipelineInfo(int) { static MikuPan_PipelineInfo p{}; return &p; }
+void MikuPan_GPUUpdateUniformCPUBuffer(unsigned, unsigned, const void *);
+""" + mesh.section(types, "typedef struct MIKUPAN_PACKED", "MIKUPAN_PACKED_STRUCT_END") + "\n" + \
+        mesh.section(light, "#define MIKUPAN_MAX_LIGHTS", "void MikuPan_SetMaterial(") + r"""
+const MikuPan_LightData &bake(int change) {
+    static LIGHT_PACK lp{};
+    static float ambient[4]{}, par[3][4]{{32,0,0,128}}, color[3][4]{{64}}, spec[3][4]{};
+    static float point[4]{2}, spot[4]{3}, cone[4]{.75f}, scale[4]{4};
+    static int point_ids[3]{}, spot_ids[3]{};
+    if (change == 1) {
+        lp.point_num = lp.spot_num = 2;
+        lp.point[1].pos[0] = 3;
+        lp.spot[1].direction[1] = 1;
+        float eye[4] = {0,0,-1};
+        MikuPan_SetupAmbientLighting(&lp, eye);
+    }
+    if (change == 2) point[0] += 1;
+    if (change == 3) spot[0] += 1;
+    if (change == 4) par[0][3] = 64;
+    if (change == 5) { point_ids[0] = 1; spot_ids[0] = 1; }
+    if (change == 6) { WorldView[3][0] = 7; MikuPan_InvalidateLightView(); }
+    if (change == 7) loadbw_flg ^= 1;
+    if (change == 9) point_ids[0] ^= 1;
+    if (change == 10) spot_ids[0] ^= 1;
+    MikuPan_SetBakedLighting(0, change == 8 ? nullptr : ambient, par, spec,
+                              1, point_ids, color, spec, point, 1, spot_ids, color, spec, spot, cone, scale);
+    return mikupan_light_data;
+}
+"""
+
+
 CHECKS = r"""
+const MikuPan_LightData &bake(int);
+static void dirty_lights() {
+    auto check = [](int change, unsigned comparisons) {
+        light_checks = 0;
+        auto &cpu = bake(change);
+        assert(!memcmp(&cpu, &g_lights, sizeof(cpu)) && light_checks == comparisons);
+    };
+    check(1, 4); // Setup and first complete packet.
+    check(0, 0);
+    auto l = g_lights_gen, s = g_spots_gen, a = g_surface_gen;
+    check(2, 1);
+    assert(g_lights_gen == l + 1 && g_spots_gen == s && g_surface_gen == a);
+    check(3, 1);
+    assert(g_lights_gen == l + 1 && g_spots_gen == s + 1 && g_surface_gen == a);
+    check(4, 0);
+    assert(g_surface_gen == a + 1 && g_lights.uMaterialAlpha[0] == .5f);
+    for (int change : {5,6,7,8,0}) check(change, 2);
+    check(0, 0);
+    l = g_lights_gen; s = g_spots_gen; a = g_surface_gen;
+    check(9, 1); // Point ID change checks only the light section.
+    assert(g_lights_gen == l + 1 && g_spots_gen == s && g_surface_gen == a);
+    check(10, 1); // Spot ID change checks only the spot section.
+    assert(g_lights_gen == l + 1 && g_spots_gen == s + 1 && g_surface_gen == a);
+    check(0, 0);
+    g_target = MIKUPAN_GPU_TARGET_MIRROR;
+    check(0, 2);
+    g_target = MIKUPAN_GPU_TARGET_SCENE;
+    check(0, 2);
+    InvalidateDrawCache();
+    check(0, 2);
+    lights(lighting(3,3));
+    check(0, 2);
+    check(0, 0);
+    auto *alias = MikuPan_GPULightData();
+    alias->uAmbient[1] = -0.f;
+    check(0, 0);
+    alias->uSpotPower[0][0] = 123;
+    alias->uMaterialAlpha[0] = .125f;
+    check(0, 0);
+    // Retained alias already contains the next packet's value. The GPU
+    // image still has the old power and must be invalidated anyway.
+    s = g_spots_gen;
+    alias->uSpotPower[0][0] += 1;
+    check(3, 0);
+    assert(g_spots_gen == s + 1);
+}
+
+static void pair_layouts() {
+    // Emulate both packaged revisions, independent of which GXP is installed.
+    for (auto &p : programs) {
+        if (string(p.name) != "heat_pair_f") continue;
+        const auto original = p;
+        for (int layout : {0, 1, 2, 3}) {
+            reset();
+            p = original;
+            for (auto it = p.fields.begin(); it != p.fields.end(); ) {
+                if (it->kind != 2) it = p.fields.erase(it);
+                else ++it;
+            }
+            p.bytes = layout == 0 ? 0 : 16;
+            if (layout == 1 || layout == 3)
+                p.fields.push_back({"uRenderSize", 1, 4, 1, 0});
+            assert(!MikuPan_InitShaders());
+            if (layout == 2) {
+                // Non-zero default uniform buffer without uRenderSize must be rejected.
+                assert(!g_heat_ready[FS_HEAT_PAIR]);
+                setup_heat(2);
+                verify_heat("heat_deform_color_f", true);
+                continue;
+            }
+            assert(g_heat_ready[FS_HEAT_PAIR]);
+            setup_heat(2);
+            const auto writes = thermal_uniforms;
+            const auto before = gpu; // Shader init probes SDK uniform offsets.
+            if (layout == 3) {
+                fault.allocation = 1;
+                verify_heat("heat_haze_f", true);
+                assert(!g_heat_ready[FS_HEAT_PAIR]);
+                continue;
+            }
+            verify_heat("heat_pair_f", true);
+            assert(thermal_uniforms - writes == unsigned(layout == 1));
+            if (layout != 1) {
+                assert(gpu.bound[1] == before.bound[1] && gpu.reserved[1] == before.reserved[1]);
+                assert(gpu.sdk_writes == before.sdk_writes);
+                assert(!g_fs_uni[FS_HEAT_PAIR].inited && !g_dc.fs_uniforms);
+            }
+        }
+        reset();
+        p = original;
+        fault.patch = p.name;
+        assert(!MikuPan_InitShaders());
+        setup_heat(2);
+        verify_heat("heat_haze_f", true);
+        assert(!g_heat_ready[FS_HEAT_PAIR]);
+        return;
+    }
+    assert(false);
+}
+
 static void grid(int cols, int rows) {
     setup_heat(2);
     const int nv = (cols+1)*(rows+1), ni = 6*cols*rows;
@@ -298,12 +456,14 @@ int main(int argc, char **argv) {
     reset();
     assert(!MikuPan_InitShaders());
     const string suite = argv[1];
-    if (suite == "large") grid(32,24);
+    if (suite == "layouts") pair_layouts();
+    else if (suite == "large") grid(32,24);
     else if (suite == "small") grid(24,16);
     else if (suite == "cones") cones();
     else if (suite == "colors") colors();
     else if (suite == "profile") profile();
     else if (suite == "uniforms") uniforms_and_alpha();
+    else if (suite == "dirty") dirty_lights();
     else return 2;
     reset();
 }
@@ -317,6 +477,16 @@ class GxmRound8(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         work = Path(temp.name)
         mesh.generate(work)
+        types = work / "gxm_types.inc"
+        types.write_text(types.read_text(encoding="utf-8").replace(
+            "static const SceGxmProgram programs[]", "static SceGxmProgram programs[]"), encoding="utf-8")
+        renderer = work / "gxm_renderer.inc"
+        text = renderer.read_text(encoding="utf-8")
+        probe = mesh.function(text, "LightSectionChanged")
+        renderer.write_text("static unsigned light_checks;\n" + text.replace(
+            probe, probe.replace("\n{", "\n{\n    ++light_checks;", 1)), encoding="utf-8")
+        lighting = work / "lighting.cpp"
+        lighting.write_text(lighting_driver(), encoding="utf-8")
         gpu = mesh.GPU.read_text(encoding="utf-8")
         (work / "test_vita_mesh_gxm.h").write_text(perf_driver(gpu), encoding="utf-8")
         tests = (mesh.TOOLS / "test_vita_mesh_shaders.cpp").read_text(encoding="utf-8")
@@ -331,7 +501,15 @@ class GxmRound8(unittest.TestCase):
         if os.environ.get("MIKUPAN_SANITIZE"):
             cmd += ["-fsanitize=" + os.environ["MIKUPAN_SANITIZE"], "-fno-sanitize-recover=all",
                     "-fno-omit-frame-pointer"]
-        subprocess.run(cmd + [str(cpp), "-o", str(cls.exe)], check=True)
+        deps = Path(os.environ.get("FFV_DEPS_DIR", Path.home() / "vita-j0/fatal-frame/deps"))
+        subprocess.run(cmd + ["-I", str(deps / "cglm/include"), str(cpp), str(lighting),
+                              "-o", str(cls.exe)], check=True)
+
+    def test_baked_light_sections(self):
+        subprocess.run([self.exe, "dirty"], check=True)
+
+    def test_heat_pair_layouts(self):
+        subprocess.run([self.exe, "layouts"], check=True)
 
     def test_grid_33x25(self):
         subprocess.run([self.exe, "large"], check=True)

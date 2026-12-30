@@ -133,10 +133,10 @@ using std::isfinite;
 using sceVu0IVECTOR=int[4];
 using Q_WORDDATA=int;
 using sceGsTex0=unsigned long;
-struct EFFECT_CONT { void *pnt[2]; struct { u_char uc8[1]; } dat; } efcnt[1], deform;
+struct EFFECT_CONT { void *pnt[5]; struct { u_char uc8[1]; } dat; } efcnt[1], deform;
 struct Enemy { float d_pd,d_pd2,nee_col,nee_rate; void *nee; } ene_wrk[1];
 enum { EF_ENEFIRE=1, EF_NEGA=0 };
-void SampleEnemyFire(const EFFECT_CONT*, const float (*)[2], float (*)[3], int){abort();}
+#define EFFECT_OTH_NEON 1
 constexpr int MIKUPAN_DEPTH_LEQUAL=1, MIKUPAN_SCREEN_COPY_REASON_PARTS_DEFORM=2;
 bool mikupan_hidden_game_tick;
 int draws, matrices, vertices, indices;
@@ -158,12 +158,13 @@ void sceVu0MulMatrix(sceVu0FMATRIX d,sceVu0FMATRIX m,sceVu0FMATRIX){
 }
 void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(sceGsTex0*,float *v,int n,
     const uint16_t *idx,int ni,int depth,int reason,bool ghost){
-    assert(ghost == (deform.pnt[1] == &ene_wrk[0].d_pd2));
+    assert(ghost == (deform.pnt[1] != nullptr));
     assert(n<=289 && ni<=1536 && depth==1 && reason==2);
     ++draws;vertices=n;indices=ni;
     memcpy(captured,v,n*48);memcpy(elements,idx,ni*2);
 }
 """
+        code += r8.fire_fixture() + section(oth, "void SampleEnemyFire(", "void* ContHeatHaze(")
         code += section(obj, "static inline void PartsDeformGridSTQ", "static inline void dummy1")
         code += section(obj, "static inline int PartsDeformIsFinite", "#if PARTS_GRID_NEON")
         code += section(obj, "static int PartsDeformClipHasUsableW", "typedef struct {\n    u_int type;")
@@ -176,7 +177,17 @@ float project(const float *v,int i){
 int main(){
     std::mt19937 gen(4567);
     auto noise=[&](){return float(int(gen()%8193)-4096)/4096.f;};
-    int empty=0,partial=0,full=0,fast=0,slow=0;
+    int empty=0,partial=0,full=0,fast=0,slow=0,lit=0;
+    HEAT_HAZE haze{};
+    float radius=512;
+    EFFECT_CONT fire{{&radius,&ene_wrk[0].nee_col,&radius,&haze,nullptr},{{EF_ENEFIRE}}};
+    ene_wrk[0].nee=&fire;
+    ene_wrk[0].nee_rate=1;
+    for(auto &p:haze.particles){
+        p.position[0]=p.position[1]=2048;
+        p.position[3]=1;
+        p.color[0]=p.color[1]=128;p.color[2]=200;p.color[3]=16;
+    }
     for(int trial=0;trial<500;trial++){
         if(trial%3!=1){
             for(auto &col:world) for(float &v:col) v=noise()*.05f;
@@ -259,9 +270,17 @@ int main(){
         assert(!memcmp(original,s_parts_source.uv,sizeof(original)));
         for(int k=0;k<nv;k++)
             for(int c=2;c<=6;c++) assert(captured[k][c]==0);
+        deform.pnt[1]=&ene_wrk[0].d_pd;
+        submit(.73f);
+        assert(ni==indices && nv==vertices && draws==(ni>0));
+        assert(!memcmp(original,s_parts_source.uv,sizeof(original)));
+        for(int k=0;k<nv;k++){
+            assert(captured[k][4]==captured[k][5] && captured[k][6]>=captured[k][4]);
+            if(captured[k][2]>0 && captured[k][4]>0) ++lit;
+        }
         deform.pnt[1]=nullptr;
     }
-    assert(empty && full && partial && fast && slow);
+    assert(empty && full && partial && fast && slow && lit);
 }
 """
         r9.run(code)

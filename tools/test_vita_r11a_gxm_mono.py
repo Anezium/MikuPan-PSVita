@@ -85,15 +85,19 @@ UPLOAD = r"""
 static unsigned g_live_textures, g_texture_write_serial;
 static bool g_trace_mark_scenes;
 static struct { unsigned texture_creates, texture_uploads, buffer_uploads, buffer_upload_bytes; } g_stats;
-static void MikuPan_TraceUpload(int, size_t) {}
+static unsigned traced_indices;
+static void MikuPan_TraceUpload(int kind, size_t bytes) {
+    if (!kind && bytes == 9216) ++traced_indices;
+}
 static void MikuPan_GPUFlushRenderPass() {}
 static void TimedGxmFinish() {}
 static void ReclaimGpuMemory() { abort(); }
 static void FlushAllDeferredFreesNow() { abort(); }
 static void MikuPan_MeshCache_TrimIdle() { abort(); }
 static int EvictCachedTextures(...) { abort(); }
-static void RestartStreamRing() { abort(); }
-static void *AllocRing(size_t, unsigned) { abort(); }
+static constexpr size_t kRingSliceBytes = 256 * 1024;
+static uint8_t stream[kRingSliceBytes * kRingSlots], *g_ring_base = stream;
+static size_t g_ring_offset;
 static void DropRetiredBlocks(BufferEntry &, bool) {}
 static void *TakeRetiredBlock(BufferEntry &, unsigned, size_t *, bool *) { return nullptr; }
 static void RetireCurrentBlock(unsigned id, BufferEntry &b) {
@@ -456,12 +460,80 @@ static void pixels() {
     }
     finish();
 }
+static void grid_uploads() {
+    reset();
+    assert(!MikuPan_InitShaders());
+    g_current_shader = HEAT_HAZE_SHADER;
+    g_uniforms.uFlags2[3] = 2;
+    g_vaos[1].used = true;
+    g_vaos[1].buffers[0] = 1;
+    g_vaos[1].ibo = 2;
+    for (int id : {1,2,3}) {
+        g_buffers[id] = {};
+        g_buffers[id].used = true;
+        g_buffers[id].capacity = 512u << 10;
+        g_buffer_data[id] = nullptr;
+    }
+    g_trace_mark_scenes = true;
+    using Grid = OpaqueHeatGrid;
+    std::vector<float> v(Grid::vertices * 12, 1.f);
+    auto &fixed = full_deform_grid.indices;
+    static_assert(sizeof(fixed) == 9216);
+    auto vertex = [&] {
+        assert(MikuPan_GPUPrepareIndexedStream(Grid::vertex_bytes, sizeof(fixed)));
+        assert(TryUploadBuffer(1, Grid::vertex_bytes, v.data(), 0));
+    };
+    auto index = [&](const uint16_t *src, bool cached, bool opaque, unsigned id = 2) {
+        size_t off = g_ring_offset;
+        assert(TryUploadBuffer(id, sizeof(fixed), src, 0));
+        assert(g_ring_offset == off + (cached ? 0 : sizeof(fixed)));
+        assert((g_buffer_data[id] == g_grid_indices.ptr) == cached);
+        assert(!memcmp(g_buffer_data[id], src, sizeof(fixed)));
+        assert(g_opaque_grid.matches(1, true, Grid::indices, true, nullptr) == opaque);
+    };
+    g_lpddr_heap.fail = true;
+    vertex(); index(fixed, false, true);
+    g_lpddr_heap.fail = false;
+    vertex(); index(fixed, true, true);
+    void *first = g_grid_indices.ptr;
+    unsigned copied = traced_indices;
+    for (int i = 0; i < kRingSlots + 1; ++i) {
+        ++g_frame_index;
+        g_ring_offset = 0;
+        vertex(); index(fixed, true, true);
+        assert(g_grid_indices.ptr == first && traced_indices == copied);
+    }
+    v[7] = .5f;
+    vertex(); index(fixed, true, false);
+    v[7] = 1.f;
+    index(fixed, false, false); // No new vertices.
+    vertex(); AllocRing(16); index(fixed, false, false);
+    vertex(); RestartStreamRing(); index(fixed, false, false);
+    vertex(); index(fixed, false, false, 3); // Different IBO.
+    auto other = full_deform_grid;
+    vertex(); index(other.indices, false, true);
+    other.indices[37] = Grid::vertices;
+    vertex(); index(other.indices, false, false);
+    assert(!memcmp(first, fixed, sizeof(fixed)));
+    MikuPan_GPUReleaseBuffer(2); // Currently points into the ring.
+    assert(!g_grid_indices.owner && !g_grid_indices.ptr && g_lpddr_heap.live.count(first));
+    drain();
+    assert(g_lpddr_heap.live.empty());
+    g_buffers[2].used = true;
+    g_buffers[2].capacity = 512u << 10;
+    vertex(); index(fixed, true, true);
+    shutdownCopies();
+    assert(!g_buffer_data[2] && !g_grid_indices.owner && !g_lpddr_heap.live.size());
+    g_trace_mark_scenes = false;
+    reset();
+}
 int main() {
     transitions();
     lifetime();
     fallback();
     layouts();
     pixels();
+    grid_uploads();
 }
 """
 
@@ -498,17 +570,20 @@ def generate(work):
     (work / "test_vita_mesh_gxm.h").write_text(driver, encoding="utf-8")
     tests = (mesh.TOOLS / "test_vita_mesh_shaders.cpp").read_text(encoding="utf-8")
     shutdown = function(code, "MikuPan_GPUShutdown")
+    sprite = (mesh.ROOT / "src/mikupan/rendering/mikupan_sprite.cpp").read_text(encoding="utf-8")
+    grid = mesh.section(sprite, "static constexpr void BuildDeformIndices", "void MikuPan_RenderScreenCopyDeformGrid")
     source = "\n".join([
         tests[:tests.index("static string vertex(")], UPLOAD,
         mesh.section(code, "static bool IsPot(", "/* --- Per-draw GXM"),
         function(code, "MarkTextureWritten"),
         function(code, "MikuPan_GPUReleaseBuffer"),
-        mesh.section(code, "static bool TryUploadBuffer(", "// The two light sections"),
+        function(code, "AllocRing"),
+        mesh.section(code, "static void RestartStreamRing(", "// The two light sections"),
         mesh.section(code, "/* Classify RGBA8 alpha", "unsigned int MikuPan_GPUCreateTextureFromSurface"),
         mesh.section(code, "void MikuPan_GPUReleaseTexture(unsigned int id)", "/* --- GPU YUV420p movie path"),
         "static void shutdownCopies() {", mesh.section(shutdown, "DropAllMonoCopies();",
                                                       "g_cached_spots_valid = false;"), "}",
-        TESTS,
+        grid, TESTS,
     ])
     (work / "mono.cpp").write_text(source, encoding="utf-8")
 

@@ -71,7 +71,8 @@ MikuPan_Config mikupan_configuration = {
         1,
         MIKUPAN_VITA_RENDER_RES_DEFAULT,
         /* vita_shadows: off until the player opts in. */
-        0
+        0,
+        MIKUPAN_NOISE_DEFAULT
     },
     {
         0,
@@ -294,6 +295,8 @@ static void MikuPan_ConfigurationValidateRenderer(
 
     /* Older test builds used 1=Linear and 2=Soft. Both now collapse to Soft. */
     renderer->dither_mode = renderer->dither_mode <= 0 ? 0 : 1;
+    renderer->noise_mode = MikuPan_ConfigClampIndex(
+        renderer->noise_mode, MIKUPAN_NOISE_MODE_COUNT, MIKUPAN_NOISE_DEFAULT);
     renderer->smooth_2d = renderer->smooth_2d ? 1 : 0;
     renderer->hd_font_textures = renderer->hd_font_textures ? 1 : 0;
 

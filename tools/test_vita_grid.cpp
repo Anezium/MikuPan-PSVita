@@ -70,7 +70,17 @@ static int BlitTexQuad(unsigned src, float u, float v, float r, float b, unsigne
     }
     for (int y = 0; y < h; y += 32) {
         for (int x = 0; x < w; x += 32) {
-            if (tiles && (x < tiles[0] || x > tiles[2] || y < tiles[1] || y > tiles[3])) continue;
+            if (tiles) {
+                bool hit = false;
+                for (int i = 0; i < LastCopy::kMaxGridRects && tiles[4 * i + 2]; ++i) {
+                    const uint16_t *r = tiles + 4 * i;
+                    if (x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if (!hit) continue;
+            }
             const size_t tile = (y / 32) * 30 + x / 32;
             colours[dst][tile] = colours[src][tile];
         }

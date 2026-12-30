@@ -76,7 +76,7 @@ int main() {
     def test_selection_parity(self):
         body = section(lighting.SG, "#if defined(__ARM_NEON) || defined(__ARM_NEON__)\n"
                        "#define SG_SELECT_LIGHT_NEON", "\n\nvoid SgPreRenderPrim")
-        self.run_cpp("#define __ARM_NEON__ 1\n" + room.NEON_PRELUDE + body
+        self.run_cpp("#define __ARM_NEON__ 1\n#define MIKUPAN_VITA_HARDWARE 1\n" + room.NEON_PRELUDE + body
                      + room.SELECT_REFERENCE_AND_MAIN)
 
     def test_baked_upload_reuse(self):

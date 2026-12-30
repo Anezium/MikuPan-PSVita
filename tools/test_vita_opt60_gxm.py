@@ -459,8 +459,11 @@ int main()
         serial = section(code, "static inline void MarkTextureWritten", "/* --- Planar YUV420p")
         draw = section(code, "static uint32_t g_black_scene_serial", "enum GxmFsId")
         fresh = section(code, "static bool g_check_scene_clear", "// The photo pass can omit")
-        certify = section(code, "    if (g_check_scene_clear && clear_color", "    InvalidateDrawCache();")
-        begin = section(code, "static inline void ApplyPendingClear()", "static void SetUniformIfPresent")
+        certify = section(code, "    if (g_check_scene_clear && clear_color", "\n}")
+        begin = section(code, "#ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY\n// Screen-copy grids", "static void SetUniformIfPresent")
+        flush = section(code, "static int FlushRenderPassWithTrace(TraceScene *trace, const SceGxmNotification *photo)\n{",
+                        "int MikuPan_GPUFinishOffscreenPass")
+        flush = flush.replace("const SceGxmNotification *photo)", "const SceGxmNotification *photo = nullptr)")
         passes = section(code, "void MikuPan_GPUBeginRenderPass(void)", "/* Physical scene size")
         targets = section(code, "void MikuPan_GPUClearDepth(void)", "void MikuPan_GPUBindTextureSlot")
         blit = section(code, "    if (src_id == g_scene_color_id && !EnsureSceneClear())",
@@ -472,6 +475,9 @@ int main()
 #include <initializer_list>
 enum MikuPan_GPUTarget { MIKUPAN_GPU_TARGET_WINDOW, MIKUPAN_GPU_TARGET_SCENE,
     MIKUPAN_GPU_TARGET_MIRROR, MIKUPAN_GPU_TARGET_SHADOW, MIKUPAN_GPU_TARGET_SCREEN_COPY };
+#define MIKUPAN_VITA_GRID_READ_DEPTH_ONLY 1
+using TraceScene = int;
+using SceGxmNotification = int;
 using SceGxmRenderTarget = int;
 using SceGxmDepthStencilSurface = int;
 using SceGxmColorSurface = int;
@@ -494,7 +500,12 @@ static struct TextureEntry {
     int width = 960, height = 544, color_surf, depth_surf, *rt;
     uint32_t write_serial;
 } g_textures[kMaxTextures];
-static struct { int scenes_begun, begin_scene_ticks, copies_skipped, copy_reasons[1]; } g_perf;
+static struct { int scenes_begun, begin_scene_ticks, end_scene_ticks, copies_skipped, copy_reasons[1]; } g_perf;
+static uint32_t g_frame_index;
+static unsigned g_bound_tex[1];
+enum { HEAT_HAZE_SHADER = 12, GL_ALWAYS = 1, GL_LEQUAL };
+static int g_current_shader;
+static struct { bool depth_test = true, depth_write = true; int depth_func = GL_LEQUAL; } g_state;
 static struct { int skip_offscreen, target_switches, copy_tex_calls; } g_stats;
 static struct MikuPan_TraceFrame { int ticks; uint64_t tick1_begin, tick1_end, tick2_begin; } trace;
 static MikuPan_TraceFrame *MikuPan_TraceCurrent() { return &trace; }
@@ -508,32 +519,54 @@ static int sceGxmDraw(int, int, int, const void *, unsigned) { return 0; }
 static int depth_load, clear_colors, clear_depths, scene_ends;
 static bool color_ok = true, z_ok = true, fail_begin;
 static void sceGxmDepthStencilSurfaceSetForceLoadMode(int *, int m) { depth_load = m; }
-static void sceGxmDepthStencilSurfaceSetForceStoreMode(int *, int) {}
-static int sceGxmBeginScene(int, int, int *, void *, void *, int *, int *, int *) { return fail_begin; }
+static int *attached, depth_store, tile_z, load_calls;
+static void sceGxmDepthStencilSurfaceSetForceStoreMode(int *, int mode) { depth_store = mode; }
+static int sceGxmBeginScene(int, int, int *, void *, void *, int *, int *, int *ds) {
+    if (fail_begin) return -1;
+    attached = ds;
+    if (ds && depth_load) ++load_calls;
+    tile_z = ds && depth_load ? *ds : -1;
+    return 0;
+}
+static int EndGxmScene(uint64_t, int, const int *, TraceScene *, const int *) {
+    if (attached && depth_store == SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED)
+        *attached = tile_z;
+    attached = nullptr;
+    ++scene_ends;
+    return 0;
+}
 static bool EnsureRenderTargetCreated(TextureEntry *) { return true; }
-static void ApplyViewportAndClip() {}
+static int restores;
+static bool fail_program;
+static void ApplyViewportAndClip() { ++restores; }
 static void InvalidateDrawCache() {}
 namespace dq {
     static void SnapshotSceneViewport() {}
-    static bool HasWork() { return false; }
-    static void Submit() {}
+    static bool pending, g_armed;
+    static int g_arm_notif, probes, observed;
+    static inline bool HasPendingWork() { return pending; }
+    static bool HasWork() { return pending; }
+    static void Submit() {
+        assert(attached == &g_textures[2].depth_surf);
+        ++probes;
+        observed = tile_z;
+        pending = false;
+    }
 }
 ''' + "\n".join((state, serial, draw, fresh)) + r'''
 static void DrawClearQuad(bool clear_color, bool clear_depth)
 {
     assert(g_in_scene);
+    if (fail_program) { g_pass_failed = true; return; }
     if (g_target == MIKUPAN_GPU_TARGET_SCENE) {
         clear_colors += clear_color;
         clear_depths += clear_depth;
+        if (clear_depth) { assert(attached); tile_z = 0; }
     } else assert(!g_check_scene_clear);
     const int stream_rc = 0, draw_rc = DrawGxm(0, 0, nullptr, 6);
 ''' + certify + r'''
 }
-static void MikuPan_GPUFlushRenderPass()
-{
-    if (g_in_scene) ++scene_ends;
-    g_in_scene = false;
-}
+static void MikuPan_GPUFlushRenderPass();
 struct ScopedCapture { ~ScopedCapture() {} };
 static int g_copy_reason, blits;
 static struct LastCopy { unsigned src, dst; int w, h; uint32_t src_serial, dst_serial; } g_last_copy;
@@ -548,7 +581,8 @@ static bool BlitTexQuad(unsigned src_id, float, float, float, float, unsigned, i
     MikuPan_GPUFlushRenderPass();
     return true;
 }
-''' + "\n".join((begin, passes, targets, copy)) + r'''
+''' + "\n".join((begin, flush, "static void MikuPan_GPUFlushRenderPass() { FlushRenderPassWithTrace(nullptr); }",
+                 passes, targets, copy)) + r'''
 static void start()
 {
     MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE, 1);
@@ -632,11 +666,246 @@ int main()
     assert(!g_deferred_scene_clear_color && !g_deferred_scene_clear_check && !g_scene_clear_check_pending);
     MikuPan_GPUResolveSceneForPresent();
     assert(!g_black_scene_serial);
+    // Test the production clear tail and the new scene's fallback restore.
+    for (int failure : {0, 1, 2}) {
+        start();
+        restores = 0;
+        fail_program = failure == 1;
+        z_ok = failure != 2;
+        assert(BeginActiveScene() && g_pass_failed == (failure != 0));
+        assert(restores == (failure == 2 ? 2 : 1));
+        fail_program = false;
+        z_ok = true;
+        MikuPan_GPUFlushRenderPass();
+    }
+    MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE, 0);
+    restores = 0;
+    assert(BeginActiveScene() && restores == 1);
+    g_pending_clear_color = true;
+    assert(BeginActiveScene() && restores == 2);
+    MikuPan_GPUClearDepth();
+    assert(restores == 3);
+    MikuPan_GPUFlushRenderPass();
+    // Model S8D24 backing memory and the private tile contents separately.
+    int &z = g_textures[2].depth_surf;
+    auto resume = [&] {
+        g_frame_index += kGridDepthRetryFrames;
+        g_state = {true, false, GL_ALWAYS};
+        z = 73;
+        const int before = load_calls;
+        assert(BeginActiveScene() && g_scene_depthless && !attached);
+        assert(g_target_has_depth && g_target_depth_id == 2 && !g_grid_readonly_depth);
+        g_state.depth_test = false;
+        g_state.depth_func = GL_LEQUAL;
+        assert(BeginActiveScene() && !attached && before == load_calls);
+    };
+    resume();
+    const int ends = scene_ends;
+    g_state.depth_test = true;
+    assert(BeginActiveScene() && !g_scene_depthless && scene_ends == ends + 1);
+    assert(attached == &z && depth_load && tile_z == 73);
+    g_state.depth_write = true;
+    assert(BeginActiveScene() && scene_ends == ends + 1);
+    tile_z = 81;
+    MikuPan_GPUFlushRenderPass();
+    assert(z == 81 && !g_scene_depthless);
+    // A depthless miss must not disable read-only depth for subsequent LEQUAL grids.
+    assert(g_depthless_miss == g_frame_index && g_grid_depth_miss != g_frame_index);
+    g_current_shader = HEAT_HAZE_SHADER;
+    g_shader_override = -1;
+    g_bound_tex[0] = 6;
+    MarkTextureWritten(6);
+    g_last_copy = {1, 6, g_scene_w, g_scene_h, g_textures[1].write_serial, g_textures[6].write_serial};
+    g_state = {true, false, GL_LEQUAL};
+    assert(BeginActiveScene() && g_grid_readonly_depth && !g_scene_depthless);
+    assert(attached == &z && depth_load && depth_store == SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+    MikuPan_GPUFlushRenderPass();
+    // Depthless stays suppressed on the same frame until its own cooldown expires.
+    g_current_shader = 0;
+    g_state = {true, false, GL_ALWAYS};
+    assert(BeginActiveScene() && !g_scene_depthless && !g_grid_readonly_depth && attached == &z);
+    MikuPan_GPUFlushRenderPass();
+    resume();
+    g_state = {true, true, GL_ALWAYS};
+    assert(BeginActiveScene() && attached == &z && depth_load && tile_z == 73);
+    MikuPan_GPUFlushRenderPass();
+    resume();
+    const auto serial = g_textures[1].write_serial;
+    MikuPan_GPUClearDepth();
+    assert(attached == &z && depth_load && tile_z == 0 && g_textures[1].write_serial == serial);
+    MikuPan_GPUFlushRenderPass();
+    assert(!z);
+    resume();
+    dq::pending = true;
+    MikuPan_GPUResolveSceneForPresent();
+    assert(dq::probes == 1 && dq::observed == 73 && !g_in_scene && z == 73);
+    // Hall: already queued probes share the resumed pass through present.
+    g_frame_index += kGridDepthRetryFrames;
+    dq::pending = true;
+    const int before = g_perf.scenes_begun;
+    for (int i = 0; i < 7; ++i) assert(BeginActiveScene() && attached == &z);
+    MikuPan_GPUResolveSceneForPresent();
+    assert(g_perf.scenes_begun == before + 1 && dq::probes == 2 && dq::observed == 73);
+    start();
+    assert(BeginActiveScene() && attached == &z && !depth_load && !g_scene_depthless);
+    MikuPan_GPUFlushRenderPass();
+    fail_begin = true;
+    assert(!BeginActiveScene() && !g_scene_depthless);
+    fail_begin = false;
+    g_textures[6].width = 320;
+    g_textures[6].height = 192;
+    assert(MikuPan_GPUCopyTexture(3, 6, 960, 544));
+    assert(g_last_copy.w == 320 && g_last_copy.h == 192);
+    const int copies = blits;
+    assert(MikuPan_GPUCopyTexture(3, 6, 320, 192) && blits == copies);
+    for (unsigned id : {0u, 3u, unsigned(kMaxTextures), ~0u}) {
+        g_copy_reason = 1;
+        assert(!MikuPan_GPUCopyTexture(3, id, 320, 192) && !g_copy_reason);
+    }
+    g_textures[6].height = 0;
+    assert(!MikuPan_GPUCopyTexture(3, 6, 320, 192) && blits == copies);
 }
 '''
         self.compile_and_run("test_opt60_deferred_scene", harness)
         for func in ("GPUBeginFrame", "GPUShutdown", "GPUDestroyInternalBuffer"):
             self.assertIn("ResetDeferredSceneClear();", section(code, "void MikuPan_" + func + "(void)", "\n}"))
+        self.assertIn("g_depthless_miss = 0u - kGridDepthRetryFrames;",
+                      section(code, "void MikuPan_GPUDestroyInternalBuffer(void)", "\n}"))
+
+    def test_multi_rect_copy_scene(self):
+        # Use the real planner, serial checks and blit loop. Only GXM calls
+        # are mocked, with one colour value per tile to detect missed writes.
+        import test_vita_grid as grid
+        grid.generate(self.work)
+        driver = (TOOLS / "test_vita_grid.cpp").read_text(encoding="utf-8")
+        prefix = driver[:driver.index("static int BlitTexQuad(")]
+        prefix = prefix.replace("struct Texture {", "struct Texture { int rt, color_surf; bool is_render_target = true;")
+        prefix = prefix.replace("int copy_reasons[", "int scenes_begun, copy_scene_ticks, copy_reasons[")
+        blit = section(self.code, "static int BlitTexQuad(", 'extern "C" unsigned int MikuPan_VitaGpuPrefilterFinderBlur')
+        harness = prefix + r'''
+using TextureEntry = Texture;
+using GxmFsId = int;
+using SceGxmNotification = int;
+using SceGxmVertexProgram = int;
+using SceGxmFragmentProgram = int;
+using SceGxmProgramParameter = int;
+enum { VS_SPRITE, FS_FINDER_BLUR_PREFILTER, SCE_GXM_COLOR_MASK_ALL, SCE_GXM_REGION_CLIP_OUTSIDE,
+       SCE_GXM_CULL_NONE, SCE_GXM_DEPTH_FUNC_ALWAYS, SCE_GXM_DEPTH_WRITE_DISABLED,
+       SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, MIKUPAN_GPU_TARGET_SCREEN_COPY };
+static int g_ctx, g_clear_quad_idx, begins, ends, draws, fail_draw, clip[4];
+static bool g_trace_mark_scenes;
+static struct { struct { int *p; } uTextureSize; } g_fs_params[16];
+static bool EnsureRenderTargetCreated(Texture *) { return true; }
+static bool EnsureSceneClear() { return true; }
+static int FlushRenderPassWithTrace(void *) { return 0; }
+static int SDL_GetPerformanceCounter() { return 0; }
+static void PerfAddTicks(...) {}
+static void MikuPan_DiagLog(...) {}
+static void TraceSceneBegin(...) {}
+static void InvalidateDrawCache() {}
+static int sceGxmBeginScene(...) { assert(begins == ends); ++begins; return 0; }
+static int sceGxmEndScene(...) { ++ends; return 0; }
+static int EndGxmScene(...) { assert(false); return -1; }
+static void *AllocRing(size_t n, unsigned) { assert(n <= sizeof(ring)); return ring; }
+static void CopyToGpuMemory(void *d, const void *s, size_t n) { memcpy(d,s,n); }
+static int *GetOrCreateVertexProgram(...) { return &g_ctx; }
+static int *GetOrCreateFragmentProgram(...) { return &g_ctx; }
+static void sceGxmSetViewport(...) {}
+static void sceGxmSetRegionClip(int, int, int x, int y, int r, int b) {
+    assert(!(x%32) && !(y%32) && r%32 == 31 && b%32 == 31);
+    clip[0] = x; clip[1] = y; clip[2] = r; clip[3] = b;
+}
+static void sceGxmSetCullMode(...) {}
+static void sceGxmSetFrontDepthFunc(...) {}
+static void sceGxmSetFrontDepthWriteEnable(...) {}
+static void sceGxmSetVertexProgram(...) {}
+static void sceGxmSetFragmentProgram(...) {}
+static int sceGxmReserveFragmentDefaultUniformBuffer(...) { return -1; }
+static int sceGxmSetUniformDataF(...) { return -1; }
+static bool BindSamplerSlot(int slot, unsigned id, bool nearest) { return !slot && id == scene && !nearest; }
+static int sceGxmSetVertexStream(...) { return 0; }
+static int DrawGxm(...) {
+    assert(begins == ends + 1);
+    if (++draws == fail_draw) return -1;
+    for (int y = clip[1]; y <= clip[3]; y += 32)
+        for (int x = clip[0]; x <= clip[2]; x += 32) {
+            const unsigned i = (y/32)*30 + x/32;
+            colours[scratch].at(i) = colours[scene].at(i);
+        }
+    return 0;
+}
+''' + blit + "\n" + section(driver, '#include "grid_gpu.inc"', 'static void bounds()') + r'''
+int main() {
+    const auto warp = MIKUPAN_SCREEN_COPY_REASON_DEFORM;
+    const auto screen = quad(0,0,1), left = quad(.02f,.02f), right = quad(.88f,.88f);
+    auto prepare = [&] {
+        reset();
+        begins = ends = draws = fail_draw = 0;
+        MikuPan_ScreenCopyPhaseBeginIg2();
+        assert(copy(left));
+        tracked(left);
+        assert(copy(right));
+        tracked(right);
+        assert(begins == 1 && draws == 1 && ends == 1);
+    };
+    prepare();
+    assert(copy(screen, warp) && begins == 2 && ends == 2 && draws == 3);
+    assert(colours[scratch] == colours[scene] && g_last_copy.partial);
+    assert(!MikuPan_VitaGpuCopyIsCurrent(scene, scratch));
+    assert(MikuPan_GPUCopyTexture(scene, scratch, 960, 544) && begins == 3);
+    g_pending_clear_depth = true;
+    assert(MikuPan_GPUCopyTexture(scene, scratch, 960, 544) && begins == 3 && g_pending_clear_depth);
+    g_pending_clear_depth = false;
+    prepare();
+    fail_draw = 3; // A failure on clip two must force a complete retry.
+    assert(copy(screen, warp) && begins == 3 && ends == 3 && draws == 4);
+    assert(colours[scratch] == colours[scene] && !g_last_copy.partial);
+    // Partial commit failure: rect 1 drew into scratch, so dst serial must still advance.
+    {
+        reset();
+        begins = ends = draws = 0;
+        float two[2][4] = {{.02f,.02f,.05f,.05f}, {.88f,.88f,.92f,.92f}};
+        const uint32_t before_serial = g_textures[scratch].write_serial;
+        fail_draw = 2;
+        assert(!MikuPan_VitaGpuTryGridCopy(scene, scratch, 960, 544, two, 2));
+        assert(draws == 2 && g_textures[scratch].write_serial != before_serial);
+        fail_draw = 0;
+    }
+    for (int i = 0; i < 4; ++i) {
+        prepare();
+        if (i == 0) MarkTextureWritten(scene);
+        if (i == 1) MarkTextureWritten(scratch);
+        if (i == 2) tracked(screen);
+        assert(copy(screen, warp, i == 3 ? MIKUPAN_SCREEN_COPY_SAMPLE_ANY : both));
+        assert(!g_last_copy.partial && draws == 2 && colours[scratch] == colours[scene]);
+    }
+    uint16_t t[4 * LastCopy::kMaxGridRects];
+    float bridge[][4] = {{.01f,.1f,.1f,.2f}, {.2f,.1f,.3f,.2f}, {.09f,.1f,.21f,.2f}};
+    assert(GridCopyRects(t, bridge, 3, 960, 544) && t[0] == 0 && t[2] >= 288 && !t[6]);
+    float strips[][4] = {{0,0,.37f,1}, {.63f,0,1,1}};
+    assert(!GridCopyRects(t, strips, 2, 960, 544)); // Each small enough, sum > 75%.
+    strips[0][2] = .36f;
+    strips[1][0] = .64f;
+    assert(GridCopyRects(t, strips, 2, 960, 544));
+    float edge[][4] = {{0,0,.74f,1}};
+    assert(GridCopyRects(t, edge, 1, 1024, 512) && t[2] == 767); // exactly 75%
+    edge[0][2] = .75f;
+    assert(!GridCopyRects(t, edge, 1, 1024, 512));
+    bridge[1][2] = NAN;
+    assert(!GridCopyRects(t, bridge, 3, 960, 544));
+    assert(!GridCopyRects(t, nullptr, 1, 960, 544) && !GridCopyRects(t, strips, 9, 960, 544));
+    float eight[8][4];
+    for (int i=0; i<8; ++i) {
+        eight[i][0] = .02f + .12f*i; eight[i][2] = eight[i][0] + .02f;
+        eight[i][1] = .2f; eight[i][3] = .21f;
+    }
+    reset();
+    const int base = draws, start = begins;
+    assert(MikuPan_VitaGpuTryGridCopy(scene, scratch, 960, 544, eight, 8));
+    assert(draws == base + 8 && begins == start + 1 && begins == ends);
+}
+'''
+        self.compile_and_run("test_opt60_grid_blit", harness, mesh_mock=True)
 
     def test_monochrome_mesh_fast_path(self):
         # Reuse the production selector and GXP table in the packed release configuration.
@@ -779,6 +1048,8 @@ int main()
     def test_sampler_fast_hit_and_invalidation(self):
         cache = section(self.code, "static constexpr unsigned int kCachedTexUnits",
                         "/* --- Default uniform buffer images")
+        # This fixture omits the light setters that consume the alias flag.
+        cache = cache.replace("static bool g_lights_exposed = false;", "")
         words = section(self.code, "static inline bool WordsEqual",
                         "static inline void WordsCopy")
         bind = section(self.code, "static bool BindSamplerSlot",
@@ -1042,7 +1313,8 @@ int main()
                         "static void SetUniformIfPresent")
         self.assertIn("const bool mirror_discard = (g_target == MIKUPAN_GPU_TARGET_MIRROR);", begin)
         self.assertIn("const bool grid_read_only = ds && !depth_only_clear && CanReadGridDepth();", begin)
-        self.assertIn("#endif\n    if (ds)\n        sceGxmDepthStencilSurfaceSetForceStoreMode(", begin)
+        self.assertIn("if (depthless)\n        ds = nullptr;", begin)
+        self.assertIn("sceGxmDepthStencilSurfaceSetForceStoreMode(", begin)
         self.assertIn("(mirror_discard || grid_read_only) ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED", begin)
         self.assertIn("g_grid_readonly_depth = grid_read_only;", begin)
         self.assertNotIn("g_grid_readonly_depth = true", begin)

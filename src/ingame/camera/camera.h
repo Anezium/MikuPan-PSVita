@@ -276,6 +276,8 @@ void PlyrDmgCameraCtrl();
 void ReqDramaCamera(u_char req, u_short no, u_short time);
 void DramaCameraReqCtrl();
 void ClearDramaCamReq();
+int IsDramaCameraActive();
+u_int DramaCameraRequestGeneration();
 
 
 MIKUPAN_NAMESPACE_END

@@ -1012,21 +1012,61 @@ static void FilterGhostLight(int stride, int count, const float (*light)[3], flo
 {
     constexpr float kernel[] = {1, 4, 6, 4, 1};
     float row[289][2];
-    for (int i = 0, col = 0; i < count; ++i, ++col)
+    for (int start = 0; start < count; start += stride)
     {
-        if (col == stride) col = 0;
-        float red = 0, blue = 0;
-        for (int dx = -2; dx <= 2; ++dx)
+        const int end = start + stride < count ? start + stride : count;
+        for (int i = start; i < end;)
         {
-            if (col + dx < 0 || col + dx >= stride) continue;
-            red += kernel[dx + 2] * light[i + dx][0];
-            blue += kernel[dx + 2] * light[i + dx][2];
+#if PARTS_GRID_NEON
+            // Each lane owns one output and sees the five taps left to right.
+            if (i >= start + 2 && i + 5 < end)
+            {
+                float32x4x2_t sums = {};
+                for (int dx = -2; dx <= 2; ++dx)
+                {
+                    const auto rgb = vld3q_f32(light[i + dx]);
+                    const float w = kernel[dx + 2];
+                    sums.val[0] = vaddq_f32(sums.val[0], vmulq_n_f32(rgb.val[0], w));
+                    sums.val[1] = vaddq_f32(sums.val[1], vmulq_n_f32(rgb.val[2], w));
+                }
+                vst2q_f32(row[i], sums);
+                i += 4;
+                continue;
+            }
+#endif
+            float red = 0, blue = 0;
+            for (int dx = -2; dx <= 2; ++dx)
+            {
+                if (i + dx < start || i + dx >= end) continue;
+                red += kernel[dx + 2] * light[i + dx][0];
+                blue += kernel[dx + 2] * light[i + dx][2];
+            }
+            row[i][0] = red;
+            row[i][1] = blue;
+            ++i;
         }
-        row[i][0] = red;
-        row[i][1] = blue;
     }
-    for (int i = 0; i < count; ++i)
+
+    for (int i = 0; i < count;)
     {
+#if PARTS_GRID_NEON
+        // Vertical neighbours remain a fixed stride apart across row
+        // boundaries. Leave the top, bottom and final lanes to scalar code.
+        if (i >= 2 * stride && i + 3 + 2 * stride < count)
+        {
+            auto sums = vld2q_f32(soft[i]);
+            for (int dy = -2; dy <= 2; ++dy)
+            {
+                const auto pair = vld2q_f32(row[i + dy * stride]);
+                const float w = kernel[dy + 2] / 256.0f;
+                sums.val[0] = vaddq_f32(sums.val[0], vmulq_n_f32(pair.val[0], w));
+                sums.val[1] = vaddq_f32(sums.val[1], vmulq_n_f32(pair.val[1], w));
+            }
+            vst2q_f32(soft[i], sums);
+            i += 4;
+            continue;
+        }
+#endif
         for (int dy = -2; dy <= 2; ++dy)
         {
             const int j = i + dy * stride;
@@ -1035,6 +1075,7 @@ static void FilterGhostLight(int stride, int count, const float (*light)[3], flo
             soft[i][0] += w * row[j][0];
             soft[i][1] += w * row[j][1];
         }
+        ++i;
     }
 }
 

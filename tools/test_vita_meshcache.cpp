@@ -467,6 +467,101 @@ static void checkPackedPresets()
 }
 #endif
 
+#ifdef TEST_PRESET_FAST_CACHE
+static void *sgd_top_addr = owners;
+static bool MikuPan_IsNormalsRendering() { return false; }
+static bool MikuPan_IsWireframeRendering() { return false; }
+#include "fast.inc"
+
+static void checkPresetAssociativity()
+{
+    MikuPan_MeshCache_Flush();
+    // Three distinct aligned packets with the very same old direct-map key.
+    alignas(16) static unsigned char packets[65536];
+    void *p[3] = {packets};
+    int used = 1;
+    const auto bucket = MikuPan_PresetFastCacheIndex(p[0], 0);
+    for (unsigned i = 16; i < sizeof(packets) && used < 3; i += 16)
+        if (MikuPan_PresetFastCacheIndex(packets + i, 0) == bucket)
+            p[used++] = packets + i;
+    assert(used == 3);
+    MikuPan_MeshCacheEntry *entries[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        entries[i] = MikuPan_MeshCache_Insert(p[i], owners, Room, 0);
+        assert(entries[i]);
+        draw(entries[i], i);
+    }
+    auto put = [&](int i, bool crossed = false) {
+        MikuPan_PresetFastCacheStore(p[i], 0, entries[i], keys + i, i + 1, crossed);
+    };
+    auto hit = [&](int i) {
+        auto *slot = MikuPan_PresetFastCacheHit(p[i], 0);
+        if (slot) assert(slot->entry == entries[i] && slot->texture_slot == keys + i &&
+                         slot->skip_count == i + 1);
+        return slot != nullptr;
+    };
+    put(0); put(1);
+    for (int i = 0; i < 280; ++i) assert(hit(i & 1));
+    put(2, true);
+    assert(!hit(2) && hit(1) && hit(0));
+    put(2);
+    assert(!hit(1) && hit(0) && hit(2));
+    assert(!MikuPan_PresetFastCacheHit(p[2], MIKUPAN_MESHCACHE_KIND_RECEIVER));
+    sgd_top_addr = owners + 1;
+    assert(!hit(2));
+    sgd_top_addr = owners;
+    int remaining = 0;
+    assert(MikuPan_PresetFastCacheEligible(1, &remaining));
+    MikuPan_MeshCache_RefreshLighting(owners);
+    assert(!MikuPan_PresetFastCacheEligible(1, &remaining) && !hit(0) && !hit(2));
+    MikuPan_MeshCache_Flush();
+    // Recycle all GPU names at the same SGD address. Stale ways must never
+    // touch freed entries, even if a new VAO happens to have the old value.
+    const auto saved = nextId;
+    for (int round = 0; round < 2; ++round)
+    {
+        nextId = saved;
+        entries[0] = MikuPan_MeshCache_Insert(p[0], owners, Room, 0);
+        assert(!hit(0));
+        put(0); assert(hit(0));
+        MikuPan_MeshCache_InvalidateSgd(owners);
+        assert(!hit(0));
+    }
+    // A dense synthetic room with two distinct meshes sharing each of 140
+    // old direct-map keys. All 280 must survive repeated ordered traversals.
+    void *room[140][2] = {};
+    for (unsigned i = 0; i < sizeof(packets); i += 16)
+    {
+        const auto key = MikuPan_PresetFastCacheIndex(packets + i, 0);
+        if (key >= 280 || (key & 1)) continue;
+        auto &pair = room[key / 2];
+        if (!pair[0]) pair[0] = packets + i;
+        else if (!pair[1]) pair[1] = packets + i;
+    }
+    for (auto &pair : room)
+        for (auto *mesh : pair)
+            assert(mesh && MikuPan_MeshCache_Insert(mesh, owners, Room, 0));
+    for (auto &pair : room)
+        for (auto *mesh : pair)
+        {
+            auto *entry = MikuPan_MeshCache_Lookup(mesh, owners, Room, 0);
+            MikuPan_PresetFastCacheStore(mesh, 0, entry, nullptr, 0, false);
+        }
+    for (int pass = 0; pass < 3; ++pass)
+        for (auto &pair : room)
+            for (auto *mesh : pair)
+            {
+                auto *slot = MikuPan_PresetFastCacheHit(mesh, 0);
+                assert(slot && slot->entry->pPUHead == mesh);
+            }
+    MikuPan_MeshCache_TrimIdle();
+    assert(!MikuPan_PresetFastCacheHit(room[0][0], 0));
+    MikuPan_MeshCache_Flush();
+    std::puts("Preset collision, LRU, relighting, material guard and recycled GPU names passed");
+}
+#endif
+
 int main()
 {
     MikuPan_MeshCache_Init();
@@ -533,6 +628,9 @@ int main()
     checkJoinedPresets(MIKUPAN_MESHCACHE_KIND_ROOM_PAIR);
     checkJoinedPresets(MIKUPAN_RECEIVER_PAIR);
     checkCharacterRuns();
+#ifdef TEST_PRESET_FAST_CACHE
+    checkPresetAssociativity();
+#endif
 #ifdef MIKUPAN_VITA_PACKED_PRESETS
     checkPackedPresets();
 #endif

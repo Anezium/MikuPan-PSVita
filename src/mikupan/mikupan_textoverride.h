@@ -2,6 +2,7 @@
 #ifndef MIKUPAN_MIKUPAN_TEXTOVERRIDE_H
 #define MIKUPAN_MIKUPAN_TEXTOVERRIDE_H
 
+#include <cstddef>
 #include <cstdint>
 
 
@@ -11,7 +12,12 @@ MIKUPAN_NAMESPACE_BEGIN
 MIKUPAN_EXTERN_C {
 #endif
 
-// Extracts every ig_msg category plus every map's event/movie/special-event dialog (read straight out of IMG_HD.BIN/IMG_BD.BIN) and writes one game_text.po under resources/mods/text/<lang>/ -- one language on NTSC-U (en only), all 5 on the PAL/EU build.
+// Encode one UTF-8 menu label without interpreting message control codes.
+// Returns the glyph count excluding 0xff, or zero for empty, unsupported or
+// oversized text. A writable buffer always contains a terminated message.
+std::size_t MikuPan_EncodePlainText(const char *text, uint8_t *out, std::size_t capacity);
+
+// Extracts every ig_msg category plus every map's event/movie/special-event dialog (read straight out of IMG_HD.BIN/IMG_BD.BIN) and writes one game_text.po under resources/mods/text/<lang>/ -- one language on NTSC-U (en only), all 5 on the PAL/EU build. Pages of a multi-page document are separated by {PAGE}.
 void MikuPan_GameTextExtractAllPOs(void);
 
 // Cached once per launch. English subtitle rendering stays disabled until the full bank is ready.

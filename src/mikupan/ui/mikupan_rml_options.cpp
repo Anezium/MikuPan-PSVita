@@ -1274,6 +1274,18 @@ void AddCameraObscuraRows(std::vector<Row>& rows)
         }));
 }
 
+Row ScreenNoiseChoice(void)
+{
+    return ListChoice(
+        "Screen Noise",
+        Fixed("Grain of the noise over the picture. Original keeps the PS2's coarse grain; "
+              "Render Resolution draws it one pixel fine; Off removes it."),
+        [] { return MikuPan_GetNoiseModeOptionCount(); },
+        [](int index) { return MikuPan_GetNoiseModeOptionLabel(index); },
+        [] { return MikuPan_GetSelectedNoiseModeOption(); },
+        [](int index) { (void) MikuPan_SelectNoiseModeOption(index); });
+}
+
 Page DisplayPage(void)
 {
     Page page{"display", "Display", {}};
@@ -1377,7 +1389,7 @@ Page DisplayPage(void)
         "Adjust", [] { OpenPanel(PANEL_CALIBRATION); }));
 
 #ifdef __vita__
-    /// The Graphics page holds nothing else on PS Vita.
+    rows.push_back(ScreenNoiseChoice());
     AddCameraObscuraRows(rows);
 
     /// Opt-in dynamic shadows. The PS2 projector shadow starts a new scene per
@@ -1486,13 +1498,15 @@ Page GraphicsPage(void)
         "Lighting Mode", Fixed("Modern pixel lighting or PS2-style vertex lighting."),
         {"Pixel (Modern)", "Vertex (PS2)"}, [] { return MikuPan_GetLightingMode(); },
         [](int mode) { MikuPan_SetLightingMode(mode); }));
-    rows.push_back(ListChoice(
+    rows.push_back(ScreenNoiseChoice());
+    rows.push_back(When(ListChoice(
         "Dither Filtering",
         Fixed("Native keeps the PS2 dither texture crisp. Soft smooths it for modern displays."),
         [] { return MikuPan_GetDitherModeOptionCount(); },
         [](int index) { return MikuPan_GetDitherModeOptionLabel(index); },
         [] { return MikuPan_GetSelectedDitherModeOption(); },
-        [](int index) { (void) MikuPan_SelectDitherModeOption(index); }));
+        [](int index) { (void) MikuPan_SelectDitherModeOption(index); }),
+        [] { return MikuPan_GetSelectedNoiseModeOption() != MIKUPAN_NOISE_OFF; }));
 
     AddCameraObscuraRows(rows);
 

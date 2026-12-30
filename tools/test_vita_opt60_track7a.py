@@ -69,7 +69,13 @@ class NativeEffects(unittest.TestCase):
                      "-Wextra", "-Werror", "-I", temp]
             if os.environ.get("MIKUPAN_SANITIZE"):
                 args += ["-fsanitize=" + os.environ["MIKUPAN_SANITIZE"], "-fno-sanitize-recover=all"]
-            subprocess.run(args + [str(Path(__file__).with_suffix(".cpp")), "-o", str(path / "native")],
+            # write() now accepts the final UVs. Feed the original projection
+            # fixture its normalized inputs. The radial tests cover remapping.
+            fixture = Path(__file__).with_suffix(".cpp").read_text(encoding="utf-8")
+            fixture = fixture.replace("grid.write(actual, u, v, x, y);",
+                                      "grid.write(actual, u / 1024.f, v / 256.f, x, y);")
+            (path / "native.cpp").write_text(fixture, encoding="utf-8")
+            subprocess.run(args + [str(path / "native.cpp"), "-o", str(path / "native")],
                            check=True)
             subprocess.run([path / "native"], check=True)
 

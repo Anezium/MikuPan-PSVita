@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -182,6 +183,7 @@ bool ResolveCategorySubTableRange(const std::vector<u_char> &buf, u_char type,
     if (entry_offset + 4 > (int64_t) buf.size()) return false;
 
     *start = ReadUint32LE(&buf[entry_offset]);
+    if (*start < (u_int) category_count * 4) return false;
 
     u_int closest_greater = (u_int) buf.size();
     for (int i = 0; i < category_count; i++)
@@ -203,6 +205,8 @@ bool ResolveCategorySubTableRange(const std::vector<u_char> &buf, u_char type,
 bool ResolveEventTableRange(const std::vector<u_char> &buf, u_int start,
                             u_int *end)
 {
+    if (buf.size() < kEventHeaderSize || start < kEventHeaderSize) return false;
+
     u_int closest_greater = (u_int) buf.size();
     for (size_t slot : kEventHeaderSlots)
     {
@@ -220,6 +224,7 @@ bool ResolveEventTableRange(const std::vector<u_char> &buf, u_int start,
 int64_t ResolveMessageOffset(const std::vector<u_char> &buf,
                              u_int sub_table_start, int msg_no)
 {
+    if (msg_no < 0) return -1;
     const int64_t p = (int64_t) sub_table_start + (int64_t) msg_no * 4;
     if (p < 0 || p + 4 > (int64_t) buf.size()) return -1;
 
@@ -381,6 +386,12 @@ bool EncodeControlCode(const std::string &token, std::vector<u_char> &out)
         return true;
     }
 
+    if (token == "PAGE")
+    {
+        out.push_back(kTerminator);
+        return true;
+    }
+
     if (token == "ICON:LOCK?")
     {
         out.push_back(0x50);
@@ -412,6 +423,40 @@ bool EncodeControlCode(const std::string &token, std::vector<u_char> &out)
     }
 
     return false; // includes {FC?}, which has no safe byte-length to reproduce
+}
+
+int EncodeGlyph(std::string_view text, size_t *consumed)
+{
+    const char c = text.front();
+    *consumed = 1;
+    if (c == ' ') return 0x00;
+    if (c >= 'A' && c <= 'Z') return 0x01 + (c - 'A');
+    if (c >= 'a' && c <= 'z') return 0x1B + (c - 'a');
+    if (c >= '0' && c <= '9') return 0x35 + (c - '0');
+
+    switch (c)
+    {
+    case '"':  return 0x8A;
+    case '\'': return 0x8B;
+    case '-':  return 0x8E;
+    case '?':  return 0x8F;
+    case ':':  return 0x94;
+    case ',':  return 0x95;
+    case '.':  return 0x96;
+    case '!':  return 0x97;
+    default: break;
+    }
+
+    for (const AccentEntry &accent : kAccents)
+    {
+        const size_t len = std::strlen(accent.utf8);
+        if (text.compare(0, len, accent.utf8) == 0)
+        {
+            *consumed = len;
+            return accent.code;
+        }
+    }
+    return -1;
 }
 
 bool EncodeOneToken(const std::string &text, size_t i, int lang,
@@ -453,44 +498,59 @@ bool EncodeOneToken(const std::string &text, size_t i, int lang,
         return true;
     }
 
-    if (c == ' ') { out.push_back(0x00); *consumed = 1; return true; }
-    if (c >= 'A' && c <= 'Z') { out.push_back((u_char) (0x01 + (c - 'A'))); *consumed = 1; return true; }
-    if (c >= 'a' && c <= 'z') { out.push_back((u_char) (0x1B + (c - 'a'))); *consumed = 1; return true; }
-    if (c >= '0' && c <= '9') { out.push_back((u_char) (0x35 + (c - '0'))); *consumed = 1; return true; }
-
-    switch (c)
-    {
-    case '"': out.push_back(0x8A); *consumed = 1; return true;
-    case '\'': out.push_back(0x8B); *consumed = 1; return true;
-    case '-':  out.push_back(0x8E); *consumed = 1; return true;
-    case '?':  out.push_back(0x8F); *consumed = 1; return true;
-    case ':':  out.push_back(0x94); *consumed = 1; return true;
-    case ',':  out.push_back(0x95); *consumed = 1; return true;
-    case '.':  out.push_back(0x96); *consumed = 1; return true;
-    case '!':  out.push_back(0x97); *consumed = 1; return true;
-    default: break;
-    }
-
-    for (const AccentEntry &accent : kAccents)
-    {
-        const size_t len = std::strlen(accent.utf8);
-        if (text.compare(i, len, accent.utf8) == 0)
-        {
-            out.push_back(accent.code);
-            *consumed = len;
-            return true;
-        }
-    }
-
-    return false; // no known encoding for this character
+    const int glyph = EncodeGlyph(std::string_view(text).substr(i), consumed);
+    if (glyph < 0) return false;
+    out.push_back((u_char) glyph);
+    return true;
 }
 
-int64_t AppendControlCode(const std::vector<u_char> &buf, int64_t i, std::string &out)
+// Only UI labels may lose unsupported punctuation or diacritics. PO message
+// overrides still require the exact glyph or an explicit control code.
+int NormalizeLabelGlyph(std::string_view text, size_t *consumed)
+{
+    if (text.front() == '(' || text.front() == ')')
+    {
+        *consumed = 1;
+        return 0;
+    }
+    if (text.size() >= 2 && (u_char) text[0] == 0xC3)
+    {
+        // Latin-1 U+00C0..U+00FF in order. Blanks have no single-letter fold.
+        constexpr std::string_view letters = "AAAAAA CEEEEIIII" " NOOOOO  UUUUY  "
+                                             "aaaaaa ceeeeiiii" " nooooo  uuuuy y";
+        const unsigned index = (u_char) text[1] - 0x80u;
+        if (index < letters.size() && letters[index] != ' ')
+        {
+            const int glyph = EncodeGlyph(letters.substr(index, 1), consumed);
+            *consumed = 2;
+            return glyph;
+        }
+    }
+    if (text.substr(0, 2) == "\xC2\xA0")
+    {
+        *consumed = 2;
+        return 0;
+    }
+    if (text.size() >= 3 && text.substr(0, 2) == "\xE2\x80")
+    {
+        *consumed = 3;
+        switch ((u_char) text[2])
+        {
+        case 0x93: case 0x94: return 0x8E; // en/em dash
+        case 0x98: case 0x99: return 0x8B; // curly apostrophes
+        case 0x9C: case 0x9D: return 0x8A; // curly quotes
+        }
+    }
+    return -1;
+}
+
+int64_t AppendControlCode(const std::vector<u_char> &buf, int64_t i,
+                          int64_t end, std::string &out)
 {
     for (const ControlCode &code : kControlCodes)
     {
         if (buf[i] != code.opcode) continue;
-        if (i + 1 + code.param_count > (int64_t) buf.size()) return -1;
+        if (end - i <= code.param_count) return -1;
 
         out += '{';
         out += code.name;
@@ -508,20 +568,75 @@ int64_t AppendControlCode(const std::vector<u_char> &buf, int64_t i, std::string
     return 0;
 }
 
-std::string DecodeGameString(const std::vector<u_char> &buf, int64_t start)
+// A category contains its pointer table followed by the actual message bytes.
+// The smallest pointer bounds the table (it need not be the first logical ID).
+// Keep duplicate IDs in the count and append the category end as a sentinel.
+std::vector<int64_t> SortedMessageOffsets(const std::vector<u_char> &buf,
+                                          u_int start, u_int end)
 {
+    if (start >= end || end > buf.size()) return {};
+
+    std::vector<int64_t> offsets;
+    u_int first = end;
+    for (u_int pos = start; pos < first; pos += 4)
+    {
+        if (first - pos < 4) return {};
+        const u_int offset = ReadUint32LE(&buf[pos]);
+        if (offset < pos + 4 || offset >= end) return {};
+        offsets.push_back(offset);
+        first = std::min(first, offset);
+    }
+    std::sort(offsets.begin(), offsets.end());
+    offsets.push_back(end);
+    return offsets;
+}
+
+// Only the last terminator before the next distinct offset ends the document.
+// Discard padding and reject unterminated slices without borrowing another ID.
+int64_t MessageEnd(const std::vector<u_char> &buf, int64_t offset,
+                   const std::vector<int64_t> &sorted_offsets)
+{
+    if (offset < 0 || offset >= (int64_t) buf.size()) return -1;
+    const auto next = std::upper_bound(sorted_offsets.begin(), sorted_offsets.end(), offset);
+    if (next == sorted_offsets.begin() || next == sorted_offsets.end()
+        || next[-1] != offset || *next <= offset || *next > (int64_t) buf.size())
+    {
+        return -1;
+    }
+    for (int64_t end = *next; end > offset; --end)
+    {
+        if (buf[end - 1] == kTerminator) return end;
+    }
+    return -1;
+}
+
+std::string DecodeGameString(const std::vector<u_char> &buf, int64_t start,
+                             int64_t end)
+{
+    if (start < 0 || start >= end || end > (int64_t) buf.size()
+        || buf[end - 1] != kTerminator) return {};
+
+    // Reserve the final terminator even for truncated icons and controls.
+    const int64_t payload_end = end - 1;
     std::string out;
     int guard = 0;
     int64_t i = start;
 
-    for (; guard < kMaxDecodedChars && i < (int64_t) buf.size(); guard++)
+    while (i < payload_end && guard < kMaxDecodedChars)
     {
         u_char c = buf[i];
 
-        if (c == kTerminator) break;
+        if (c == kTerminator)
+        {
+            out += "{PAGE}";
+            i += 1;
+            guard = 0;
+            continue;
+        }
 
+        ++guard;
         // Fixed 6-byte icon header "50 00 XX 01 00 00", XX is the icon-type parameter.
-        if (c == 0x50 && i + 6 <= (int64_t) buf.size()
+        if (c == 0x50 && payload_end - i >= 6
             && buf[i + 1] == 0x00 && buf[i + 3] == 0x01
             && buf[i + 4] == 0x00 && buf[i + 5] == 0x00)
         {
@@ -539,14 +654,14 @@ std::string DecodeGameString(const std::vector<u_char> &buf, int64_t start)
             continue;
         }
 
-        if (c == 0xFA) // paragraph/page break, distinct from the plain linebreak at 0xFE
+        if (c == 0xFA) // paragraph break, distinct from the plain linebreak at 0xFE
         {
             out += "{PARABREAK}";
             i += 1;
             continue;
         }
 
-        const int64_t code_len = AppendControlCode(buf, i, out);
+        const int64_t code_len = AppendControlCode(buf, i, payload_end, out);
         if (code_len > 0) { i += code_len; continue; }
         if (code_len < 0) break; // known control code but not enough bytes left for its parameters
 
@@ -596,13 +711,16 @@ void ExtractTable(const std::vector<u_char> &buf, const std::string &prefix,
                   u_int start, u_int end, std::string &contents,
                   int &extracted)
 {
-    const int entry_count = (int) ((end - start) / 4);
+    const auto sorted_offsets = SortedMessageOffsets(buf, start, end);
+    if (sorted_offsets.empty()) return;
+    const int entry_count = (int) sorted_offsets.size() - 1;
     for (int msg_no = 0; msg_no < entry_count; msg_no++)
     {
         const int64_t offset = ResolveMessageOffset(buf, start, msg_no);
         if (offset < 0) break;
 
-        const std::string text = DecodeGameString(buf, offset);
+        const std::string text = DecodeGameString(
+            buf, offset, MessageEnd(buf, offset, sorted_offsets));
         if (text.empty()) continue;
 
         contents += "msgid \"" + prefix + "#" + std::to_string(msg_no) + "\"\n";
@@ -925,7 +1043,11 @@ bool BuildCategoryBuffer(const ParsedCategory &parsed, int lang,
         ? BuiltinEnglishSubtitles(lang) : nullptr;
     if (builtin == nullptr && !ResolveParsedCategory(parsed, lang, blob, &start, &end)) return false;
 
-    const int entry_count = builtin != nullptr ? kEnglishSubtitleCount : (int) ((end - start) / 4);
+    const auto sorted_offsets = builtin != nullptr
+        ? std::vector<int64_t>() : SortedMessageOffsets(blob, start, end);
+    if (builtin == nullptr && sorted_offsets.empty()) return false;
+    const int entry_count = builtin != nullptr ? kEnglishSubtitleCount
+                                               : (int) sorted_offsets.size() - 1;
 
     out.data.clear();
     out.offsets.clear();
@@ -957,19 +1079,13 @@ bool BuildCategoryBuffer(const ParsedCategory &parsed, int lang,
             continue;
         }
         const int64_t str_offset = ResolveMessageOffset(blob, start, msg_no);
-        if (str_offset < 0) { out.data.push_back(kTerminator); continue; }
-
-        size_t i = (size_t) str_offset;
-        const size_t begin = i;
-        while (i < blob.size() && blob[i] != kTerminator)
+        const int64_t str_end = MessageEnd(blob, str_offset, sorted_offsets);
+        if (str_end < 0)
         {
-            i++;
+            out.data.push_back(kTerminator);
+            continue;
         }
-
-        const size_t copy_end = std::min(i + 1, blob.size());
-        out.data.insert(out.data.end(), blob.begin() + begin, blob.begin() + copy_end);
-
-        if (out.data.empty() || out.data.back() != kTerminator) out.data.push_back(kTerminator);
+        out.data.insert(out.data.end(), blob.begin() + str_offset, blob.begin() + str_end);
     }
 
     out.offsets[entry_count] = out.data.size();
@@ -1038,7 +1154,9 @@ bool ExtractEnglishSubtitles(std::string &contents, int &extracted)
     for (int id = 0; id < kEnglishSubtitleCount; ++id)
     {
         contents += "msgid \"ig_msg#53#" + std::to_string(id) + "\"\n";
-        contents += "msgstr \"" + EscapePoText(DecodeGameString(bank->data, bank->offsets.at(id))) + "\"\n\n";
+        const std::string text = DecodeGameString(bank->data, bank->offsets.at(id),
+                                                  bank->offsets.at(id + 1));
+        contents += "msgstr \"" + EscapePoText(text) + "\"\n\n";
         ++extracted;
     }
     return true;
@@ -1077,6 +1195,40 @@ LanguagePack &GetPack(int lang)
 }
 
 } // namespace
+
+size_t MikuPan_EncodePlainText(const char *text, uint8_t *out, size_t capacity)
+{
+    if (!out || !capacity) return 0;
+    out[0] = kTerminator;
+    if (!text) return 0;
+
+    size_t written = 0;
+    bool space = false;
+    std::string_view remaining(text);
+    while (!remaining.empty())
+    {
+        size_t consumed;
+        int glyph = EncodeGlyph(remaining, &consumed);
+        if (glyph < 0) glyph = NormalizeLabelGlyph(remaining, &consumed);
+        remaining.remove_prefix(consumed);
+        if (glyph == 0)
+        {
+            space = written != 0;
+            continue;
+        }
+        // Reserve the terminator and any pending inter-word space.
+        if (glyph < 0 || capacity - written < (space ? 3u : 2u))
+        {
+            out[0] = kTerminator;
+            return 0;
+        }
+        if (space) out[written++] = 0;
+        space = false;
+        out[written++] = (u_char) glyph;
+    }
+    out[written] = kTerminator;
+    return written;
+}
 
 void MikuPan_GameTextExtractAllPOs(void)
 {

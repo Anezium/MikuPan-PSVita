@@ -225,18 +225,30 @@ class VitaShaderTest(unittest.TestCase):
         # The old shader added 0.5 to integral modes and emitted a VPCK
         # float -> integer pair in its secondary program. Never send mode 5
         # through that conversion or through the six-read ghost filter.
-        for name, samples in (("heat_haze_f", 2), ("heat_particle_color_f", 1), ("heat_ghost_f", 6)):
+        for name, samples in (("heat_haze_f", 2), ("heat_particle_color_f", 1),
+                              ("heat_ghost_f", 6), ("heat_pair_f", 1)):
             with self.subTest(shader=name):
                 data = (SHADER_DIR / (name + ".gxp")).read_bytes()
+
                 def instructions(pos):
                     count, delta = struct.unpack_from("<II", data, pos)
                     return struct.unpack_from(f"<{count}Q", data, pos + 4 + delta)
-                with self.subTest(check="texture reads"):
-                    self.assertEqual(sum(ins >> 59 == 0b11100 for ins in instructions(60)), samples)
+
+                program = instructions(60) + instructions(68)
+                varyings = 44 + struct.unpack_from("<I", data, 44)[0]
+                prefetch, = struct.unpack_from("<H", data, varyings + 14)
+                smp = sum(ins >> 59 == 0b11100 for ins in program)
+                self.assertEqual(smp + prefetch, samples, "SMP plus nondependent reads")
                 self.assertEqual(struct.unpack_from("<I", data, 28)[0], 2)
-                for ins in instructions(68):
-                    if ins >> 59 == 0b01000 and ((ins >> 41) & 7) == 6:  # VPCK from F32
-                        self.assertNotIn((ins >> 38) & 7, (3, 4), "integer mode conversion")
+                if name == "heat_pair_f":
+                    self.assertEqual(struct.unpack_from("<I", data, 100)[0], 0, "uniform words")
+                    self.assertFalse(data[20] & 8, "discard flag")
+                    # USSE KILL, ignoring predicate and don't-care bits.
+                    self.assertFalse(any(ins & 0xFF3FF9FFF0000000 == 0xF9300006F0000000
+                                         for ins in program), "discard instruction")
+                for ins in program:
+                    if ins >> 59 == 0b01000 and ((ins >> 41) & 7) in (5, 6):  # VPCK from F16/F32
+                        self.assertNotIn((ins >> 38) & 7, (0, 1, 2, 3, 4), "integer mode conversion")
 
     def test_three_spot_uniforms(self):
         """Check the three-light program and the two-light fallback ABI."""
@@ -312,7 +324,7 @@ class VitaShaderTest(unittest.TestCase):
             ("heat_ghost_f", ("uRenderSize", "uFramebufferUvScale", "uFlags2")),
             ("heat_deform_color_f", ("uRenderSize",)),
             ("heat_particle_color_f", ("uFramebufferUvOffset", "uFramebufferUvScale", "uFramebufferContentUvMax")),
-            ("heat_pair_f", ("uRenderSize",)),
+            ("heat_pair_f", ()),
         ):
             expected = {"uTexture": ("sampler2D", 1)}
             expected.update({field: ("float4", 1) for field in fields})

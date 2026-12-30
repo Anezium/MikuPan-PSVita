@@ -348,7 +348,8 @@ struct SelectionResult
     int spot_enable[16];
     float point_power[16];
     float spot_power[16];
-    unsigned char scratch[0x6b0 - 0x620];
+    unsigned char scratch[0x800];
+    sceVu0FMATRIX matrix;
 };
 
 static SelectionResult capture()
@@ -363,7 +364,8 @@ static SelectionResult capture()
         r.point_power[i] = g_point_lights[i].spower;
         r.spot_power[i] = g_spot_lights[i].spower;
     }
-    memcpy(r.scratch, &SCRATCHPAD[0x620], sizeof(r.scratch));
+    memcpy(r.scratch, SCRATCHPAD, sizeof(r.scratch));
+    memcpy(r.matrix, work_matrix_0, sizeof(r.matrix));
     return r;
 }
 
@@ -415,23 +417,58 @@ int main()
             g_spot_lights[i].Enable = enable_dist(gen) == 0 ? 1 : 0;
         }
 
-        const SgLIGHT saved_points[16] = {};
-        (void)saved_points;
+        // Every combination of counts, including ties at the third slot.
+        if (test < 17 * 17)
+        {
+            SgPointNum = test % 17;
+            SgSpotNum = test / 17;
+            memset(&prim[4], 0, sizeof(corners));
+            memset(lcp[0].lwmtx, 0, sizeof(lcp[0].lwmtx));
+            for (int i = 0; i < 16; ++i)
+            {
+                SgLIGHT light = {};
+                light.pos[0] = light.direction[0] = light.diffuse[0] = light.power = 1;
+                light.SEnable = 7;
+                light.spower = -3;
+                g_point_lights[i] = g_spot_lights[i] = light;
+            }
+        }
         SgLIGHT point0[16], spot0[16];
         memcpy(point0, g_point_lights, sizeof(point0));
         memcpy(spot0, g_spot_lights, sizeof(spot0));
 
-        memset(SCRATCHPAD, 0, 0x800);
-        SgPointGroupNum = SgSpotGroupNum = 0;
+        auto reset = [&] {
+            memcpy(g_point_lights, point0, sizeof(point0));
+            memcpy(g_spot_lights, spot0, sizeof(spot0));
+            memset(SCRATCHPAD, 0xa5, 0x800);
+            memset(work_matrix_0, 0x55, sizeof(work_matrix_0));
+            SgPointGroupNum = SgSpotGroupNum = 9;
+        };
+        float terms[16][2];
+        BuildRoomSpotPlanes(terms);
+        reset();
         SelectLight(prim);
         SelectionResult got = capture();
-
-        memcpy(g_point_lights, point0, sizeof(point0));
-        memcpy(g_spot_lights, spot0, sizeof(spot0));
-        SgPointGroupNum = SgSpotGroupNum = 0;
-        memset(SCRATCHPAD, 0, 0x800);
+        reset();
         SelectLightReference(prim);
         SelectionResult expected = capture();
+        reset();
+        SelectLightWithPlanes(prim, terms);
+        CHECK(same_result(capture(), expected));
+        if (test < 17 * 17)
+        {
+            for (int i = 0; i < SgPointNum; ++i) CHECK(g_point_lights[i].SEnable == (i >= 3));
+            for (int i = 0; i < SgSpotNum; ++i) CHECK(g_spot_lights[i].SEnable == (i >= 3));
+        }
+        // Reuse the terms for another box with different local corners.
+        memcpy(&prim[4], corners, sizeof(corners));
+        ((float *)prim)[4] += 5.0f;
+        reset();
+        SelectLightReference(prim);
+        const auto second = capture();
+        reset();
+        SelectLightWithPlanes(prim, terms);
+        CHECK(same_result(capture(), second));
 
         if (!same_result(got, expected))
         {
@@ -1316,7 +1353,7 @@ class Room3dOptTest(unittest.TestCase):
             self.work / "select",
             "test_select_light",
             source,
-            definitions=("__vita__", "__ARM_NEON__"),
+            definitions=("__vita__", "__ARM_NEON__", "MIKUPAN_VITA_HARDWARE=1"),
         )
 
     def test_material_cache_and_epoch_stability(self):
@@ -1418,7 +1455,7 @@ class Room3dOptTest(unittest.TestCase):
         self.assertNotIn("SetDrawLightData", prerender)
 
         sgsup = (ENGINE_SRC / "graphics/graph3d/sgsup.cpp").read_text(encoding="utf-8")
-        bounds = extract_function(sgsup, "static int CheckPresetBounds(u_int *prim, bool write_vu_matrices)")
+        bounds = extract_function(sgsup, "static int CheckPresetBounds(u_int *prim, bool write_vu_matrices,")
         self.assertIn("write_vu_matrices || MikuPan_IsMirrorReflectionPass()", bounds)
         self.assertIn("Vu0CopyMatrix(*(sceVu0FMATRIX *) &SCRATCHPAD[0x430]", bounds)
 

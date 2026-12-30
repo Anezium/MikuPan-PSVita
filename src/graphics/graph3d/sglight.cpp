@@ -3138,7 +3138,26 @@ static inline void SelectLightSpotPlanesNeon(const float32x4x4_t corners,
 }
 #endif
 
-void SelectLight(u_int *prim)
+// Evaluate the original expressions, including the rounding in pos + direction.
+// Neither a squared direction length nor a normalized plane is equivalent.
+static inline void SpotPlaneTerms(SgLIGHT *light, float &w, float &side)
+{
+    sceVu0FVECTOR interest;
+    w = -Vu0DotProduct(light->direction, light->pos);
+    Vu0AddVector(interest, light->pos, light->direction);
+    side = Vu0DotProduct(light->direction, interest) + w;
+}
+
+#if MIKUPAN_VITA_HARDWARE
+void BuildRoomSpotPlanes(float (*planes)[2])
+{
+    for (int i = 0; i < SgSpotNum; ++i)
+        if (!SgSpotLight[i].Enable)
+            SpotPlaneTerms(&SgSpotLight[i], planes[i][0], planes[i][1]);
+}
+#endif
+
+void SelectLightWithPlanes(u_int *prim, const float (*planes)[2])
 {
     SgLIGHT *TmpLight;
     sceVu0FVECTOR *pvec;
@@ -3148,7 +3167,6 @@ void SelectLight(u_int *prim)
     sceVu0FVECTOR omaxvec;
     sceVu0FVECTOR *tmpvec;
     sceVu0FVECTOR plain;
-    sceVu0FVECTOR interest;
     float maxpower[3];
     float colscale;
     float spotdir;
@@ -3291,12 +3309,13 @@ void SelectLight(u_int *prim)
 
         Vu0CopyVector(plain, TmpLight->direction);
 
-        /// plain[3] is the dot product of direction and pos
-        plain[3] = -Vu0DotProduct(plain, TmpLight->pos);
-
-        Vu0AddVector(interest, TmpLight->pos, TmpLight->direction);
-
-        spotdir = Vu0DotProduct(plain, interest) + plain[3];
+        if (planes)
+        {
+            plain[3] = planes[i][0];
+            spotdir = planes[i][1];
+        }
+        else
+            SpotPlaneTerms(TmpLight, plain[3], spotdir);
 
 #if SG_SELECT_LIGHT_NEON
         SelectLightSpotPlanesNeon(spot_corners03, plain, &spotvalue[0]);
@@ -3372,6 +3391,11 @@ void SelectLight(u_int *prim)
             SgSpotGroupNum = 1;
         }
     }
+}
+
+void SelectLight(u_int *prim)
+{
+    SelectLightWithPlanes(prim, nullptr);
 }
 
 void SgPreRenderPrim(u_int *prim)

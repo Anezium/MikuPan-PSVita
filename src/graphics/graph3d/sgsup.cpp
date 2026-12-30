@@ -27,6 +27,9 @@
 #include "mikupan/debug/mikupan_logging_c.h"
 #include "mikupan/rendering/mikupan_baked_texture.h"
 #include "mikupan/rendering/mikupan_renderer.h"
+#if MIKUPAN_VITA_HARDWARE
+#include "mikupan/rendering/mikupan_profiler.h"
+#endif
 
 #include <enums.h>
 #include <mikupan/ui/mikupan_ui_debug.h>
@@ -390,7 +393,24 @@ void SetVUMeshDataP(u_int *prim)
     SetVUMeshDataPNode(prim, nullptr);
 }
 
-static int CheckPresetBounds(u_int *prim, bool write_vu_matrices)
+#if MIKUPAN_VITA_HARDWARE
+void BuildRoomSpotPlanes(float (*planes)[2]);
+void SelectLightWithPlanes(u_int *prim, const float (*planes)[2]);
+
+static bool CanBatchRoomPlanes()
+{
+    if (SgSpotNum <= 0 || SgSpotNum > 16 || clip_value_check || wscissor_flg ||
+        MikuPan_IsMirrorReflectionPass() || MikuPan_IsBoundingBoxRendering())
+        return false;
+    MikuPan_DrawSourceState source;
+    MikuPan_DrawSourceGetCurrent(&source);
+    return source.kind == MIKUPAN_DRAW_SOURCE_ROOM_NEAR ||
+           source.kind == MIKUPAN_DRAW_SOURCE_ROOM_SS;
+}
+#endif
+
+static int CheckPresetBounds(u_int *prim, bool write_vu_matrices,
+                             const float (*planes)[2] = nullptr)
 {
     if (CheckBoundingBox(prim) == 0)
     {
@@ -419,7 +439,11 @@ static int CheckPresetBounds(u_int *prim, bool write_vu_matrices)
 
     lcp[prim[2]].edge_check = edge_check;
 
+#if MIKUPAN_VITA_HARDWARE
+    SelectLightWithPlanes(prim, planes);
+#else
     SelectLight(prim);
+#endif
 
 #if !MIKUPAN_VITA_HARDWARE
     // The VU cache compares the previous group's indices. SelectLight
@@ -443,7 +467,7 @@ int BoundingBoxCalcP(u_int *prim)
     return CheckPresetBounds(prim, true);
 }
 
-void SgSortUnitPrimP(u_int *prim)
+static void SortPresetBlock(u_int *prim, const float (*planes)[2])
 {
     if (prim != NULL)
     {
@@ -471,7 +495,7 @@ void SgSortUnitPrimP(u_int *prim)
                     break;
                 case 4:
 #ifdef __vita__
-                    if (CheckPresetBounds(prim, false) == 0)
+                    if (CheckPresetBounds(prim, false, planes) == 0)
 #else
                     if (BoundingBoxCalcP(prim) == 0)
 #endif
@@ -504,6 +528,11 @@ void SgSortUnitPrimP(u_int *prim)
             prim = GetNextProcUnitHeaderPtr(prim);
         }
     }
+}
+
+void SgSortUnitPrimP(u_int *prim)
+{
+    SortPresetBlock(prim, nullptr);
 }
 
 void SgSortPreProcessP(u_int *prim)
@@ -621,9 +650,22 @@ void SgSortUnitP(void *sgd_top, int pnum)
          * above, which is game-time state and must keep advancing. */
         if (SgShouldPrepareMesh())
         {
+            // The synchronous block walk never changes camera, model or
+            // light sources. Only selection outputs change between boxes.
+            // Keep the two invariant terms local to this one draw, so even
+            // an in-place reload or relight starts with fresh coefficients.
+            const float (*planes)[2] = nullptr;
+#if MIKUPAN_VITA_HARDWARE
+            float terms[16][2];
+            if (blocksm > 2 && CanBatchRoomPlanes())
+            {
+                BuildRoomSpotPlanes(terms);
+                planes = terms;
+            }
+#endif
             for (i = 1; i < blocksm; i++)
             {
-                SgSortUnitPrimP((u_int *) GetTopProcUnitHeaderPtr(hs, i));
+                SortPresetBlock(GetTopProcUnitHeaderPtr(hs, i), planes);
             }
         }
 #ifdef __vita__

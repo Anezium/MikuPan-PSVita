@@ -9,10 +9,18 @@ import tempfile
 import unittest
 
 from test_vita_photo_fade import function
+from test_vita_opt60_fx import section
 
 ROOT = Path(__file__).resolve().parents[1]
 SCREEN = ROOT / "src/graphics/graph2d/effect_scr.cpp"
 TEXTURE = ROOT / "src/mikupan/rendering/mikupan_texture.cpp"
+
+
+MIKU = ROOT / "src/mikupan"
+TYPES = (MIKU / "mikupan_basictypes.h").read_text(encoding="utf-8")
+MODES = section(TYPES, "enum MikuPan_NoiseMode", "enum MikuPan_FinderViewportMaskMode")
+SETTINGS = (MIKU / "ui/mikupan_ui_settings.cpp").read_text(encoding="utf-8")
+OPTIONS = section(SETTINGS, "int MikuPan_GetNoiseModeOptionCount(", "int MikuPan_GetThemeOptionCount(")
 
 
 def run(code):
@@ -20,7 +28,9 @@ def run(code):
         path = Path(temp)
         (path / "test.cpp").write_text(code, encoding="utf-8")
         args = shlex.split(os.environ.get("CXX", "c++"))
-        args += ["-std=c++17", "-O2", "-UNDEBUG", "-Wall", "-Wextra", "-Werror"]
+        deps = Path(os.environ.get("FFV_DEPS_DIR", ROOT.parent / "deps"))
+        args += ["-I", str(deps / "inipp/inipp")]
+        args += ["-std=c++20", "-O2", "-UNDEBUG", "-Wall", "-Wextra", "-Werror"]
         if os.environ.get("MIKUPAN_SANITIZE"):
             args += ["-fsanitize=" + os.environ["MIKUPAN_SANITIZE"], "-fno-sanitize-recover=all"]
         subprocess.run(args + [str(path / "test.cpp"), "-o", str(path / "test")], check=True)
@@ -43,8 +53,20 @@ typedef unsigned long u_long;
 
 GRAIN = r"""
 constexpr float PI = 3.1415927f;
-struct sceGsTex0 {};
-struct SPRITE_DATA { sceGsTex0 g_GsTex0; };
+constexpr int SCE_GS_PSMT8=19;
+struct sceGsTex0 {
+    int TBP0=0x37fc,TBW=2,PSM=19,TW=7,TH=7,TCC=1,TFX=0,CBP=0x383c,CPSM=0,CSM=0,CSA=0,CLD=1;
+};
+struct SPRITE_DATA {
+    sceGsTex0 g_GsTex0;
+    int g_nTexSizeW,g_nTexSizeH,g_bMipmapLv,g_GsMiptbp1,g_GsMiptbp2;
+    float pos_x,pos_y,pos_z,size_w,size_h,scale_w,scale_h;
+    unsigned clamp_u,clamp_v;
+    int rot_center;
+    float angle;
+    int r,g,b,alpha,mask;
+};
+struct { struct { int dither_mode=0,noise_mode=MIKUPAN_NOISE_DEFAULT; } renderer; } mikupan_configuration;
 u_char grain_alpha[128 * 128], grain_grey[128 * 128];
 bool grain_changed = true;
 int scene_w = 960, scene_h = 544, creates, uploads, draws;
@@ -65,9 +87,13 @@ void MikuPan_GPUUploadTextureRGBA8(unsigned id, int w, int h, const void *p, int
 }
 void EffectScrBuildQuad(float (&v)[4][12], const SPRITE_DATA &, float, float, float, float, int alpha) {
     assert(alpha == 128);
-    for (auto &p : v) for (int i = 4; i < 8; ++i) p[i] = 1;
+    for (int i=0;i<4;i++) {
+        std::fill_n(v[i],12,0.f);
+        std::fill_n(v[i]+4,4,1.f);
+        v[i][8]=(i&1)?.8f:-.8f;
+        v[i][9]=(i&2)?-1.f:1.f;
+    }
 }
-int MikuPan_GetScreenDitherNearestSampler(const sceGsTex0 *, int nearest) { return nearest; }
 void MikuPan_RenderScreenGrain(sceGsTex0 *, unsigned id, float *quad, int nearest, u_long blend) {
     assert(id == 5 && nearest == 1);
     std::memcpy(drawn_quad, quad, sizeof(drawn_quad)); drawn_blend = blend; ++draws;
@@ -152,27 +178,99 @@ int main() {
     assert(EffectScrDrawGrain(sd, 0x41, 0, 0, 40, 0) && draws == drawn + 3);
     assert(!EffectScrDrawGrain(sd, 0, 0, 0, 40, 50) && draws == drawn + 3);
 
-    // Every grain covers the same whole number of scene pixels, at every
-    // 3D resolution, and follows the scroll position.
-    for (auto size : {std::pair<int, int>{960, 544}, {720, 408}, {672, 384}, {1920, 1088}})
-    for (float scroll : {0.f, 3.75f, 127.9f, -9908638.f}) {
+    // Switch live without altering the combined texture or the scroll phase.
+    assert(MikuPan_GetSelectedNoiseModeOption()==1 && MikuPan_GetNoiseModeOptionCount()==3);
+    assert(!MikuPan_SelectNoiseModeOption(-1) && !MikuPan_SelectNoiseModeOption(3));
+    for (auto size : {std::pair{960,544}, {768,448}, {672,384}, {576,320}})
+    for (float scroll : {0.f, 3.75f, 127.9f, -9908638.f})
+    for (int mode : {1, 0, 2, 1}) {
         scene_w = size.first; scene_h = size.second;
-        const int cell = scene_h > 1000 ? 2 : 1;
+        assert(MikuPan_SelectNoiseModeOption(mode));
+        assert(MikuPan_GetSelectedNoiseModeOption()==mode);
+        const int old_draws=draws, old_uploads=creates+uploads;
         assert(EffectScrDrawGrain(sd, 0x41, scroll, scroll, 40, 50));
+        assert(creates+uploads==old_uploads && draws==old_draws+(mode!=2));
+        sceGsTex0 unrelated=sd.g_GsTex0;
+        unrelated.CBP++;
+        assert(!MikuPan_IsScreenDitherHidden(&unrelated));
+        assert(bool(MikuPan_IsScreenDitherHidden(&sd.g_GsTex0))==(mode==2));
+        float other[4][12]={};
+        EffectScrBuildQuad(other,sd,0,0,1,1,128);
+        for(int i=0;i<4;i++){
+            other[i][0]=.03125f+(i&1?5.f:0);
+            other[i][1]=.09375f+(i&2?4.f:0);
+        }
+        float copy[4][12]; memcpy(copy,other,sizeof(copy));
+        MikuPan_MatchScreenDitherToRenderResolution(&unrelated,&other[0][0],4);
+        assert(!memcmp(copy,other,sizeof(copy)));
+        MikuPan_ApplyScreenDitherPresentationScale(&sd.g_GsTex0,&other[0][0],4);
+        MikuPan_ExpandScreenEffectQuadNoStretch(&other[0][0],4);
+        memcpy(copy,other,sizeof(copy));
+        MikuPan_MatchScreenDitherToRenderResolution(&sd.g_GsTex0,&other[0][0],4);
+        if(mode!=1) assert(!memcmp(copy,other,sizeof(copy)));
+        if(mode==2) {
+            assert(EffectScrDrawGrain(sd,0,0,0,90,128)); // even unsupported blends cannot fall back
+            assert(creates+uploads==old_uploads && draws==old_draws);
+            continue;
+        }
         for (int axis = 0; axis < 2; ++axis) {
             const float *first = drawn_quad[0], *last = drawn_quad[3];
             const int n = axis ? scene_h : scene_w;
             assert(first[8 + axis] == (axis ? 1 : -1) && last[8 + axis] == (axis ? -1 : 1));
-            for (int i = 0; i < n; ++i) {
+            const float span=mode==1?n:(axis?256:400); // 640x512 / 2, 1.25x wider
+            assert(fabsf((last[axis]-first[axis])*128-span)<.001f);
+            assert(fabsf((other[3][axis]-other[0][axis])*128-span)<.001f);
+            if(mode==1) for (int i = 0; i < n; ++i) {
                 const double uv = first[axis] + (last[axis] - first[axis]) * (i + .5) / n;
-                const double texel = uv * 128;
-                assert(int(texel) == (int(std::floor(scroll)) & 127) + i / cell);
-                // Sample positions stay away from the texel borders.
-                assert(texel - std::floor(texel) > .2 && texel - std::floor(texel) < .8);
+                assert(fabs(uv*128-((int(std::floor(scroll))&127)+i+.5))<.0001);
             }
         }
     }
     std::puts("grain layers, reuse and pixel grid OK");
+}
+"""
+
+TICKS = r"""
+#define SCE_GS_SET_TEX1(...) 0
+#define SCE_GS_SET_ALPHA_1(...) 0x44
+#define SCE_GS_SET_ZBUF_1(...) 0
+#define SCE_GS_SET_TEST_1(...) 0
+#define SCE_GIF_SET_TAG(...) 0
+struct DRAW_ENV {int tex1,alpha,zbuf,test,clamp,prim;};
+using sceVu0FVECTOR=float[4];
+using u_long128=__uint128_t;
+struct sceGsLoadImage {};
+struct { int mode; } plyr_wrk;
+struct { sceVu0FVECTOR i; } camera;
+int eff_dith_off, stop_effects, waits, rng, gs_uploads;
+bool mikupan_hidden_game_tick;
+void sceGsSetDefLoadImage(sceGsLoadImage*,int,int,int,int,int,int,int){}
+void sceGsExecLoadImage(sceGsLoadImage*,u_long128*){++gs_uploads;}
+void FlushCache(int){}
+void sceGsSyncPath(int,int){}
+void WaitFrameTop(int){++waits;}
+float vu0Rand(){++rng;return .5f;}
+bool CamChangeCheck(){return false;}
+void Vu0CopyVector(float *a,const float *b){memcpy(a,b,16);}
+void EffectScrDitherMotion(float*,float &x,float &y){x=y=0;}
+void SetTexDirectS2(int,SPRITE_DATA*,DRAW_ENV*,int){std::abort();}
+"""
+
+TICK_MAIN = r"""
+int main(){
+    assert(MikuPan_SelectNoiseModeOption(2));
+    for(bool hidden:{false,true,false}){
+        mikupan_hidden_game_tick=hidden;
+        SubDither3(2,10,8,64,128);
+    }
+    assert(!draws && !creates && !uploads && grain_changed);
+    assert(rng==16640 && gs_uploads==2 && waits==1);
+    assert(MikuPan_SelectNoiseModeOption(1));
+    SubDither3(2,10,8,64,128);
+    assert(draws==1 && creates==1 && !uploads && !grain_changed);
+    SPRITE_DATA sd{};
+    assert(EffectScrDrawGrain(sd,0x48,0,0,24,10));
+    assert(draws==2 && !uploads); // same phase and weights after three silent ticks
 }
 """
 
@@ -255,8 +353,65 @@ int main() {
 class Grain(unittest.TestCase):
     def test_combined_layer(self):
         screen = SCREEN.read_text(encoding="utf-8")
-        run(COMMON + GRAIN + "\n".join(function(screen, name) for name in (
-            "EffectScrCombineGrain", "EffectScrGrainQuad", "EffectScrDrawGrain")) + GRAIN_MAIN)
+        compat = (MIKU / "gameplay/mikupan_effect_compat.cpp").read_text(encoding="utf-8")
+        code = (COMMON + "#define __vita__ 1\n" + MODES + GRAIN + OPTIONS
+                + section(compat, "#define MIKUPAN_SCREEN_DITHER_TBP0", "int MikuPan_TryScreenNegativeOverlay(")
+                + "\n".join(function(screen, name) for name in (
+                    "EffectScrCombineGrain", "EffectScrGrainQuad", "EffectScrDrawGrain")))
+        run(code + GRAIN_MAIN)
+        run(code + TICKS + function(screen, "EffectScrUploadGrain") + "\n"
+            + function(screen, "SubDither3") + TICK_MAIN)
+
+    def test_noise_ini(self):
+        ini = (MIKU / "mikupan_config_ini.cpp").read_text(encoding="utf-8")
+        config = (MIKU / "mikupan_config.cpp").read_text(encoding="utf-8")
+        self.assertIn("MIKUPAN_NOISE_DEFAULT", section(config, "MikuPan_Config mikupan_configuration", "};"))
+        for vita in (True, False):
+            code = COMMON + """
+#include <iomanip>
+#include <sstream>
+#include "inipp.h"
+using Ini = inipp::Ini<char>;
+#define info_log(...) ((void)0)
+""" + ("#define __vita__ 1\n" if vita else "") + MODES
+            code += section(ini, "template <typename T>\nstd::string ConfigValueToString", "void ApplyString(")
+            code += function(config, "MikuPan_ConfigClampIndex")
+            code += """
+struct { struct { int noise_mode; } renderer; } mikupan_configuration;
+int load(const std::string &text){
+    Ini ini;
+    std::istringstream input(text);
+    ini.parse(input);
+    auto *renderer=&mikupan_configuration.renderer;
+"""
+            code += section(ini, "    mikupan_configuration.renderer.noise_mode =", '    ApplyValue(ini, "renderer", "smooth_2d"')
+            code += section(config, "    renderer->noise_mode =", "    renderer->smooth_2d =")
+            code += """
+    return renderer->noise_mode;
+}
+int main(){
+    for(int mode=0;mode<3;++mode){
+        Ini ini;
+        mikupan_configuration.renderer.noise_mode=mode;
+"""
+            code += section(ini, '    SetValue(ini, "renderer", "noise_mode"', '    SetValue(ini, "renderer", "smooth_2d"')
+            code += r"""
+        std::ostringstream out;
+        ini.generate(out);
+        assert(load(out.str())==mode);
+    }
+    for(auto invalid:{"", "noise_mode=-1", "noise_mode=3", "noise_mode=99999999999", "noise_mode=1x"}){
+        mikupan_configuration.renderer.noise_mode=2;
+        assert(load(std::string("[renderer]\n")+invalid+"\n")==MIKUPAN_NOISE_DEFAULT);
+    }
+#ifdef __vita__
+    static_assert(MIKUPAN_NOISE_DEFAULT==1);
+#else
+    static_assert(MIKUPAN_NOISE_DEFAULT==0);
+#endif
+}
+"""
+            run(code)
 
     def test_photo_review_fade(self):
         texture = TEXTURE.read_text(encoding="utf-8")

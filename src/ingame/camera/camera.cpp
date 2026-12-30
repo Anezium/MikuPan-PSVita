@@ -43,6 +43,7 @@ static u_short compling = 0xFFFF;
 static u_char cam_mode_old = 0;
 static u_char req_rc_fade = 0;
 static u_char drm_cam_req = 0;
+static u_int drm_cam_generation = 0;
 static u_short drm_cam_tm = 0;
 u_char DBG_cam_id_move_chk = 0;
 u_char cd_edit_end = 0;
@@ -3896,6 +3897,7 @@ void ReqDramaCamera(u_char req, u_short no, u_short time)
 
     if (req != 0)
     {
+        ++drm_cam_generation;
         drm_cam_req = 1;
         drm_cam_tm = time;
 
@@ -3986,6 +3988,16 @@ void ClearDramaCamReq()
     {
         drm_cam_no[i] = -1;
     }
+}
+
+int IsDramaCameraActive()
+{
+    return drm_cam_req != 0;
+}
+
+u_int DramaCameraRequestGeneration()
+{
+    return drm_cam_generation;
 }
 
 

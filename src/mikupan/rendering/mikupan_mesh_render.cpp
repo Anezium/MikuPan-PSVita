@@ -260,13 +260,12 @@ bool MikuPan_MeshPoseReuseQuery(const void *vuvn, const void *mesh, int post)
 typedef struct MikuPan_PresetFastCacheSlot
 {
     const void *mesh;
-    const void *sgd;
     unsigned int structure_epoch;
-    int cache_kind;
     MikuPan_MeshCacheEntry *entry;
     const void *texture_slot;
     unsigned char skip_count;
-    unsigned char crossed_material;
+    unsigned char cache_kind;
+    unsigned char victim; // In the first way only. Zero selects the first way.
 } MikuPan_PresetFastCacheSlot;
 
 static MikuPan_PresetFastCacheSlot g_preset_fast_cache[MIKUPAN_PRESET_FAST_CACHE_SIZE];
@@ -294,16 +293,21 @@ static int MikuPan_PresetFastCacheEligible(int cache_on, const int *remaining)
 static MikuPan_PresetFastCacheSlot *MikuPan_PresetFastCacheHit(
     const void *mesh, int cache_kind)
 {
-    MikuPan_PresetFastCacheSlot *slot =
-        &g_preset_fast_cache[MikuPan_PresetFastCacheIndex(mesh, cache_kind)];
-    if (slot->mesh != mesh || slot->sgd != sgd_top_addr ||
-        slot->cache_kind != cache_kind ||
-        slot->structure_epoch != MikuPan_MeshCache_GetStructureEpoch() ||
-        slot->entry == NULL || slot->entry->vao == 0 || slot->entry->rebuild)
+    auto *set = &g_preset_fast_cache[MikuPan_PresetFastCacheIndex(mesh, cache_kind) & ~1u];
+    for (unsigned way = 0; way != 2; ++way)
     {
-        return NULL;
+        auto *slot = set + way;
+        // The epoch must be checked before reading the entry (even its
+        // owner). Eviction or an in-place reload can free both ways.
+        if (slot->mesh != mesh || slot->cache_kind != cache_kind ||
+            slot->structure_epoch != MikuPan_MeshCache_GetStructureEpoch() ||
+            !slot->entry || slot->entry->sgd_top != sgd_top_addr ||
+            !slot->entry->vao || slot->entry->rebuild)
+            continue;
+        set->victim = way ^ 1;
+        return slot;
     }
-    return slot;
+    return nullptr;
 }
 
 static void MikuPan_PresetFastCacheStore(
@@ -311,21 +315,32 @@ static void MikuPan_PresetFastCacheStore(
     const void *texture_slot, int skip_count, bool crossed_material)
 {
     if (entry == NULL || entry->vao == 0 || entry->rebuild || crossed_material ||
+        entry->sgd_top != sgd_top_addr || (unsigned)cache_kind > 255 ||
         skip_count < 0 || skip_count > 255)
     {
         return;
     }
 
-    MikuPan_PresetFastCacheSlot *slot =
-        &g_preset_fast_cache[MikuPan_PresetFastCacheIndex(mesh, cache_kind)];
+    auto *set = &g_preset_fast_cache[MikuPan_PresetFastCacheIndex(mesh, cache_kind) & ~1u];
+    const unsigned epoch = MikuPan_MeshCache_GetStructureEpoch();
+    unsigned way = set->victim;
+    for (unsigned i = 0; i != 2; ++i)
+    {
+        if (set[i].mesh == mesh && set[i].cache_kind == cache_kind)
+        {
+            way = i;
+            break;
+        }
+        if (set[i].structure_epoch != epoch) way = i;
+    }
+    auto *slot = set + way;
     slot->mesh = mesh;
-    slot->sgd = sgd_top_addr;
-    slot->structure_epoch = MikuPan_MeshCache_GetStructureEpoch();
-    slot->cache_kind = cache_kind;
+    slot->structure_epoch = epoch;
+    slot->cache_kind = (unsigned char)cache_kind;
     slot->entry = entry;
     slot->texture_slot = texture_slot;
     slot->skip_count = (unsigned char)skip_count;
-    slot->crossed_material = crossed_material ? 1 : 0;
+    set->victim = way ^ 1;
 }
 #endif
 
@@ -1834,15 +1849,15 @@ u_int *MikuPan_TryCharacterRun(u_int *vuvn, u_int *first, bool post)
     const bool fixed = type == 0x82;
     if ((post ? (type != 0xA && type != 0x2) : (type != 2 && !fixed)) ||
         !vuvn) return nullptr;
+    RoomNode nodes[MIKUPAN_CHARACTER_RUN_MAX];
     auto *head = NextCharacterNode((SGDPROCUNITHEADER *)vuvn, post);
 #if MIKUPAN_VITA_HARDWARE && defined(MIKUPAN_VITA_EXTEND_PRESET_RUNS)
-    // A material between the first VUVN and mesh already ran in SgSortUnitPrim.
+    // The leading material already ran in SgSortUnitPrim.
     if (head && head->iCategory == 2)
         head = NextCharacterNode(head, post);
 #endif
     if ((u_int *)head != first) return nullptr;
 
-    RoomNode nodes[MIKUPAN_CHARACTER_RUN_MAX];
     constexpr int limit = kCharacterRunLimit;
     static_assert(limit * 10 <= MIKUPAN_MESH_BUFFER_CAPACITY);
     int count = 0, n = 0;
@@ -1898,8 +1913,8 @@ u_int *MikuPan_TryCharacterRun(u_int *vuvn, u_int *first, bool post)
         if (post && all_weighted_copy)
             all_weighted_copy = MikuPan_SgPostVtypeUsesWeightedCopy(desc->vtype, type);
 #endif
-        nodes[count++] = {v, m};
         n += desc->vnum;
+        nodes[count++] = {v, m};
         if (count == MIKUPAN_CHARACTER_RUN_MAX || n == limit) break;
         v = NextCharacterNode(m, post);
 #if MIKUPAN_VITA_HARDWARE && defined(MIKUPAN_VITA_EXTEND_PRESET_RUNS)
@@ -1959,6 +1974,8 @@ u_int *MikuPan_TryCharacterRun(u_int *vuvn, u_int *first, bool post)
     if (miss && MikuPan_MeshCache_Lookup(
             first, sgd_top_addr, pipeline, MIKUPAN_MESHCACHE_KIND_MAIN))
         return nullptr;
+    // Strip lengths and winding already live with the uploaded run. On
+    // eviction or failed allocation, validate them again before staging.
     if (miss && !CharacterStrips(nodes, count, index_count))
         return nullptr;
     if (entry && entry->preset_count != n) return nullptr;

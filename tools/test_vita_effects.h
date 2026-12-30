@@ -389,11 +389,12 @@ static void white_tests() {
             fault.patch = opaque;
         if (failure == 4)
             fault.allocation = 2;
-        draw(failure < 3 ? normal : stock);
+        const bool zero_uni = (failure == 2 || failure == 4);
+        draw(zero_uni ? opaque : (failure < 3 ? normal : stock));
         fault = {};
         setup();
         upload();
-        draw(normal);
+        draw(zero_uni ? opaque : normal);
         ++thermal_faults;
     }
 }

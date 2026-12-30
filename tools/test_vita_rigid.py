@@ -50,9 +50,15 @@ def check(root):
         if os.environ.get("MIKUPAN_SANITIZE"):
             flags += ["-fsanitize=" + os.environ["MIKUPAN_SANITIZE"], "-fno-sanitize-recover=all",
                       "-fno-omit-frame-pointer"]
-        sources = [Path(__file__).with_suffix(".cpp")]
+        (tmp / "fast.inc").write_bytes(between(
+            draw.replace(b"\r\n", b"\n"), b"#define MIKUPAN_PRESET_FAST_CACHE_SIZE",
+            b"\n#endif\n\nstatic int MikuPan_ShouldSkipFullyTransparentMaterialMesh"))
+        flags += ["-DTEST_PRESET_FAST_CACHE"]
+        sources = [Path(__file__).with_suffix(".cpp"), Path(__file__).with_name("test_vita_meshcache.cpp")]
         if b"MIKUPAN_VITA_INDEX_ACTORS" in draw:
             utils = (src / "mikupan/mikupan_utils.cpp").read_bytes()
+            (tmp / "pose.inc").write_bytes(
+                between(draw, b"static inline void MikuPan_ClearPoseReuse", b"bool MikuPan_MeshPoseReuseQuery("))
             (tmp / "strips.inc").write_bytes(
                 function(utils, b"void MikuPan_FixUV(")
                 + function(utils, b"int MikuPan_SetTriangleIndex(")

@@ -1445,7 +1445,7 @@ extern "C" void MikuPan_VitaGpuNoteScreenCopyPhaseReused(void);
 extern "C" void MikuPan_VitaGpuSetCopyReason(int reason);
 #ifdef MIKUPAN_VITA_GRID_TILE_COPY
 extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst, int width, int height,
-                                          const float box[4]);
+                                          const float (*boxes)[4], int count);
 extern "C" void MikuPan_VitaGpuNoteGridWrite(unsigned int vao, int vertices, int indices, const float box[4]);
 #endif
 extern "C" void MikuPan_VitaGpuSceneNdcBoxToUv(const float ndc[4], float out[4]);
@@ -2646,24 +2646,23 @@ static int MikuPan_UpdateScreenCopyTextureIndexed(sceGsTex0 *tex,
                 index_count == vertex_count / 5 * 12;
             // A fullscreen warp must include the ghost and particles already
             // drawn into the scene. The complete IG2 snapshot still holds the
-            // exact pixels outside the union of all tracked writes. Refresh
-            // that union with the same 1:1 blit. GXM rounds out to tiles and
+            // exact pixels outside the tracked writes. Preserve disjoint
+            // boxes for one 1:1 blit scene. GXM rounds out to tiles and
             // declines large regions (including contrast), stale targets and
             // single-grid cases handled by its own dirty-grid optimization.
             // Keep the backend's partial flag for all subsequent consumers.
             if (reason == MIKUPAN_SCREEN_COPY_REASON_DEFORM && tracked_copy &&
-                phase->active_ig2 && phase->valid && g_review_step == PHOTO_OFF &&
+                (sample == MIKUPAN_SCREEN_COPY_SAMPLE_UV_AND_DST ||
+                 sample == MIKUPAN_SCREEN_COPY_SAMPLE_DST) &&
+                reuse->src_serial && reuse->dst_serial && phase->active_ig2 && phase->valid && g_review_step == PHOTO_OFF &&
                 !reuse->partial && reuse->dirty_count > 0 &&
                 phase->src == reuse->src && phase->dst == reuse->dst &&
                 phase->dst_serial == reuse->dst_serial &&
                 phase->w == copy_w && phase->h == copy_h)
             {
-                float dirty[4];
-                memcpy(dirty, reuse->dirty_box[0], sizeof(dirty));
-                for (int i = 1; i < reuse->dirty_count; ++i)
-                    MikuPan_ScreenCopyBoxUnion(dirty, reuse->dirty_box[i]);
                 partial = MikuPan_VitaGpuTryGridCopy(source_texture, g_screen_copy_texture,
-                                                     copy_w, copy_h, dirty) != 0;
+                                                     copy_w, copy_h, reuse->dirty_box,
+                                                     reuse->dirty_count) != 0;
             }
             if (live_scene && (grid || aura) && g_review_step == PHOTO_OFF &&
                 buffer && indices && vertex_count > 0 && index_count > 0)
@@ -2671,7 +2670,7 @@ static int MikuPan_UpdateScreenCopyTextureIndexed(sceGsTex0 *tex,
                 float samples[4];
                 MikuPan_ScreenCopyFootprint(buffer, vertex_count, sample, copy_w, copy_h, samples);
                 partial = MikuPan_VitaGpuTryGridCopy(source_texture, g_screen_copy_texture,
-                                                   copy_w, copy_h, samples) != 0;
+                                                   copy_w, copy_h, &samples, 1) != 0;
             }
 #endif
             if (!partial)
@@ -3778,60 +3777,58 @@ static bool MikuPan_MapFullDeformUV(float *buffer, int vertex_count)
 }
 
 #ifdef __vita__
+static constexpr void BuildDeformIndices(uint16_t *indices, int cols, int rows)
+{
+    const int stride = cols + 1;
+    int n = 0;
+    for (int y = 0; y < rows; ++y)
+        for (int x = 0; x < cols; ++x)
+        {
+            const int tl = y * stride + x;
+            indices[n++] = tl;
+            indices[n++] = tl + stride;
+            indices[n++] = tl + 1;
+            indices[n++] = tl + 1;
+            indices[n++] = tl + stride;
+            indices[n++] = tl + stride + 1;
+        }
+}
+
+struct FullDeformGrid
+{
+    uint16_t indices[32 * 24 * 6] = {};
+    constexpr FullDeformGrid() { BuildDeformIndices(indices, 32, 24); }
+};
+static constexpr FullDeformGrid full_deform_grid;
+
+// GXM checks the original upload source in cached RAM. Only this immutable
+// lattice is trusted. Projected grids can have identical counts but different indices.
+extern "C" bool MikuPan_VitaIsTrustedDeformGrid(const void *src, unsigned vertex_count, unsigned index_count)
+{
+    return src == full_deform_grid.indices && vertex_count == 33 * 25 && index_count == 32 * 24 * 6;
+}
+
+// EffectScrDrawGrid emits final mapped UVs directly into the vertex stream.
 void MikuPan_RenderScreenCopyDeformGrid(sceGsTex0 *tex, float *buffer, int cols, int rows)
 {
     if (!buffer || cols <= 0 || cols > 32 || rows <= 0 || rows > 24)
         return;
 
-    const int stride = cols + 1;
-    const int points = stride * (rows + 1);
-    // EffectScrDrawGrid warps the destination only. Its source U is
-    // constant down each column and V across each row. Keep the original
-    // division order but perform it only once per axis coordinate.
-    float half_w, half_h;
-    MikuPan_GetFullScreenHalfExtent(&half_w, &half_h);
-    if (!(half_w > 0.0f && half_h > 0.0f)) return;
-    const float x0 = PS2_CENTER_X - half_w;
-    const float y0 = (PS2_CENTER_Y - half_h) * 0.5f;
-    float u[33];
-    for (int x = 0; x <= cols; ++x)
-        u[x] = (buffer[x * 12] * 1024.0f - x0) / (half_w * 2.0f);
-    for (int y = 0; y <= rows; ++y)
+    const uint16_t *indices = full_deform_grid.indices;
+    if (cols != 32 || rows != 24)
     {
-        float *row = buffer + y * stride * 12;
-        const float v = (row[1] * 256.0f - y0) / half_h;
-        for (int x = 0; x <= cols; ++x)
+        static uint16_t other[MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES];
+        static int last_cols, last_rows;
+        if (last_cols != cols || last_rows != rows)
         {
-            row[x * 12] = u[x];
-            row[x * 12 + 1] = v;
+            BuildDeformIndices(other, cols, rows);
+            last_cols = cols;
+            last_rows = rows;
         }
-    }
-
-    // The topology depends only on the grid dimensions. The upload copies
-    // these indices, so the next draw can safely use another grid size.
-    static uint16_t indices[MIKUPAN_SCREEN_COPY_INDEXED_MAX_INDICES];
-    static int last_cols, last_rows;
-    if (last_cols != cols || last_rows != rows)
-    {
-        int n = 0;
-        for (int y = 0; y < rows; ++y)
-        {
-            for (int x = 0; x < cols; ++x)
-            {
-                const int tl = y * stride + x;
-                indices[n++] = tl;
-                indices[n++] = tl + stride;
-                indices[n++] = tl + 1;
-                indices[n++] = tl + 1;
-                indices[n++] = tl + stride;
-                indices[n++] = tl + stride + 1;
-            }
-        }
-        last_cols = cols;
-        last_rows = rows;
+        indices = other;
     }
     MikuPan_RenderScreenCopyTriangles3DSTQIndexed(
-        tex, buffer, points, indices, cols * rows * 6, 1, MIKUPAN_SCREEN_COPY_REASON_DEFORM);
+        tex, buffer, (cols + 1) * (rows + 1), indices, cols * rows * 6, 1, MIKUPAN_SCREEN_COPY_REASON_DEFORM);
 }
 #endif
 

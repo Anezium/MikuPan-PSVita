@@ -138,6 +138,15 @@ def main():
     if len(arenas) != 1:
         failures.append(f"Expected exactly 1 ps2_virtual_ram BSS arena, found {len(arenas)}")
 
+    required_hooks = [
+        "MikuPan_GxmUpdateBakedLights",
+        "MikuPan_VitaIsTrustedDeformGrid",
+    ]
+    for sym in required_hooks:
+        defs = [l for l in nm_out.splitlines() if re.search(rf"\b[Tt]\s+{re.escape(sym)}\b", l)]
+        if not defs:
+            failures.append(f"Required Vita hook symbol missing or not strongly defined in ELF: {sym}")
+
     forbidden_sdl = [
         "SDL_CreateRenderer",
         "SDL_GetWindowSurface",

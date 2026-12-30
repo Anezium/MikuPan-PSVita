@@ -220,6 +220,7 @@ typedef struct
     /* Opt-in Vita dynamic shadows, MIKUPAN_SHADOW_MODE_* (mikupan.ini
      * `[renderer] vita_shadows`). */
     int vita_shadows;
+    int noise_mode; /* MikuPan_NoiseMode */
 } MikuPan_ConfigRenderer;
 
 /* Apply a window display mode to the SDL window.
@@ -254,6 +255,19 @@ enum MikuPan_AspectMode
     MIKUPAN_ASPECT_16_9 = 4,
     MIKUPAN_ASPECT_21_9 = 5,
     MIKUPAN_ASPECT_CUSTOM = 6,
+};
+
+enum MikuPan_NoiseMode
+{
+    MIKUPAN_NOISE_ORIGINAL = 0,
+    MIKUPAN_NOISE_RENDER = 1,
+    MIKUPAN_NOISE_OFF = 2,
+    MIKUPAN_NOISE_MODE_COUNT = 3,
+#ifdef __vita__
+    MIKUPAN_NOISE_DEFAULT = MIKUPAN_NOISE_RENDER, /* Preserve v2.1 fine grain. */
+#else
+    MIKUPAN_NOISE_DEFAULT = MIKUPAN_NOISE_ORIGINAL,
+#endif
 };
 
 enum MikuPan_FinderViewportMaskMode

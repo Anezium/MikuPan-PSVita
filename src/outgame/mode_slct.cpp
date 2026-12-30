@@ -6,7 +6,9 @@
 #include "mode_slct.h"
 
 #include "mikupan/io/mikupan_xbox_costume.h"
+#include "mikupan/mikupan_i18n.h"
 #include "mikupan/mikupan_memory.h"
+#include "mikupan/mikupan_textoverride.h"
 #include "mikupan/ui/mikupan_rml_mode_select.h"
 #include "mikupan/ui/mikupan_rml_options.h"
 
@@ -166,11 +168,9 @@ void ModeSlctCtrl(u_char mode)
             }
             else if (mode == MS_BATTLE_MODE)
             {
-                /// Battle mode labels its costumes with the PS2's own
-                /// sprites, so it keeps to the PS2 costumes.
-                dsp_ms.bm_slct[0] = MikuPan_IsXboxCostume(cribo.costume)
-                                        ? 0
-                                        : cribo.costume;
+                dsp_ms.bm_slct[0] = MikuPan_CostumeInstalled(cribo.costume)
+                                        ? cribo.costume
+                                        : 0;
 #ifdef BUILD_EU_VERSION
                 SetCsrInfoBattleMode();
 #endif
@@ -802,14 +802,8 @@ char ModeSlctPad(u_char mode)
                     SeStartFix(SE_CSR0, 0, 0x1000, 0x1000, 0);
                     if (dsp_ms.csr[1] == 0)
                     {
-                        if (dsp_ms.bm_slct[0] != 0)
-                        {
-                            dsp_ms.bm_slct[0]--;
-                        }
-                        else
-                        {
-                            dsp_ms.bm_slct[0] = sm_csr_info[1];
-                        }
+                        dsp_ms.bm_slct[0] = MikuPan_CostumeStep(
+                            dsp_ms.bm_slct[0], sm_csr_info[1], -1);
                     }
                     else
                     {
@@ -834,14 +828,8 @@ char ModeSlctPad(u_char mode)
                     SeStartFix(SE_CSR0, 0, 0x1000, 0x1000, 0);
                     if (dsp_ms.csr[1] == 0)
                     {
-                        if (dsp_ms.bm_slct[0] < sm_csr_info[1])
-                        {
-                            dsp_ms.bm_slct[0]++;
-                        }
-                        else
-                        {
-                            dsp_ms.bm_slct[0] = 0;
-                        }
+                        dsp_ms.bm_slct[0] = MikuPan_CostumeStep(
+                            dsp_ms.bm_slct[0], sm_csr_info[1], +1);
                     }
                     else
                     {
@@ -1317,6 +1305,34 @@ void DspStoryMode(u_char alp, float flsh)
     DispCaption(3, alp);
 }
 
+static void DspBattleXboxCostume(int id, u_char rgb, u_char alp)
+{
+    if (!MikuPan_IsXboxCostume(id)) return;
+    // The 38x40 brackets start at (336, 98) and (560, 98). Glyphs are 24 px high.
+    constexpr int left = 336 + 38;
+    constexpr int available = 560 - left;
+    u_char glyphs[32];
+    const char *name = MikuPan_Translate(MikuPan_XboxCostumeName(id));
+    int width = MikuPan_EncodePlainText(name, glyphs, sizeof(glyphs)) ? GetStrWidth(glyphs) : 0;
+    if (width <= 0 || width > available)
+    {
+        char fallback[] = "Xbox 1";
+        fallback[5] += id - MIKUPAN_PS2_COSTUME_COUNT;
+        if (!MikuPan_EncodePlainText(fallback, glyphs, sizeof(glyphs))) return;
+        width = GetStrWidth(glyphs);
+        if (width <= 0 || width > available) return;
+    }
+
+    DISP_STR label{};
+    label.str = glyphs;
+    label.pos_x = left + (available - width) / 2;
+    label.pos_y = 98 + (40 - 24) / 2;
+    label.r = label.g = label.b = rgb;
+    label.alpha = alp;
+    label.pri = msel_sprt[TM_BM_NORMAL].pri;
+    SetMessageV2(&label);
+}
+
 void DspBattleMode(u_char alp, float flsh)
 {
     int i;
@@ -1396,6 +1412,12 @@ void DspBattleMode(u_char alp, float flsh)
     case 3:
         PutChrOne(TM_BM_SPECIAL, 0xfff2, 0xffd2, dsp_rgb[6], dsp_alp[6], 0x0);
         PutChrOne(TM_BM_3, 0x20c, 0x5f, dsp_rgb[6], dsp_alp[6], 0x0);
+    break;
+    default:
+        if (MikuPan_IsXboxCostume(dsp_ms.bm_slct[0]))
+        {
+            DspBattleXboxCostume(dsp_ms.bm_slct[0], dsp_rgb[6], dsp_alp[6]);
+        }
     break;
     }
     

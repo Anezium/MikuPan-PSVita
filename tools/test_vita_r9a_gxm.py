@@ -21,7 +21,7 @@ static void DrawClearQuad(bool color, bool depth) {
     assert(g_in_scene && color && depth);
     ++clears;
 }
-static inline void ApplyPendingClear();
+static inline bool ApplyPendingClear();
 static bool BeginActiveScene() {
     if (fail_begin) return false;
     g_in_scene = true;

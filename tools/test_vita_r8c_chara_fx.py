@@ -97,6 +97,15 @@ template<class T> void store(void *p,T t){memcpy(p,&t,sizeof(t));}
 uint8x16_t vdupq_n_u8(unsigned char x){uint8x16_t v; memset(&v,x,16);return v;}
 uint8x16_t veorq_u8(uint8x16_t x,uint8x16_t y){return x^y;}
 uint8x16_t vorrq_u8(uint8x16_t x,uint8x16_t y){return x|y;}
+float32x4_t vabsq_f32(float32x4_t a){
+    for(auto &x:a.v) x=fabsf(x); return a;
+}
+void vst2q_f32(float *p,float32x4x2_t a){
+    for(int i=0;i<8;i++) p[i]=a.val[i%2].v[i/2];
+}
+void vst3q_f32(float *p,float32x4x3_t a){
+    for(int i=0;i<12;i++) p[i]=a.val[i%3].v[i/3];
+}
 uint32x4_t vreinterpretq_u32_u8(uint8x16_t x){return load<uint32x4_t>(&x);}
 uint32x4_t vreinterpretq_u32_f32(float32x4_t x){return load<uint32x4_t>(&x);}
 uint32x4_t vdupq_n_u32(unsigned x){return {{x,x,x,x}};}
@@ -290,7 +299,7 @@ bool MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed(){return false;}
 void MikuPan_FlushTexturedSpriteBatch(){flushes++;}
 DEFWORK dw[25][33];
 float got[825*12];
-void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(sceGsTex0*,float *v,int n,uint16_t *idx,int ni,int,int){
+void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(sceGsTex0*,float *v,int n,const uint16_t *idx,int ni,int,int){
     assert((n==825 && ni==4608)||(n==425 && ni==2304));
     for(int i=0;i<ni;i++) assert(idx[i]<n);
     memcpy(got,v,n*12*sizeof(float)); ++draws;
@@ -322,7 +331,7 @@ void check_grid(int mode,float phase,bool hidden){
             float dy=SgSinf(p.mm1-phase)*fw*p.mm2*SgSinf((phase+p.rrr)*18.f)*f;
             float gx=p.sss*p.lll-p.ccc*dy+2048.f;
             float gy=mode==6?p.ccc*p.lll+p.sss*dy:p.ccc*p.lll-p.sss*dy;
-            EffectScrGridTransform(83).write(ref+(j*33+i)*12,u,v-y0,gx,gy*.5f+2048.f);
+            EffectScrGridTransform(83).write(ref+(j*33+i)*12,u/1024.f,(v-y0)/256.f,gx,gy*.5f+2048.f);
         }
     }
     assert(MikuPan_MapFullDeformUV(ref,825) && !memcmp(ref,got,sizeof(ref)));
@@ -439,7 +448,14 @@ int main(){
         float *p=small+(y*25+x)*12; p[0]=x*.0417f;p[1]=y*.062f;p[8]=rnd();p[9]=rnd();
     }
     memcpy(ref,small,sizeof(ref));
-    MikuPan_RenderScreenCopyDeformGrid(nullptr,small,24,16);
+    mikupan_hidden_game_tick=false;
+    EffectScrDrawGrid(nullptr,24,16,
+        [&](int i){return small[i*12]*1024.f;},
+        [&](int j){return small[j*25*12+1]*256.f;},
+        [&](float *dst,int j,int i,float u,float v){
+            memcpy(dst,small+(j*25+i)*12,48);
+            dst[0]=u;dst[1]=v;
+        });
     assert(MikuPan_MapFullDeformUV(ref,425) && !memcmp(got,ref,sizeof(ref)));
     check_feedback();
     EffectDrawHalo({{7,0,0,6,5,0,0},48,32},12,22,121,221,.75f,0x48,255,128,3,44);
@@ -470,56 +486,87 @@ int main(){
 """
 
 
-def ghost_light(work):
+def fire_fixture():
     other = read(SRC / "graphics/graph2d/effect_oth.cpp")
-    # Identity clip and GS transforms isolate the actual field sampling math.
-    code = LANES + r"""
-struct EFFECT_CONT { void *pnt[5]; };
+    return r"""
 struct PARTICLE { float position[4], color[4]; };
 struct HEAT_HAZE { PARTICLE particles[200]; };
 struct { float fov; } camera{1};
 struct { int mode, stts; } ingame_wrk;
 constexpr int INGAME_MODE_MENU=1, INGAME_STTS_DSP3D_OFF=2, enemy_fire_scale=1;
 int monochrome_mode;
-sceVu0FMATRIX SgWSMtx;
-auto MikuPan_GetWorldClipView(){return &SgWSMtx;}
 void HeatHazeWorldMatrix(sceVu0FMATRIX,float*,float*){}
-void sceVu0MulMatrix(sceVu0FMATRIX,sceVu0FMATRIX,sceVu0FMATRIX){}
 void MikuPan_GetFullScreenHalfExtent(float *x,float *y){*x=320;*y=224;}
 void EffectTransformPoint(float *out,sceVu0FMATRIX*,const float *in){memcpy(out,in,16);}
-int EffectGetClipFlags(float*){return 0;}
-"""
-    code += section(other, "static u_char EffectClampColor(", "static float EffectTextureWidth(")
-    code += section(other, "void SampleEnemyFire(", "void* ContHeatHaze(")
+int EffectGetClipFlags(float *p){return p[2]<0;}
+""" + section(other, "static u_char EffectClampColor(", "static float EffectTextureWidth(")
+
+
+def ghost_light(work):
+    other = read(SRC / "graphics/graph2d/effect_oth.cpp")
+    obj = read(SRC / "graphics/graph2d/effect_obj.cpp")
+    # Identity clip and GS transforms isolate the actual field sampling math.
+    code = LANES + r"""
+struct EFFECT_CONT { void *pnt[5]; };
+sceVu0FMATRIX SgWSMtx;
+auto MikuPan_GetWorldClipView(){return &SgWSMtx;}
+void sceVu0MulMatrix(sceVu0FMATRIX,sceVu0FMATRIX,sceVu0FMATRIX){}
+""" + fire_fixture()
+    body = (section(other, "void SampleEnemyFire(", "void* ContHeatHaze(")
+            + section(obj, "static void FilterGhostLight(", "void MakePartsDeformPacket("))
+    code += "namespace scalar {\n" + body + "}\n"
+    code += "#define EFFECT_OTH_NEON 1\n#define PARTS_GRID_NEON 1\n" + body
     run(work, "ghost_light", code + r"""
 int main(){
     std::mt19937 random(456);
     HEAT_HAZE haze{};
     float size=64;
     EFFECT_CONT fire{{&size,nullptr,&size,&haze,nullptr}};
-    for (auto &p:haze.particles) {
-        p.position[0]=1728+random()%640;
-        p.position[1]=1936+random()%224;
-        p.position[3]=1;
-        p.color[0]=p.color[1]=128; p.color[2]=255; p.color[3]=random()%129;
-    }
-    float uv[289][2], light[289][3]={};
-    for(int i=0;i<289;++i){
-        uv[i][0]=(i%17)/16.f;
-        uv[i][1]=(i/17)/16.f+(int(random()%9)-4)/64.f;
-    }
-    SampleEnemyFire(&fire,uv,light,289);
-    for(int i=0;i<289;++i){
-        float expected[3]={};
-        for(const auto &p:haze.particles){
-            float dx=uv[i][0]*640-320-(p.position[0]-2048);
-            float dy=uv[i][1]*448-224-2*(p.position[1]-2048);
-            float coverage=1-(fabsf(dx)+fabsf(dy))/size;
-            if(coverage>0)
-                for(int c=0;c<3;c++)
-                    expected[c]+=coverage*(p.color[3]/128)*(p.color[c]/128);
+    for(int trial=0;trial<48;++trial){
+        size=trial==0?64.f:float(random()%401+1)*.517f;
+        monochrome_mode=trial%2;
+        for(auto &p:haze.particles){
+            p.position[0]=float(1728+random()%640);
+            p.position[1]=float(1936+random()%224);
+            p.position[2]=trial && random()%9==0?-1.f:0.f;
+            p.position[3]=trial?float(random()%5+31)/32.f:1.f;
+            for(float &v:p.color) v=float(random()%300)+.25f;
+            if(!trial) p.color[3]=128;
         }
-        assert(!memcmp(expected,light[i],sizeof(expected)));
+        const int n=trial%3?289:trial==0?289:1+random()%288;
+        float uv[289][2], light[289][3]={}, expected[289][3]={}, portable[289][3]={};
+        for(int i=0;i<n;++i){
+            uv[i][0]=float(random()%1025)/1024.f;
+            uv[i][1]=(i/17)/16.f+(int(random()%9)-4)/64.f;
+            if(i%13==0) uv[i][0]=uv[i][1]=0; // clipped placeholders
+            if(trial%4==1 && i<17) uv[i][0]=2.f; // full horizontal rejection
+            for(int c=0;c<3;c++)
+                light[i][c]=portable[i][c]=expected[i][c]=float(random()%121)*.003f;
+        }
+        SampleEnemyFire(&fire,uv,light,n);
+        scalar::SampleEnemyFire(&fire,uv,portable,n);
+        // Unbounded scalar reference. No endpoint, row or lane rejection.
+        for(int i=0;i<n;++i) for(const auto &p:haze.particles){
+            if(p.color[3]<1 || p.position[2]<0) continue;
+            const float w=p.position[3];
+            float dx=(2*uv[i][0]-1)*320-(p.position[0]/w-2048);
+            float dy=(2*uv[i][1]-1)*224-2*(p.position[1]/w-2048);
+            float coverage=1-(fabsf(dx)+fabsf(dy))*(w/size);
+            const float gray=(p.color[0]+p.color[1]+p.color[2])/3.f;
+            if(coverage>0) for(int c=0;c<3;c++)
+                expected[i][c]+=coverage*(EffectClampColor(int(p.color[3]))/128.f)*
+                    (EffectClampColor(int(monochrome_mode?gray:p.color[c]))/128.f);
+        }
+        assert(!memcmp(expected,light,sizeof(light)) && !memcmp(expected,portable,sizeof(light)));
+        for(int stride:{1,4,9,16,17}){
+            const int count=(n/stride)*stride;
+            float soft[289][2], ref[289][2];
+            for(auto &v:soft) for(float &c:v) c=float(random()%127)*.007f;
+            memcpy(ref,soft,sizeof(ref));
+            FilterGhostLight(stride,count,light,soft);
+            scalar::FilterGhostLight(stride,count,light,ref);
+            assert(!memcmp(soft,ref,sizeof(ref)));
+        }
     }
 }
 """)

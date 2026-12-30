@@ -7,6 +7,40 @@
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
+#else
+// The host exercises the production gather and full source-pair comparison.
+// Loads/stores use memcpy so misaligned PS2 addresses keep their exact bytes.
+#include <algorithm>
+#include <cstring>
+using uint8x16_t = unsigned char __attribute__((vector_size(16)));
+using uint32x4_t = unsigned __attribute__((vector_size(16)));
+using uint32x2_t = unsigned __attribute__((vector_size(8)));
+struct uint8x16x2_t { uint8x16_t val[2]; };
+struct uint8x16x4_t { uint8x16_t val[4]; };
+struct uint32x4x4_t { uint32x4_t val[4]; };
+template<class T> static T load(const void *src) { T v; memcpy(&v, src, sizeof(v)); return v; }
+template<class T> static void store(void *dst, T v) { memcpy(dst, &v, sizeof(v)); }
+static auto vld1q_u32_x4(const unsigned *p) { return load<uint32x4x4_t>(p); }
+static auto vld1q_u8(const unsigned char *p) { return load<uint8x16_t>(p); }
+static auto vld1q_u8_x2(const unsigned char *p) { return load<uint8x16x2_t>(p); }
+static auto vget_low_u32(uint32x4_t x) { return uint32x2_t{x[0],x[1]}; }
+static auto vget_high_u32(uint32x4_t x) { return uint32x2_t{x[2],x[3]}; }
+static auto vpmax_u32(uint32x2_t x, uint32x2_t y)
+{
+    return uint32x2_t{std::max(x[0],x[1]), std::max(y[0],y[1])};
+}
+static auto vreinterpretq_u32_u8(uint8x16_t x) { return load<uint32x4_t>(&x); }
+#define vdupq_n_u32(x) (uint32x4_t{} + (unsigned)(x))
+#define vdupq_n_u8(x) (uint8x16_t{} + (unsigned char)(x))
+#define vget_lane_u32(x,i) ((x)[i])
+#define veorq_u32(x,y) ((x) ^ (y))
+#define veorq_u8(x,y) ((x) ^ (y))
+#define vorrq_u8(x,y) ((x) | (y))
+#define vorrq_u32(x,y) ((x) | (y))
+#define vorr_u32(x,y) ((x) | (y))
+#define vst1q_u8_x4 store
+#define vst1q_u8_x2 store
+#endif
 #define MIKUPAN_VITA_INDEX_ACTORS 1
 #define MIKUPAN_MESH_BUFFER_CAPACITY (64 * 1024)
 #include "cache.inc"
@@ -34,6 +68,12 @@ static inline int MikuPan_GpuSkinningEnabled(void) { return 0; }
 static inline int MikuPan_IsShadowPassActive(void) { return 0; }
 static inline int MikuPan_IsShadowReceiverPassActive(void) { return 0; }
 static inline int MikuPan_IsMirrorReflectionPass(void) { return 0; }
+static void *sgd_top_addr = owners;
+static int disp_frame_counter;
+static unsigned generation;
+static unsigned MikuPan_SgGetVnSkinGeneration(void *) { return generation; }
+static void MikuPan_SgEnsureVnMaterialized() {}
+#include "pose.inc"
 #include "stage.inc"
 
 static RoomNode nodes[2];
@@ -64,7 +104,7 @@ static void MikuPan_RenderMeshType0x2(SGDPROCUNITHEADER *v, SGDPROCUNITHEADER *,
 static void submit(MikuPan_MeshCacheEntry *entry, bool miss, bool draw)
 {
     constexpr int limit = kCharacterRunLimit, count = 2, n = 68;
-    constexpr bool post = true, fixed = false;
+    constexpr bool post = true, fixed = false, all_weighted_copy = true;
     int index_count = 0;
     assert(CharacterStrips(nodes, count, index_count));
     packets = retries = 0;
@@ -119,6 +159,8 @@ static void verify(int failure)
         MikuPan_FixUV((float *)expectedUV[j], v->n);
     }
 
+    ++disp_frame_counter;
+    generation = 33;
     auto *e = insert(0, 0, Room, MIKUPAN_CHARACTER_PAIR);
     const auto initial = MikuPan_MeshCache_GetInsertCount();
     if (failure < 0)
@@ -144,10 +186,12 @@ static void verify(int failure)
             const auto stable = writes;
             submit(e, false, true);
             assert(writes == stable);
+            ++generation;
             normal_buffer[16 * 6 + 15] ^= 0x80; // last normal W only
             submit(e, false, true);
             assert(writes == stable + 1);
-            // Split one old pair. The cached UVs must survive a later RAM edit.
+            // Split one old pair on a new pose generation. The cached UVs must survive a later RAM edit.
+            ++generation;
             ((unsigned *)nodes[1].v)[12 + 34 * 2] += 16;
             strip(nodes[0].mesh)->astData[7][0] ^= 0x100u;
             if (failure == 5) failBuffer = e->vbo[1];
@@ -169,6 +213,3 @@ int main()
     MikuPan_MeshCache_Shutdown();
     puts("Indexed actors, UV seams, winding, pose changes, expansion and retries passed");
 }
-#else
-int main() { puts("Indexed actor test needs ARM NEON, skipped"); }
-#endif

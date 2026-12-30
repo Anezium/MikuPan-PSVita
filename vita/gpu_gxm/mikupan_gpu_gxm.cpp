@@ -485,6 +485,20 @@ static void FlushDeferredFrees(uint32_t slot)
     g_mono_vertices.flush(slot);
 }
 
+// One streaming IBO owns this immutable LPDDR copy even while it temporarily
+// points at unrelated data in the ring. Never retire it as a mesh block.
+static struct DeformGridIndices
+{
+    unsigned owner = 0;
+    void *ptr = nullptr;
+
+    void release()
+    {
+        DeferFreeGpuMem(ptr, false);
+        *this = {};
+    }
+} g_grid_indices;
+
 static void *AllocRing(size_t bytes, size_t align = 16U)
 {
     if (!g_ring_base || bytes == 0)
@@ -1908,6 +1922,7 @@ struct LastCopy
     uint32_t src_serial = 0;
     uint32_t dst_serial = 0;
 #ifdef MIKUPAN_VITA_GRID_TILE_COPY
+    static constexpr int kMaxGridRects = 8;
     uint32_t grid_serial = 0;
     uint16_t grid_tiles[4] = {};
     bool partial = false;    // Only the grid that requested this copy can sample it.
@@ -2229,6 +2244,10 @@ static bool IsPot(int v) { return v > 0 && (v & (v - 1)) == 0; }
  * (clear quad, depth-query probes, the copy scene) and every scene begin/end
  * calls InvalidateDrawCache, so the next draw re-issues everything. */
 static constexpr unsigned int kCachedTexUnits = 16;
+static bool g_baked_lights_valid = false;
+// A caller can retain GPULightData's writable pointer indefinitely. Even
+// identical bytes may have changed since the last uniform image was built.
+static bool g_lights_exposed = false;
 
 struct MonoSampler
 {
@@ -2297,6 +2316,7 @@ static void InvalidateGxmTextureCacheId(unsigned int id)
 
 static void InvalidateDrawCache()
 {
+    g_baked_lights_valid = false;
     g_dc.vp = nullptr;
     g_dc.fp = nullptr;
     g_dc.raster_has_depth = -1;
@@ -2889,8 +2909,19 @@ static bool EnsureRenderTargetCreated(TextureEntry *t)
 // and its forced load. If no draw writes depth or stencil, backing memory
 // already holds the right S8D24 values when this scene ends.
 static bool g_grid_readonly_depth = false;
+// Keep the target's logical depth ID and capabilities across colour-only passes.
+// This backend does not enable stencil tests or writes for scene draws.
+static bool g_scene_depthless = false;
+namespace dq { static inline bool HasPendingWork(); }
+
+static bool DrawNeedsDepth()
+{
+    return g_state.depth_write || (g_state.depth_test && g_state.depth_func != GL_ALWAYS);
+}
+
 static constexpr uint32_t kGridDepthRetryFrames = 120;
 static uint32_t g_grid_depth_miss = 0u - kGridDepthRetryFrames;
+static uint32_t g_depthless_miss = 0u - kGridDepthRetryFrames;
 
 static bool CanReadGridDepth()
 {
@@ -2908,18 +2939,21 @@ static bool CanReadGridDepth()
 }
 
 // No depth writes have occurred in this pass. Reopen normally *before*
-// the first write. Do not retry every frame during a persistent HUD phase.
+// the first write. Keep depthless and read-only grid retries separate so a
+// depthless miss never disables read-only grid depth passes.
 static void EndGridReadOnlyPass()
 {
-    g_grid_depth_miss = g_frame_index;
+    (g_scene_depthless ? g_depthless_miss : g_grid_depth_miss) = g_frame_index;
     MikuPan_GPUFlushRenderPass();
 }
 #endif
 
-static inline void ApplyPendingClear()
+// A successful clear already restored the viewport and clip. A failed
+// clear may have returned before setting either, so keep the caller's restore.
+static inline bool ApplyPendingClear()
 {
     if (!g_pending_clear_color && !g_pending_clear_depth)
-        return;
+        return false;
     g_check_scene_clear = g_target == MIKUPAN_GPU_TARGET_SCENE &&
                           g_scene_clear_check_pending && g_pending_clear_color;
     DrawClearQuad(g_pending_clear_color, g_pending_clear_depth);
@@ -2927,6 +2961,7 @@ static inline void ApplyPendingClear()
     g_scene_clear_check_pending = false;
     g_pending_clear_color = false;
     g_pending_clear_depth = false;
+    return !g_pass_failed;
 }
 
 static bool BeginActiveScene(bool depth_only_clear = false)
@@ -2937,6 +2972,13 @@ static bool BeginActiveScene(bool depth_only_clear = false)
     };
     if (g_skip_draw || !g_gxm_inited || !g_ctx)
         return fail();
+#ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+    // Applies to both ordinary draws and the pre-submit call for late probes.
+    // Reopen before touching depth, with the original backing store intact.
+    if (g_scene_depthless && (depth_only_clear || g_pending_clear_depth ||
+                              DrawNeedsDepth() || dq::HasPendingWork()))
+        EndGridReadOnlyPass();
+#endif
     /* Every draw and clear into an offscreen target comes through here. */
     if (!depth_only_clear && g_target != MIKUPAN_GPU_TARGET_WINDOW)
         MarkTextureWritten(g_target_color_id);
@@ -2974,9 +3016,6 @@ static bool BeginActiveScene(bool depth_only_clear = false)
             g_textures[g_target_depth_id].used && g_textures[g_target_depth_id].is_depth)
         {
             ds = &g_textures[g_target_depth_id].depth_surf;
-            sceGxmDepthStencilSurfaceSetForceLoadMode(
-                ds, g_pending_clear_depth ? SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED
-                                          : SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
         }
     }
 
@@ -2984,14 +3023,28 @@ static bool BeginActiveScene(bool depth_only_clear = false)
         return fail();
     const bool mirror_discard = (g_target == MIKUPAN_GPU_TARGET_MIRROR);
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+    // A queued probe must join this pass at present, even if its first
+    // draw is a fullscreen effect. Avoid repeated split/reload misses.
+    const bool depthless = ds && g_target == MIKUPAN_GPU_TARGET_SCENE &&
+        g_target_color_id == g_scene_color_id && g_target_depth_id == g_scene_depth_id &&
+        !depth_only_clear && !g_pending_clear_color && !g_pending_clear_depth &&
+        !DrawNeedsDepth() && !dq::HasPendingWork() &&
+        g_frame_index - g_depthless_miss >= kGridDepthRetryFrames;
+    if (depthless)
+        ds = nullptr;
     const bool grid_read_only = ds && !depth_only_clear && CanReadGridDepth();
 #else
     const bool grid_read_only = false;
 #endif
     if (ds)
+    {
+        sceGxmDepthStencilSurfaceSetForceLoadMode(
+            ds, g_pending_clear_depth ? SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED
+                                      : SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
         sceGxmDepthStencilSurfaceSetForceStoreMode(
             ds, (mirror_discard || grid_read_only) ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED
                                                    : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+    }
     const uint64_t bt0 = SDL_GetPerformanceCounter();
     int rc = sceGxmBeginScene(g_ctx, 0, rt, nullptr, nullptr, frag_sync, cs, ds);
     PerfAddTicks(g_perf.begin_scene_ticks, bt0, SDL_GetPerformanceCounter());
@@ -3004,14 +3057,15 @@ static bool BeginActiveScene(bool depth_only_clear = false)
     g_in_scene = true;
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
     g_grid_readonly_depth = grid_read_only;
+    g_scene_depthless = depthless;
 #endif
     if (g_trace_mark_scenes)
         TraceSceneBegin(bt0);
     ++g_perf.scenes_begun;
     InvalidateDrawCache();
 
-    ApplyPendingClear();
-    ApplyViewportAndClip();
+    if (!ApplyPendingClear())
+        ApplyViewportAndClip();
     return true;
 }
 
@@ -4286,7 +4340,8 @@ static void PutMeshRgb(UniformImage &image, const GxmUniformParam &param,
 
     UniformImage *fu = nullptr;
     if (fs != FS_SHADOW_SIL && fs != FS_SPRITE_ALPHA && fs != FS_SPRITE_FAST &&
-        fs != FS_SPRITE_CUTOUT && fs != FS_POSTPROCESS_FAST)
+        fs != FS_SPRITE_CUTOUT && fs != FS_POSTPROCESS_FAST &&
+        (fs != FS_HEAT_PAIR || g_fs_params[fs].uRenderSize.p))
     {
         fu = &g_fs_uni[fs];
         if (!fu->inited && !InitUniformImage(*fu, g_fs_progs[fs].program))
@@ -4392,8 +4447,14 @@ static GxmVsId FastMeshVertex(GxmVsId base, GxmFsId fs)
     return (GxmVsId)(first + (int)base - VS_MESH_0x2);
 }
 
-// The all-white deformation grid can omit the discard. Preserve both
-// filtered reads and the two half lerps, including their interpolated inputs.
+#if defined(__GNUC__) || defined(__clang__)
+extern "C" bool MikuPan_VitaIsTrustedDeformGrid(const void *src, unsigned vertex_count,
+                                                unsigned index_count) __attribute__((weak));
+#define MIKUPAN_HAS_GRID_IDENTITY_HOOK
+#endif
+
+// The all-white opaque deformation grid can omit the discard and use the
+// single-read shader when every colour channel and alpha is 1.0.
 // Verify the source in cached RAM as it is copied, never read back the ring.
 struct OpaqueHeatGrid {
     static constexpr unsigned vertices = 33 * 25, indices = 32 * 24 * 6;
@@ -4404,6 +4465,7 @@ struct OpaqueHeatGrid {
     const void *ib = nullptr;
     uint32_t frame = 0;
     unsigned vertex_count = 0;
+    bool opaque = false;
 
     static bool vertexSize(unsigned bytes)
     {
@@ -4434,8 +4496,20 @@ struct OpaqueHeatGrid {
         return true;
     }
 
+    bool trusted(const void *src) const
+    {
+#ifdef MIKUPAN_HAS_GRID_IDENTITY_HOOK
+        return MikuPan_VitaIsTrustedDeformGrid &&
+               MikuPan_VitaIsTrustedDeformGrid(src, vertex_count, indexCount());
+#else
+        return false;
+#endif
+    }
+
     bool inBounds(const void *src) const
     {
+        if (trusted(src))
+            return true;
         const auto *p = static_cast<const uint8_t *>(src);
         unsigned invalid = 0;
         for (unsigned i = 0; i < indexCount(); ++i, p += sizeof(uint16_t))
@@ -4447,10 +4521,15 @@ struct OpaqueHeatGrid {
         return invalid == 0;
     }
 
+    bool adjacent(const void *dest, unsigned size) const
+    {
+        return vb && !ib && frame == g_frame_index && size == indexCount() * sizeof(uint16_t) &&
+               dest == vb + vertex_count * 12 * sizeof(float);
+    }
+
     void uploaded(const void *dest, unsigned size, const void *src)
     {
-        if (vb && !ib && frame == g_frame_index && size == indexCount() * sizeof(uint16_t) &&
-            dest == vb + vertex_count * 12 * sizeof(float) && src && inBounds(src))
+        if (opaque && adjacent(dest, size) && src && inBounds(src))
         {
             ib = dest;
             return;
@@ -4459,8 +4538,13 @@ struct OpaqueHeatGrid {
         ib = nullptr;
         const unsigned count = size == vertex_bytes ? vertices : small_vertices;
         if (dest && src && vertexSize(size) && g_current_shader == HEAT_HAZE_SHADER &&
-            g_uniforms.uFlags2[3] == 2 && g_heat_ready[FS_HEAT_PAIR] && white(src, count))
+            g_uniforms.uFlags2[3] == 2)
         {
+            // A translucent full grid may reuse the topology but must still
+            // run the original fragment shader.
+            opaque = g_heat_ready[FS_HEAT_PAIR] && white(src, count);
+            if (!opaque && count != vertices)
+                return;
             vb = static_cast<const uint8_t *>(dest);
             vertex_count = count;
             frame = g_frame_index;
@@ -4469,7 +4553,7 @@ struct OpaqueHeatGrid {
 
     bool matches(unsigned vao, bool triangles, int count, bool u16, const void *offset) const
     {
-        if (!ib || !vb || frame != g_frame_index || !triangles || count != int(indexCount()) ||
+        if (!opaque || !ib || !vb || frame != g_frame_index || !triangles || count != int(indexCount()) ||
             !u16 || offset || !vao || vao >= kMaxVaos || !g_vaos[vao].used)
             return false;
         const unsigned v = g_vaos[vao].buffers[0], i = g_vaos[vao].ibo;
@@ -4608,7 +4692,13 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
 #endif
 #ifdef MIKUPAN_VITA_PERF_PROFILE
     bool scene_ok;
-    if (!g_in_scene || g_pending_clear_color || g_pending_clear_depth)
+#ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+    const bool needs_scene = !g_in_scene || g_pending_clear_color || g_pending_clear_depth ||
+                             (g_scene_depthless && (DrawNeedsDepth() || dq::HasPendingWork()));
+#else
+    const bool needs_scene = !g_in_scene || g_pending_clear_color || g_pending_clear_depth;
+#endif
+    if (needs_scene)
     {
         const uint64_t st0 = SDL_GetPerformanceCounter();
         scene_ok = BeginActiveScene();
@@ -5356,9 +5446,14 @@ static void BeginFrame()
     /* All banks in flight: no queries this frame, requests stay PENDING. */
 }
 
+static inline bool HasPendingWork()
+{
+    return g_dq && g_dq->request_count > 0;
+}
+
 static inline bool HasWork()
 {
-    return g_dq && g_dq->request_count > 0 && g_dq->cur_bank >= 0 &&
+    return HasPendingWork() && g_dq->cur_bank >= 0 &&
            g_dq->banks[g_dq->cur_bank].count < kKeySlots &&
            !MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_DQ);
 }
@@ -5842,6 +5937,8 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
 
 void MikuPan_GPUShutdown(void)
 {
+    g_baked_lights_valid = false;
+    g_lights_exposed = false;
     ResetDeferredSceneClear();
     memset(g_buffer_gray_color, 0, sizeof(g_buffer_gray_color));
     if (!g_gxm_inited)
@@ -5856,6 +5953,10 @@ void MikuPan_GPUShutdown(void)
     g_composition_serial = 0;
 
     DropAllMonoCopies();
+    g_opaque_grid = {};
+    if (g_grid_indices.owner && g_buffer_data[g_grid_indices.owner] == g_grid_indices.ptr)
+        g_buffer_data[g_grid_indices.owner] = nullptr;
+    g_grid_indices.release();
     for (int i = 0; i < kRingSlots; ++i)
         FlushDeferredFrees((uint32_t)i);
 
@@ -5980,6 +6081,7 @@ static void MaybeProactiveTextureEvict(void);
 
 void MikuPan_GPUBeginFrame(void)
 {
+    g_baked_lights_valid = false;
     ResetDeferredSceneClear();
     if (g_gpu_skin_pending >= 0)
     {
@@ -6017,7 +6119,7 @@ void MikuPan_GPUSetSkipDraw(int skip)
             trace->tick1_end = SDL_GetPerformanceCounter();
     }
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
-    if (skip && g_grid_readonly_depth)
+    if (skip && (g_grid_readonly_depth || g_scene_depthless))
         MikuPan_GPUFlushRenderPass();
 #endif
     g_skip_draw = skip != 0;
@@ -6270,7 +6372,7 @@ static int FlushRenderPassWithTrace(TraceScene *trace, const SceGxmNotification 
         PerfAddTicks(g_perf.end_scene_ticks, et0, SDL_GetPerformanceCounter());
         g_in_scene = false;
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
-        g_grid_readonly_depth = false;
+        g_grid_readonly_depth = g_scene_depthless = false;
 #endif
         g_pass_failed |= rc != 0;
         g_pass_completed = true;
@@ -6440,8 +6542,9 @@ void MikuPan_GPUDestroyInternalBuffer(void)
     g_black_scene_serial = 0;
     g_check_scene_clear = false;
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
-    g_grid_readonly_depth = false;
+    g_grid_readonly_depth = g_scene_depthless = false;
     g_grid_depth_miss = 0u - kGridDepthRetryFrames;
+    g_depthless_miss = 0u - kGridDepthRetryFrames;
 #endif
 }
 
@@ -6575,6 +6678,9 @@ void MikuPan_GPUReleaseBuffer(unsigned int id)
 {
     if (id == 0 || id >= kMaxBuffers || !g_buffers[id].used)
         return;
+    g_opaque_grid = {};
+    if (id == g_grid_indices.owner)
+        g_grid_indices.release();
     DropMonoColors(g_buffers[id]);
     if (!g_buffers[id].is_streaming && g_buffer_data[id])
         DeferFreeGpuMem(g_buffer_data[id], g_buffers[id].is_cdram);
@@ -6869,15 +6975,43 @@ int MikuPan_GPUPrepareIndexedStream(unsigned int vertex_bytes, unsigned int inde
     return 1;
 }
 
+static void *TryGridIndices(unsigned id, unsigned size, const void *data)
+{
+    static_assert(OpaqueHeatGrid::vertex_bytes % 16 == 0,
+                  "Full deform grid vertex payload must be 16-byte aligned");
+    // Check the next ring address without advancing it. The immutable
+    // block replaces only the immediately adjacent full-grid index upload.
+    if (!g_ring_base || (g_grid_indices.owner && g_grid_indices.owner != id))
+        return nullptr;
+    const auto *next = g_ring_base + (g_frame_index % kRingSlots) * kRingSliceBytes + g_ring_offset;
+    if (!g_opaque_grid.adjacent(next, size) || !g_opaque_grid.trusted(data))
+        return nullptr;
+    if (!g_grid_indices.ptr)
+    {
+        g_grid_indices.ptr = g_lpddr_heap.Alloc(size, 16U);
+        if (!g_grid_indices.ptr)
+            return nullptr;
+        g_grid_indices.owner = id;
+        CopyToGpuMemory(g_grid_indices.ptr, data, size);
+        ++g_stats.buffer_uploads;
+        ++g_perf.buffer_uploads;
+        g_stats.buffer_upload_bytes += size;
+        g_perf.buffer_upload_bytes += size;
+        if (g_trace_mark_scenes)
+            MikuPan_TraceUpload(0, size);
+    }
+    g_opaque_grid.ib = g_grid_indices.ptr;
+    return g_grid_indices.ptr;
+}
+
 static bool TryUploadBuffer(unsigned int id, unsigned int size, const void *data,
                             unsigned int mesh_vao)
 {
     if (id == 0 || id >= kMaxBuffers || !g_buffers[id].used || !data || size == 0)
+    {
+        g_opaque_grid = {};
         return false;
-    ++g_stats.buffer_uploads;
-    ++g_perf.buffer_uploads;
-    g_stats.buffer_upload_bytes += size;
-    g_perf.buffer_upload_bytes += size;
+    }
 
     DropMonoColors(g_buffers[id]);
     g_buffers[id].static_rgb = false;
@@ -6904,6 +7038,19 @@ static bool TryUploadBuffer(unsigned int id, unsigned int size, const void *data
 
     if (b.is_streaming)
     {
+        if (size == OpaqueHeatGrid::indices * sizeof(uint16_t) && g_opaque_grid.vb)
+        {
+            if (void *indices = TryGridIndices(id, size, data))
+            {
+                current = indices;
+                b.size = size;
+                return true;
+            }
+        }
+        ++g_stats.buffer_uploads;
+        ++g_perf.buffer_uploads;
+        g_stats.buffer_upload_bytes += size;
+        g_perf.buffer_upload_bytes += size;
         void *dst = AllocRing(size, 16U);
         if (!dst)
         {
@@ -6924,6 +7071,13 @@ static bool TryUploadBuffer(unsigned int id, unsigned int size, const void *data
         return dst != nullptr;
     }
 
+    ++g_stats.buffer_uploads;
+    ++g_perf.buffer_uploads;
+    g_stats.buffer_upload_bytes += size;
+    g_perf.buffer_upload_bytes += size;
+
+    if (g_opaque_grid.vb)
+        g_opaque_grid = {};
     /* Persistent buffer (MeshCache VBO/IBO/stream VBO): the new bytes always go
      * to a block no draw submitted in the last kRingSlots frames can read, so
      * every earlier draw keeps its data (two uploads in one frame included).
@@ -7086,6 +7240,55 @@ static inline bool LightSectionChanged(const uint8_t *dst, const uint8_t *src)
 #endif
 }
 
+static void UpdateLightSections(const void *data, bool lights_dirty, bool spots_dirty, bool alpha_dirty)
+{
+    if (g_lights_exposed)
+    {
+        ++g_lights_gen;
+        ++g_spots_gen;
+        ++g_surface_gen;
+        if (data != &g_lights)
+            memcpy(&g_lights, data, sizeof(g_lights));
+        return;
+    }
+    constexpr size_t spots = offsetof(MikuPan_LightData, uSpotCount);
+    constexpr size_t alpha = offsetof(MikuPan_LightData, uMaterialAlpha);
+    static_assert(alpha + sizeof(g_lights.uMaterialAlpha) == sizeof(g_lights));
+    const auto *src = static_cast<const uint8_t *>(data);
+    auto *dst = reinterpret_cast<uint8_t *>(&g_lights);
+    if (lights_dirty && LightSectionChanged<spots>(dst, src))
+    {
+        ++g_lights_gen;
+        memcpy(dst, src, spots);
+    }
+    if (spots_dirty && LightSectionChanged<alpha - spots>(dst + spots, src + spots))
+    {
+        ++g_spots_gen;
+        memcpy(dst + spots, src + spots, alpha - spots);
+    }
+    if (alpha_dirty && memcmp(dst + alpha, src + alpha, sizeof(g_lights.uMaterialAlpha)))
+    {
+        ++g_surface_gen;
+        memcpy(dst + alpha, src + alpha, sizeof(g_lights.uMaterialAlpha));
+    }
+}
+
+extern "C" void MikuPan_GxmUpdateBakedLights(const MikuPan_LightData *data,
+                                             bool lights, bool spots, bool alpha)
+{
+    static const MikuPan_LightData *source;
+    static MikuPan_GPUTarget target;
+    if (!g_baked_lights_valid || source != data || target != g_target)
+    {
+        source = data;
+        target = g_target;
+        lights = spots = alpha = true;
+    }
+    if (lights || spots || alpha)
+        UpdateLightSections(data, lights, spots, alpha);
+    g_baked_lights_valid = !g_lights_exposed;
+}
+
 void MikuPan_GPUUpdateUniformCPUBuffer(unsigned int id, unsigned int size, const void *data)
 {
     (void)id;
@@ -7093,26 +7296,8 @@ void MikuPan_GPUUpdateUniformCPUBuffer(unsigned int id, unsigned int size, const
         return;
     if (size == sizeof(MikuPan_LightData))
     {
-        constexpr size_t spots = offsetof(MikuPan_LightData, uSpotCount);
-        constexpr size_t alpha = offsetof(MikuPan_LightData, uMaterialAlpha);
-        static_assert(alpha + sizeof(g_lights.uMaterialAlpha) == sizeof(g_lights));
-        const auto *src = static_cast<const uint8_t *>(data);
-        auto *dst = reinterpret_cast<uint8_t *>(&g_lights);
-        if (LightSectionChanged<spots>(dst, src))
-        {
-            ++g_lights_gen;
-            memcpy(dst, src, spots);
-        }
-        if (LightSectionChanged<alpha - spots>(dst + spots, src + spots))
-        {
-            ++g_spots_gen;
-            memcpy(dst + spots, src + spots, alpha - spots);
-        }
-        if (memcmp(dst + alpha, src + alpha, sizeof(g_lights.uMaterialAlpha)))
-        {
-            ++g_surface_gen;
-            memcpy(dst + alpha, src + alpha, sizeof(g_lights.uMaterialAlpha));
-        }
+        g_baked_lights_valid = false;
+        UpdateLightSections(data, true, true, true);
     }
     else if (size == sizeof(MikuPan_MaterialData))
         memcpy(&g_material, data, size);
@@ -8045,7 +8230,7 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
         TraceSceneBegin(ct0);
     ++g_perf.scenes_begun;
     InvalidateDrawCache();
-    bool drew = false;
+    bool drew = false, any_drew = false;
 
     /* Map [0..dst_w, 0..dst_h] into NDC on the destination surface. */
     const float x1 = -1.0f + 2.0f * ((float)dst_w / (float)dst.width);
@@ -8073,17 +8258,14 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
                               0.0f, 1.0f);
 #ifdef MIKUPAN_VITA_GRID_TILE_COPY
             const LastCopy &c = g_last_copy;
-            if (read_tiles)
-                sceGxmSetRegionClip(g_ctx, SCE_GXM_REGION_CLIP_OUTSIDE,
-                                    read_tiles[0], read_tiles[1], read_tiles[2], read_tiles[3]);
-            else if (flush_rc == 0 && !c.partial && c.grid_serial && c.src == src_id && c.dst == dst_id &&
+            if (!read_tiles && flush_rc == 0 && !c.partial && c.grid_serial && c.src == src_id && c.dst == dst_id &&
                 c.grid_serial == g_textures[src_id].write_serial && c.dst_serial == dst.write_serial &&
                 dst_w == c.w && dst_h == c.h && dst.width == c.w && dst.height == c.h &&
                 !nearest && !g_sampler_nearest_override && !photo && shader == FS_POSTPROCESS_FAST &&
                 u0 == 0.0f && v0 == 0.0f && u1 == 1.0f && v1 == 1.0f)
                 sceGxmSetRegionClip(g_ctx, SCE_GXM_REGION_CLIP_OUTSIDE,
                                     c.grid_tiles[0], c.grid_tiles[1], c.grid_tiles[2], c.grid_tiles[3]);
-            else
+            else if (!read_tiles)
 #endif
                 sceGxmSetRegionClip(g_ctx, SCE_GXM_REGION_CLIP_OUTSIDE,
                                     0, 0, (unsigned int)(dst.width - 1), (unsigned int)(dst.height - 1));
@@ -8105,7 +8287,28 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
             if (uniforms_ok && BindSamplerSlot(0, src_id, nearest))
             {
                 if (sceGxmSetVertexStream(g_ctx, 0, verts) == 0)
-                    drew = DrawGxm(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, g_clear_quad_idx, 6) == 0;
+                {
+                    // One scene, one quad and sampler. Each inclusive tile
+                    // maximum ends in 31, so zero terminates a short list.
+                    for (int i = 0; ; ++i)
+                    {
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+                        if (read_tiles)
+                        {
+                            if (i == LastCopy::kMaxGridRects || !read_tiles[4*i + 2])
+                                break;
+                            const uint16_t *r = read_tiles + 4*i;
+                            sceGxmSetRegionClip(g_ctx, SCE_GXM_REGION_CLIP_OUTSIDE,
+                                                r[0], r[1], r[2], r[3]);
+                        }
+#endif
+                        drew = DrawGxm(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                                       g_clear_quad_idx, 6) == 0;
+                        any_drew |= drew;
+                        if (!drew || !read_tiles)
+                            break;
+                    }
+                }
             }
         }
     }
@@ -8113,9 +8316,9 @@ static int BlitTexQuad(unsigned int src_id, float u0, float v0, float u1, float 
         ? EndGxmScene(SDL_GetPerformanceCounter(), MIKUPAN_GPU_TARGET_SCREEN_COPY, nullptr, nullptr, photo)
         : sceGxmEndScene(g_ctx, nullptr, nullptr);
     InvalidateDrawCache();
-    /* Without the draw the copy did not happen: reporting success would let
-     * MikuPan_GPUCopyTexture record it in g_last_copy and skip the retry. */
-    if (drew)
+    /* Without any draw the copy did not happen; if a later rect in a multi-rect
+     * pass fails, earlier rects still committed to dst_id so advance its serial. */
+    if (any_drew)
         MarkTextureWritten(dst_id);
     PerfAddTicks(g_perf.copy_scene_ticks, ct0, SDL_GetPerformanceCounter());
     return drew && !end_rc ? 1 : 0;
@@ -8304,13 +8507,56 @@ static bool GridReadTiles(uint16_t tiles[4], const float box[4], int w, int h)
     return 4 * pixels <= 3 * w * h;
 }
 
+// Merge after padding and snapping. A growing union may now overlap a
+// previously disjoint rectangle, so restart the scan after every merge.
+static bool GridCopyRects(uint16_t *tiles, const float (*boxes)[4], int count, int w, int h)
+{
+    if (!boxes || count < 1 || count > LastCopy::kMaxGridRects)
+        return false;
+    int used = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        uint16_t r[4];
+        if (!GridReadTiles(r, boxes[i], w, h))
+            return false;
+        for (int j = 0; j < used; )
+        {
+            uint16_t *t = tiles + 4*j;
+            if (r[2] < t[0] || t[2] < r[0] || r[3] < t[1] || t[3] < r[1])
+            {
+                ++j;
+                continue;
+            }
+            for (int axis = 0; axis < 2; ++axis)
+            {
+                if (t[axis] < r[axis]) r[axis] = t[axis];
+                if (t[axis + 2] > r[axis + 2]) r[axis + 2] = t[axis + 2];
+            }
+            --used;
+            if (j != used)
+                memcpy(t, tiles + 4*used, sizeof(r));
+            j = 0;
+        }
+        memcpy(tiles + 4*used++, r, sizeof(r));
+    }
+    int pixels = 0;
+    for (int i = 0; i < used; ++i)
+    {
+        const uint16_t *r = tiles + 4*i;
+        pixels += (r[2] - r[0] + 1) * (r[3] - r[1] + 1);
+    }
+    if (used < LastCopy::kMaxGridRects)
+        tiles[4*used + 2] = 0;
+    return 4 * pixels <= 3 * w * h;
+}
+
 // Private scratch texture. A partial result can still open a read-only
 // depth pass, but cannot satisfy an ordinary copy, phase snapshot or the
 // dirty-grid optimisation, all of which require complete content.
 extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst,
-                                          int w, int h, const float box[4])
+                                          int w, int h, const float (*boxes)[4], int count)
 {
-    uint16_t tiles[4];
+    uint16_t tiles[4 * LastCopy::kMaxGridRects];
     if (!src || src >= kMaxTextures || !dst || dst >= kMaxTextures || src == dst ||
         !g_in_scene || g_target != MIKUPAN_GPU_TARGET_SCENE || g_skip_draw ||
         g_pending_clear_color || g_pending_clear_depth || g_sampler_nearest_override ||
@@ -8323,7 +8569,8 @@ extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst,
         g_textures[src].width != w || g_textures[src].height != h ||
         g_textures[dst].width != w || g_textures[dst].height != h ||
         g_textures[dst].repeat || g_textures[dst].is_depth || g_textures[dst].is_r8 ||
-        MikuPan_VitaGpuCopyIsCurrent(src, dst) || !GridReadTiles(tiles, box, w, h))
+        !g_textures[src].write_serial || MikuPan_VitaGpuCopyIsCurrent(src, dst) ||
+        !GridCopyRects(tiles, boxes, count, w, h))
         return 0;
 
     // Prefer updating a previously complete texture. It stays reusable.
@@ -8350,17 +8597,6 @@ extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst,
 bool MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_texture_id, int width, int height)
 {
     ScopedCapture capture;
-    int dw = width, dh = height;
-    if (dst_texture_id > 0 && dst_texture_id < kMaxTextures && g_textures[dst_texture_id].used)
-    {
-        if (dw > g_textures[dst_texture_id].width) dw = g_textures[dst_texture_id].width;
-        if (dh > g_textures[dst_texture_id].height) dh = g_textures[dst_texture_id].height;
-    }
-
-    /* Nothing has been drawn into the source, and nothing has touched the
-     * destination, since this exact copy last ran: the destination already
-     * holds the result. Skipping it also keeps the scene pass open instead
-     * of ending it and reloading colour and depth for no change. */
     const int copy_reason = g_copy_reason;
     g_copy_reason = 0;
 
@@ -8368,9 +8604,21 @@ bool MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_textur
                         g_textures[src_texture_id].used;
     const bool dst_ok = dst_texture_id > 0 && dst_texture_id < kMaxTextures &&
                         g_textures[dst_texture_id].used;
-    if (!src_ok || !dst_ok || src_texture_id == dst_texture_id || dw <= 0 || dh <= 0)
+    if (!src_ok || !dst_ok || src_texture_id == dst_texture_id)
         return false;
-    if (!(src_texture_id == g_target_color_id && (g_pending_clear_color || g_pending_clear_depth)) &&
+    const auto &dst = g_textures[dst_texture_id];
+    const int dw = width < dst.width ? width : dst.width;
+    const int dh = height < dst.height ? height : dst.height;
+    if (dw <= 0 || dh <= 0)
+        return false;
+
+    /* Nothing has been drawn into the source, and nothing has touched the
+     * destination, since this exact copy last ran: the destination already
+     * holds the result. Skipping it also keeps the scene pass open instead
+     * of ending it and reloading colour and depth for no change. */
+    // A deferred depth-only clear cannot change the colour snapshot.
+    // Leave it pending until the next scene draw or depth query.
+    if (!(src_texture_id == g_target_color_id && g_pending_clear_color) &&
 #ifdef MIKUPAN_VITA_GRID_TILE_COPY
         !g_last_copy.partial &&
 #endif
@@ -8601,7 +8849,7 @@ void MikuPan_GPUDisableScissor(void)
 void MikuPan_GPUClearDepth(void)
 {
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
-    if (g_grid_readonly_depth)
+    if (g_grid_readonly_depth || g_scene_depthless)
     {
         EndGridReadOnlyPass();
         // Keep the normal depth load even if the clear shader is missing.
@@ -9059,6 +9307,8 @@ MikuPan_GPUUniformBlock *MikuPan_GPUUniforms(void)
 MikuPan_LightData *MikuPan_GPULightData(void)
 {
     /* The caller may write through the pointer. */
+    g_lights_exposed = true;
+    g_baked_lights_valid = false;
     ++g_lights_gen;
     ++g_spots_gen;
     ++g_surface_gen;
@@ -9578,8 +9828,11 @@ int MikuPan_InitShaders()
         g_fs_params[FS_HEAT_PARTICLE_COLOR].uFramebufferUvOffset.p &&
         g_fs_params[FS_HEAT_PARTICLE_COLOR].uFramebufferUvScale.p &&
         g_fs_params[FS_HEAT_PARTICLE_COLOR].uFramebufferContentUvMax.p;
+    // The single-read variant uses sampler zero only and zero uniform words.
+    // Older GXPs expose uRenderSize and still receive the physical render size.
     g_heat_ready[FS_HEAT_PAIR] = heat_valid(FS_HEAT_PAIR) &&
-        g_fs_params[FS_HEAT_PAIR].uRenderSize.p;
+        (g_fs_params[FS_HEAT_PAIR].uRenderSize.p ||
+         sceGxmProgramGetDefaultUniformBufferSize(g_fs_progs[FS_HEAT_PAIR].program) == 0);
     MikuPan_DiagLog("GXM: deform_color=%d particle_color=%d pair=%d",
                     g_heat_ready[FS_HEAT_DEFORM_COLOR], g_heat_ready[FS_HEAT_PARTICLE_COLOR], g_heat_ready[FS_HEAT_PAIR]);
     g_post_ready[FS_UNTEX_POSITIVE] = ok && g_fs_progs[FS_UNTEX_POSITIVE].program &&

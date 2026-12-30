@@ -87,7 +87,12 @@ static int g_parallel_count;
 static bool g_parallel_dirty;
 
 #if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
-// Only this file writes the GXM light block. Retain the last baked inputs,
+// Optional private backend entry point. Standalone lighting builds still
+// submit complete blocks through the public buffer API.
+extern "C" void MikuPan_GxmUpdateBakedLights(const MikuPan_LightData *data,
+                                             bool lights, bool spots, bool alpha) __attribute__((weak));
+
+// Only this file writes mikupan_light_data. Retain the last baked inputs,
 // never a pointer into the scratchpad. Selection and view invalidation are
 // checked separately. Compare the authored lanes only (unused W is scratch).
 struct BakedLightInputs
@@ -671,6 +676,9 @@ void MikuPan_SetBakedLighting(int parallel_count,
 #if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
     // The usual SG path supplies every active array. Partial packets keep
     // the original null handling and invalidate reuse for the next draw.
+    bool fullUpdate = true;
+    const bool alphaChanged = memcmp(&g_current_material_alpha, mikupan_light_data.uMaterialAlpha,
+                                     sizeof(float)) != 0;
     if (parallel_ambient && (!parCount || (parallel_dcolor && parallel_scolor)) &&
         (!pointSlots || (point_dcolor && point_scolor && point_btimes)) &&
         (!spotSlots || (spot_dcolor && spot_scolor && spot_btimes && spot_intens && spot_intens_b)))
@@ -679,9 +687,11 @@ void MikuPan_SetBakedLighting(int parallel_count,
         // invalidates the affected vectors and selections. Keep trimmed counts
         // and neutralized missing slots intact when another group changes.
         const bool reset = g_baked.parallel < 0 || g_baked.monochrome != loadbw_flg;
+        const bool parCountChanged = g_baked.parallel != parCount;
+        fullUpdate = reset;
         updateAmbient = g_baked.update(g_baked.ambient, parallel_ambient, sizeof(vec4)) || reset;
         updateParallel = g_baked.colors(g_baked.par, parallel_dcolor, parallel_scolor, parCount, true)
-                         || reset || g_baked.parallel != parCount;
+                         || reset || parCountChanged;
         updatePoints &= reset || pointsChanged;
         updateSpots &= reset || spotsChanged;
         g_baked.parallel = parCount;
@@ -699,10 +709,14 @@ void MikuPan_SetBakedLighting(int parallel_count,
             updateSpots |= g_baked.update(g_baked.cone, spot_intens, bytes);
             updateSpots |= g_baked.update(g_baked.reciprocal, spot_intens_b, bytes);
         }
-        if (!parallelChanged && !pointsChanged && !spotsChanged &&
-            !updateAmbient && !updateParallel && !updatePoints && !updateSpots &&
-            !memcmp(&g_current_material_alpha, mikupan_light_data.uMaterialAlpha, sizeof(float)))
+        if (!fullUpdate && !parallelChanged && !pointsChanged && !spotsChanged && !parCountChanged &&
+            !updateAmbient && !updateParallel && !updatePoints && !updateSpots && !alphaChanged)
+        {
+            // Even an identical packet must repair a reset or alternate writer.
+            if (MikuPan_GxmUpdateBakedLights)
+                MikuPan_GxmUpdateBakedLights(&mikupan_light_data, false, false, false);
             return;
+        }
     }
     else
         g_baked.parallel = -1;
@@ -775,6 +789,17 @@ void MikuPan_SetBakedLighting(int parallel_count,
                 mikupan_light_data.uSpotPower, mikupan_light_data.uSpotIntens);
     }
 
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+    if (MikuPan_GxmUpdateBakedLights)
+    {
+        MikuPan_GxmUpdateBakedLights(
+            &mikupan_light_data,
+            fullUpdate || parallelChanged || pointsChanged || updateAmbient || updateParallel || updatePoints,
+            fullUpdate || spotsChanged || updateSpots,
+            fullUpdate || alphaChanged);
+        return;
+    }
+#endif
     MikuPan_UploadLightData();
 }
 

@@ -2,6 +2,28 @@
 
 All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) are documented here.
 
+## v2.2.0 (`APP_VER 02.20`)
+
+### Player highlights
+
+- **Faster 60 FPS Experimental combat and water rooms.** Verified on retail PS Vita hardware against `v2.1.0` (`0` crashes, `0` new dumps): Battle Stage 0 rises from `36.9` to `41.5 FPS` at native `960 × 544` (`−10.1 ms` GPU p50) and from `48.6` to `55.1 FPS` during heavy grabs at `768 × 448`; Battle Stage 14 (`R023_IKESU`) rises from `41.5` to `43.6 FPS` at `960 × 544` (`−4.8 ms` CPU p50, `−49 %` water/FX time) and `50.2` to `55.9 FPS` at `768 × 448`; Night 3 Pond (`R022_NAKASU`) holds `59.9 FPS` with `−2.0 ms` CPU p50 (`−44 %` water/FX time).
+- **Xbox costumes in Battle Mode.** Imported Xbox costumes now appear directly in Battle Mode’s costume menu alongside the PS2 costumes, with localized labels (and `Xbox 1`–`Xbox 9` fallback when a label exceeds the menu brackets).
+- **Screen Noise.** In **Settings → Display → Screen Noise**, choose **Render Resolution** (the Vita default, with the fine grain from v2.1.0), **Original (PS2)** for coarser grain, or **Off**. The setting is available in English, French, German, Italian, and Spanish.
+- **Multi-page documents.** Text Override now preserves every page when extracting and loading `game_text.po`. The `{PAGE}` marker separates pages within a single entry. Previously, extraction stopped after the first page.
+- **First-person camera.** The view follows Miku smoothly through doors and stays in first person while she comments on items.
+
+### Technical details
+
+- **Static memory.** Synchronous framebuffer operations now share one scratch buffer, saving 560 KiB of RAM. A two-way set-associative preset cache with LRU eviction saves another 4 KiB. Together these changes bring `.bss` from 44.995 MiB to about 44.44 MiB, leaving roughly 568 KiB below the 45 MiB Vita limit.
+- **Ghost & water effects.** `SampleEnemyFire` and `FilterGhostLight` now use ARM NEON for ghost fire sampling and light filtering. Canal, pond, firefly, and water-haze effects (`R022_NAKASU` and `R023_IKESU`) skip redundant rendering on hidden ticks while keeping simulation and RNG bit-exact, skip unused PS2 GS packets on Vita, replace integer divisions with constant divisors, and use NEON for water lighting and projection.
+- **GXM & shaders.** The renderer emits radial-grid UVs as it builds vertices, reuses an immutable index buffer for the 32 × 24 grid, replaces `heat_pair_f.gxp` with a single-read zero-uniform shader (6 instructions, 1 texture lookup), batches up to 8 padded 32 × 32 dirty regions in one partial-copy scene, reuses unchanged color snapshots across deferred depth-only clears, uses depthless resumed scenes with an independent retry cooldown for color-only passes, and skips redundant viewport/clip restoration after a successful `DrawClearQuad`.
+- **Lighting.** Separate dirty flags track changes to the `lights`, `spots`, and `alpha` sections of baked lighting. Static room geometry reuses the room's spotlight plane calculations.
+
+### Upgrade notes
+
+- **Text Override users.** To edit later pages, back up your v2.1 `game_text.po`, re-extract it with v2.2.0, then merge your edits into the new file. Keep the `{PAGE}` markers between pages.
+- **Updater compatibility.** The EU package keeps the name `Project-Zero-EU-25th.vpk`, title ID `PZEROEU01`, and 102-file inventory. Of the 71 shaders, 60 ship as files and 11 are embedded in `eboot.bin`.
+
 ## v2.1.0 (`APP_VER 02.10`)
 
 ### Player highlights

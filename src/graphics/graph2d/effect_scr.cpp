@@ -34,6 +34,7 @@
 #include "mikupan/mikupan_utils.h"
 #include "mikupan/rendering/mikupan_renderer.h"
 #ifdef __vita__
+#include "mikupan/mikupan_config.h"
 #include "mikupan/rendering/mikupan_shader.h"
 #if defined(__ARM_NEON__) || defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -1197,8 +1198,8 @@ struct EffectScrGridTransform
     {
         const float x = gx - 1728.0f;
         const float y = gy - 1936.0f;
-        dst[0] = u / EFFECT_SCR_SCREEN_COPY_W;
-        dst[1] = v / EFFECT_SCR_SCREEN_COPY_H;
+        dst[0] = u;
+        dst[1] = v;
         dst[2] = x / EFFECT_SCR_SCREEN_COPY_W;
         dst[3] = y / EFFECT_SCR_SCREEN_COPY_H;
         dst[4] = dst[5] = dst[6] = 1.0f;
@@ -1214,8 +1215,9 @@ struct EffectScrGridTransform
 // unmodulated path, shares all four corner attributes with its neighbours.
 // Write the native vertex once per grid point. Vita submits the grid
 // directly and has no consumer for the duplicate GIF payload.
-template<typename WriteVertex>
-static void EffectScrDrawGrid(sceGsTex0 *tex, int cols, int rows, WriteVertex write)
+template<typename SourceU, typename SourceV, typename WriteVertex>
+static void EffectScrDrawGrid(sceGsTex0 *tex, int cols, int rows,
+                              SourceU source_u, SourceV source_v, WriteVertex write)
 {
     if (cols <= 0 || cols > 32 || rows <= 0 || rows > 24)
         return;
@@ -1227,11 +1229,33 @@ static void EffectScrDrawGrid(sceGsTex0 *tex, int cols, int rows, WriteVertex wr
         return;
     }
 
+    // Only the destination is warped. Map the first row's U and first
+    // column's V once, preserving the GS normalization and rounding order.
+    float half_w, half_h;
+    MikuPan_GetFullScreenHalfExtent(&half_w, &half_h);
+    const bool valid = half_w > 0.0f && half_h > 0.0f;
+    const float x0 = PS2_CENTER_X - half_w;
+    const float y0 = (PS2_CENTER_Y - half_h) * 0.5f;
+    float u[33] = {};
+    if (valid)
+        for (int i = 0; i <= cols; ++i)
+        {
+            const float s = source_u(i) / EFFECT_SCR_SCREEN_COPY_W;
+            u[i] = (s * 1024.0f - x0) / (half_w * 2.0f);
+        }
+
     float vertices[33 * 25][12];
     const int stride = cols + 1;
     for (int j = 0; j <= rows; ++j)
+    {
+        const float t = source_v(j) / EFFECT_SCR_SCREEN_COPY_H;
+        const float v = valid ? (t * 256.0f - y0) / half_h : 0.0f;
         for (int i = 0; i <= cols; ++i)
-            write(vertices[j * stride + i], j, i);
+            write(vertices[j * stride + i], j, i, u[i], v);
+    }
+    // Radial writers consume RNG even when a degenerate viewport skips submission.
+    if (!valid)
+        return;
 
     MikuPan_RenderScreenCopyDeformGrid(tex, &vertices[0][0], cols, rows);
 }
@@ -1318,11 +1342,13 @@ void MakeScrDeformPacket(/* s1 17 */ int pnumw, /* 0x0(sp) */ int pnumh, /* s2 1
 
 #ifdef __vita__
     const EffectScrGridTransform grid(alp);
-    EffectScrDrawGrid((sceGsTex0 *)&tex0, pnumw, pnumh, [&](float *dst, int row, int col) {
-        const SCRDEF &point = scrdef[row][col];
-        grid.write(dst, point.stq[0], point.stq[1] - screen_copy_yoff,
-                   point.vtw[0], point.vtw[1]);
-    });
+    EffectScrDrawGrid((sceGsTex0 *)&tex0, pnumw, pnumh,
+        [&](int i) { return scrdef[0][i].stq[0]; },
+        [&](int j) { return scrdef[j][0].stq[1] - screen_copy_yoff; },
+        [&](float *dst, int row, int col, float u, float v) {
+            const SCRDEF &point = scrdef[row][col];
+            grid.write(dst, u, v, point.vtw[0], point.vtw[1]);
+        });
 #else
     float render_buffer[EFFECT_SCR_DEFORM_MAX_VERTICES][12];
     int render_vertices = 0;
@@ -1610,10 +1636,13 @@ void SetDeform0(/* 0x2850(sp) */ int type, /* f20 58 */ float rate, /* 0x2854(sp
     if (!swch)
     {
         const EffectScrGridTransform grid(alp);
-        EffectScrDrawGrid(&sd1.g_GsTex0, vnumw, pnumh, [&](float *dst, int row, int col) {
-            grid.write(dst, tx[row][col], ty[row][col] - yoff,
-                       vtw[row][col][0], vtw[row][col][1]);
-        });
+        EffectScrDrawGrid(&sd1.g_GsTex0, vnumw, pnumh,
+            [&](int i) { return tx[0][i]; },
+            [&](int j) { return ty[j][0] - yoff; },
+            [&](float *dst, int row, int col, float u, float v) {
+                grid.write(dst, u, v,
+                           vtw[row][col][0], vtw[row][col][1]);
+            });
     }
     else
 #endif
@@ -2423,11 +2452,14 @@ void SetDeform3(/* 0x81f0(sp) */ int type, /* f20 58 */ float rate, /* 0x81f4(sp
     if (!swch)
     {
         const EffectScrGridTransform grid(alp);
-        EffectScrDrawGrid(&sd1.g_GsTex0, pnumw, pnumh, [&](float *dst, int row, int col) {
-            grid.write(dst, tx[row][col], ty[row][col] - yoff,
-                       vt[row][col][0] + vtw[row][col][0],
-                       vt[row][col][1] + vtw[row][col][1]);
-        });
+        EffectScrDrawGrid(&sd1.g_GsTex0, pnumw, pnumh,
+            [&](int i) { return tx[0][i]; },
+            [&](int j) { return ty[j][0] - yoff; },
+            [&](float *dst, int row, int col, float u, float v) {
+                grid.write(dst, u, v,
+                           vt[row][col][0] + vtw[row][col][0],
+                           vt[row][col][1] + vtw[row][col][1]);
+            });
     }
     else
 #endif
@@ -2554,7 +2586,10 @@ static void EffectScrRadialGrid(sceGsTex0 *tex, int alp, float phase, float fw,
 
     const EffectScrGridTransform grid(alp);
     const float screen_yoff = GetYOffsetf();
-    EffectScrDrawGrid(tex, 32, 24, [&](float *dst, int j, int i) {
+    EffectScrDrawGrid(tex, 32, 24,
+        [&](int i) { return u[i]; },
+        [&](int j) { return v[j] - screen_yoff; },
+        [&](float *dst, int j, int i, float mapped_u, float mapped_v) {
         if (i == 0)
         {
             if (!(j & 1))
@@ -2587,7 +2622,7 @@ static void EffectScrRadialGrid(sceGsTex0 *tex, int alp, float phase, float fw,
         }
         if (i < 32)
         {
-            grid.write(dst, u[i], v[j] - screen_yoff, gx[i], gy[i]);
+            grid.write(dst, mapped_u, mapped_v, gx[i], gy[i]);
             return;
         }
         const float *wave = waves + (j & 1) * 66;
@@ -2596,7 +2631,7 @@ static void EffectScrRadialGrid(sceGsTex0 *tex, int alp, float phase, float fw,
         const float dy = wave[2 * i] * fw * p.mm2 * wave[2 * i + 1] * f;
         const float tail_x = (p.sss * p.lll - p.ccc * dy) + 2048.0f;
         const float tail_y = positive_y ? p.ccc * p.lll + p.sss * dy : p.ccc * p.lll - p.sss * dy;
-        grid.write(dst, u[i], v[j] - screen_yoff, tail_x, tail_y * 0.5f + 2048.0f);
+        grid.write(dst, mapped_u, mapped_v, tail_x, tail_y * 0.5f + 2048.0f);
     });
 }
 #endif
@@ -3717,22 +3752,36 @@ static void EffectScrCombineGrain(u_int *out, const int weight[3], int sign)
     }
 }
 
-// One noise texel covers the same whole number of scene pixels everywhere,
-// as close as possible to the size of a PS2 pixel. A fractional size makes
-// nearest sampling alternate between narrow and wide grains.
-static void EffectScrGrainQuad(float (&vertices)[4][12], float cx, float cy,
-                               float scene_w, float scene_h)
+static void EffectScrGrainQuad(float (&vertices)[4][12], const sceGsTex0 *tex,
+                               float cx, float cy)
 {
-    int cell = (int)(scene_h / 448.0f + 0.5f);
-    if (cell < 1)
-        cell = 1;
+    if (mikupan_configuration.renderer.noise_mode == MIKUPAN_NOISE_ORIGINAL)
+    {
+        // Use the GS layer's 640x512 UV span over the 640x448 picture, then
+        // the same magnification and widescreen extension as SetTexDirectS2.
+        // Keep fractional texels at the original 12.4 precision.
+        const float u = ((int)(cx * 16.0f) & 2047) / 2048.0f;
+        const float v = ((int)(cy * 16.0f) & 2047) / 2048.0f;
+        for (int i = 0; i < 4; ++i)
+        {
+            vertices[i][0] = i & 1 ? u + 640.0f / 128.0f : u;
+            vertices[i][1] = i & 2 ? v + 512.0f / 128.0f : v;
+        }
+        MikuPan_ApplyScreenDitherPresentationScale(tex, &vertices[0][0], 4);
+        MikuPan_ExpandScreenEffectQuadNoStretch(&vertices[0][0], 4);
+        return;
+    }
+
+    float scene_w = (float)MikuPan_GPUGetSceneWidth(), scene_h = (float)MikuPan_GPUGetSceneHeight();
+    if (scene_w <= 0.0f || scene_h <= 0.0f)
+        MikuPan_GetFrameRenderResolution(&scene_w, &scene_h);
     const float u = ((int)floorf(cx) & 127) / 128.0f;
     const float v = ((int)floorf(cy) & 127) / 128.0f;
     for (int i = 0; i < 4; ++i)
     {
         float *p = vertices[i];
-        p[0] = i & 1 ? u + scene_w / (128.0f * cell) : u;
-        p[1] = i & 2 ? v + scene_h / (128.0f * cell) : v;
+        p[0] = i & 1 ? u + scene_w / 128.0f : u;
+        p[1] = i & 2 ? v + scene_h / 128.0f : v;
         p[8] = i & 1 ? 1.0f : -1.0f;
         p[9] = i & 2 ? -1.0f : 1.0f;
     }
@@ -3741,6 +3790,11 @@ static void EffectScrGrainQuad(float (&vertices)[4][12], float cx, float cy,
 static bool EffectScrDrawGrain(SPRITE_DATA &sd, u_long blend, float cx, float cy,
                                float phase, float alp)
 {
+    // The caller has already advanced the GS uploads and RNG. Report success
+    // so it advances phase without submitting the three fallback layers.
+    if (mikupan_configuration.renderer.noise_mode == MIKUPAN_NOISE_OFF)
+        return true;
+
     alignas(16) static u_int pixels[128 * 128];
     static unsigned int texture;
     static int drawn[4];
@@ -3778,12 +3832,9 @@ static bool EffectScrDrawGrain(SPRITE_DATA &sd, u_long blend, float cx, float cy
         grain_changed = false;
     }
 
-    float w = (float)MikuPan_GPUGetSceneWidth(), h = (float)MikuPan_GPUGetSceneHeight();
-    if (w <= 0.0f || h <= 0.0f)
-        MikuPan_GetFrameRenderResolution(&w, &h);
     float vertices[4][12];
     EffectScrBuildQuad(vertices, sd, 0.0f, 0.0f, 1.0f, 1.0f, 128);
-    EffectScrGrainQuad(vertices, cx, cy, w, h);
+    EffectScrGrainQuad(vertices, &sd.g_GsTex0, cx, cy);
     MikuPan_RenderScreenGrain(&sd.g_GsTex0, texture, &vertices[0][0],
                               MikuPan_GetScreenDitherNearestSampler(&sd.g_GsTex0, 1), blend);
     return true;

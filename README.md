@@ -1,6 +1,6 @@
 # Project Zero (Fatal Frame) for PS Vita
 
-**v2.1.0 · EU only · `PZEROEU01`**
+**v2.2.0 · `APP_VER 02.20` · EU only · `PZEROEU01`**
 
 <p>
   <a href="https://ko-fi.com/anezium" target="_blank">
@@ -14,7 +14,7 @@ It builds on [MikuPan](https://github.com/Mikompilation/MikuPan) (`v1.0.0+`,
 `5a11cd66`) and [Himuro](https://github.com/Mikompilation/Himuro) by the
 Mikompilation team.
 
-[Download v2.1.0](https://github.com/Anezium/MikuPan-PSVita/releases/tag/v2.1.0) · [Changelog](https://github.com/Anezium/MikuPan-PSVita/blob/v2.1.0/CHANGELOG.md) · [Install](#installation--updating) · [Japanese audio & text](#japanese-voices-movies--text) · [Controls](#controls) · [Performance & limitations](#what-to-expect-performance--limitations) · [Technical overview](#technical-overview)
+[Download v2.2.0](https://github.com/Anezium/MikuPan-PSVita/releases/tag/v2.2.0) · [Changelog](CHANGELOG.md) · [Install](#installation--updating) · [Japanese audio & text](#japanese-voices-movies--text) · [Controls](#controls) · [Performance & limitations](#what-to-expect-performance--limitations) · [Technical overview](#technical-overview)
 
 <p>
   <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png" alt="A spirit caught in the blue ring of the Camera Obscura"></a>
@@ -27,7 +27,33 @@ Mikompilation team.
 
 ---
 
-## What’s new in v2.1.0
+## What’s new in v2.2.0
+
+- **Faster 60 FPS Experimental combat & water rooms.** Measured on retail PS Vita
+  hardware against v2.1.0: Battle Stage 0 rises from `36.9` to `41.5 FPS` at
+  native `960 × 544` (`−10.1 ms` GPU p50) and from `48.6` to `55.1 FPS` during
+  heavy grabs at `768 × 448`; Battle Stage 14 (`R023_IKESU`) rises from `41.5`
+  to `43.6 FPS` at `960 × 544` (`−4.8 ms` CPU p50, water/FX CPU cut by `49 %`)
+  and `50.2` to `55.9 FPS` at `768 × 448`; Night 3 Pond (`R022_NAKASU`) holds
+  `59.9 FPS` with `−2.0 ms` CPU p50 (`−44 %` water/FX CPU).
+- **Pick Xbox costumes in Battle Mode.** Imported Xbox costumes can now be
+  chosen directly in Battle Mode’s costume menu alongside the PS2 outfits,
+  with localized labels (and `Xbox 1`–`Xbox 9` fallback when a name exceeds
+  the menu brackets).
+- **Choose the film grain** in **Settings → Display → Screen Noise**.
+  **Render Resolution** keeps the fine grain from v2.1.0 and is the Vita
+  default. **Original (PS2)** gives a coarser grain. **Off** removes it.
+  The setting is available in English, French, German, Italian, and Spanish.
+- **Read and edit every page.** Text Override now preserves all pages of a
+  document in `game_text.po`, with `{PAGE}` between pages. Earlier extractions
+  stopped at the end of the first page.
+- **Stay in first person.** The camera follows Miku smoothly through doors
+  and stays in first person while she comments on items.
+- **More memory headroom.** Sharing synchronous framebuffer scratch memory and
+  moving the preset cache to 2-way LRU frees **564 KiB** of static RAM (`.bss`
+  down from `44.995 MiB` to `44.44 MiB`).
+
+### In v2.1.0
 
 - **Miku's Xbox costumes.** Import nine costumes from your own European Xbox
   copy, among them three kimonos with a paper lantern, the China dress, and
@@ -61,27 +87,32 @@ Mikompilation team.
 - **Vita-native extras.** Gyro viewfinder aiming, numbered door puzzle overlay,
   PNG album photo export, borderless `ad0` LiveArea, and an in-game PlayStation
   auto-updater (**Settings → Special → Check for Updates**,
-  [updater guide](https://github.com/Anezium/MikuPan-PSVita/blob/v2.1.0/docs/VITA-UPDATER.md)).
+  [updater guide](https://github.com/Anezium/MikuPan-PSVita/blob/v2.2.0/docs/VITA-UPDATER.md)).
 
 ## Installation & updating
+
+> **Upgrading Text Override files to v2.2.0.** To edit later pages, back up
+> your v2.1 `game_text.po`, re-extract it with v2.2.0, and merge your edits
+> into the new file. Keep the `{PAGE}` markers between pages.
 
 The Vita port supports only the European PS2 edition of **Project Zero**
 (`SLES-50821`). Use your own disc to prepare the data for `PZEROEU01`.
 Allow **5 GB** on the Vita, or **7 GB** with the optional Japanese pack.
 
-> **Already playing `v1.1.0`–`v2.0.0`?** Back up `ux0:data/MikuPan/` with
+> **Already playing `v1.1.0`–`v2.1.0`?** Back up `ux0:data/MikuPan/` with
 > your saves, album, and settings, then update directly from the title screen
 > via the **in-game PlayStation auto-updater** (or install the new VPK over your
 > existing `PZEROEU01` bubble with VitaShell). Your EU data, saves, settings,
-> and existing `JapaneseText.bin` stay untouched. *(If you are on `v1.00 Beta`,
-> install the VPK once over your existing bubble with VitaShell.)*
+> Xbox costumes, and existing `JapaneseText.bin` stay untouched. *(If you are
+> on `v1.00 Beta`, install the VPK once over your existing bubble with
+> VitaShell.)*
 
-1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.1.0/Project-Zero-EU-25th.vpk)
-   for the Vita and [VitaDataKit-EU-v2.1.0.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.1.0/VitaDataKit-EU-v2.1.0.zip)
-   for your computer. The [installation guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.1.0/INSTALL.md)
+1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.2.0/Project-Zero-EU-25th.vpk)
+   for the Vita and [VitaDataKit-EU-v2.2.0.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.2.0/VitaDataKit-EU-v2.2.0.zip)
+   for your computer. The [installation guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.2.0/INSTALL.md)
    is available in English and French. *(The VPK keeps the filename
-   `Project-Zero-EU-25th.vpk` so the built-in auto-updater in `v1.1.0`–`v1.2.1`
-   can find and install `v2.1.0` automatically.)*
+   `Project-Zero-EU-25th.vpk` so the built-in auto-updater in `v1.1.0`–`v2.1.0`
+   can find and install `v2.2.0` automatically.)*
 2. Extract the kit and install Python 3.10 or later. A texture tool is included
    for Windows x64. On macOS or Linux, install CMake 3.20+ and a C++17
    compiler and use `python3` in place of `py -3`.
@@ -153,13 +184,15 @@ European data is still what the game runs on.
    more than 1 GB.
 3. **Import them:** in the game, open **Settings → Special → Xbox Costumes** and
    choose **Import**. The line below the list says how many were installed.
-4. **Wear one:** pick it in the Story Mode menu, or in **Settings → Special →
-   Miku's Costume**. That setting applies from the next chapter or save you load.
+4. **Wear one:** pick it in the Story Mode or Battle Mode menu, or in
+   **Settings → Special → Miku's Costume**. That setting applies from the next
+   chapter or save you load.
 
 You can delete `ux0:data/MikuPan/xbox/Media` afterwards, but keep the rest of the
-`xbox` folder: it holds the imported costumes. Battle Mode's own menu lists only the
-PS2 costumes; to wear an Xbox one there, use **Miku's Costume**. A save made with an
-Xbox costume loads as Normal if that costume is missing.
+`xbox` folder: it holds the imported costumes. Both Story Mode’s and Battle Mode’s
+menus list your imported Xbox costumes directly (and **Settings → Special →
+Miku's Costume** overrides either menu when set). A save made with an Xbox costume
+loads as Normal if that costume is missing.
 
 If the import finds nothing, check that both folders are at the paths above, and
 that the files come from the Xbox version rather than the PS2 one.
@@ -219,7 +252,7 @@ flat for a moment).
 
 ## Reporting a problem
 
-Include the game version (`v2.1.0`), night, room, language, Japanese audio/text
+Include the version shown on the title screen, night, room, language, Japanese audio/text
 settings, frame rate mode, 3D resolution, and what happened. Attach
 `ux0:data/MikuPan/logs/boot.log` if available (do not share game data or disc
 images).
@@ -228,9 +261,24 @@ images).
 
 ## Technical overview
 
-This section documents what has been engineered for the PS Vita port up to
-**v2.0.0**, how the `sceGxm` renderer works around the PowerVR SGX543 GPU, our
-hardware measurements, and the current technical limitations.
+### Rendering changes in v2.2.0
+
+- **Ghost & water effects.** `SampleEnemyFire` and `FilterGhostLight` use ARM
+  NEON for ghost fire sampling and light filtering. Pond, canal, firefly, and
+  water-haze effects (`R022_NAKASU` and `R023_IKESU`) skip redundant rendering
+  on hidden ticks while preserving exact simulation/RNG state, eliminate unused
+  PS2 GS packet construction on Vita, replace runtime integer divisions with
+  constants, and use NEON for water lighting and projection.
+- **GXM.** The renderer writes radial-grid UVs while generating vertices, caches
+  the immutable 32 × 24 grid index buffer, upgrades opaque fullscreen warps to a
+  single-read zero-uniform `heat_pair_f.gxp` shader (6 instructions, 1 texture
+  read), batches up to 8 padded 32 × 32 dirty regions into one partial-copy
+  scene, reuses unchanged color snapshots across deferred depth-only clears,
+  uses depthless resumed scenes with an independent retry cooldown when draws
+  are color-only, and skips duplicate viewport/clip restoration after a
+  successful `DrawClearQuad`.
+- **Baked lighting.** Independent dirty flags track the `lights`, `spots`,
+  and `alpha` sections. Static room geometry reuses spotlight plane calculations.
 
 ### What we built & fixed
 
@@ -300,19 +348,20 @@ hardware measurements, and the current technical limitations.
 
 ### Hardware benchmarks & validation
 
-Measured on retail PS Vita (`444 / 222 / 222 / 166 MHz`, native `960 × 544`,
-`vita_shadows=0` unless noted):
+Measured on retail PS Vita (`444 / 222 / 222 / 166 MHz`, `v2.1.0 → v2.2.0` paired A/B with `vita_shadows=2` in Battle/Hall/Pond, `0` crashes / `0` new dumps):
 
-| Test suite / Scene | Mode | Measured FPS | CPU `work_avg` | Notes |
-| --- | --- | --- | --- | --- |
-| **Full 64-scene hardware sweep** (5/5 chapters, 20/20 Battle stages, 26/26 playable rooms) | 30 FPS (default) | **30.0 FPS locked** (`0` dips `< 28 FPS`) | `6.2–13.7 ms` (budget `33.3 ms`) | Peak CDRAM `30.9 / 60.0 MiB`, peak LPDDR `3.2 / 28.0 MiB`, `31/31` `[dq]` selftest PASS, `0` evictions |
-| **Manual `v2.0.0` level-by-level playtest** (Prologue, Nights 1–4, Mirror, Pond) | 30 FPS (default) | **28.9–30.0 FPS** | `7.0–15.6 ms` | `30.0 FPS` right against Night 1 mirror & Night 3 pond; `0` crashes / `0` dumps |
-| **Prologue, Night 1 Hall, Finder, Mirror (`Z=14924`), Battle 0 start** | 60 FPS Exp | **59.9 FPS locked** | `3.9–11.3 ms` | Native `960 × 544`; holds `59.9 FPS` even with Miku shadow (`Player Sharp`) in Hall |
-| **Battle Stage 0 heavy ghost grab** | 60 FPS Exp | **47.7–55.5 FPS** | `13.7–14.2 ms` | Fullscreen distortion grid + shadow receiver scissor clipping |
-| **Battle Stage 14 (`R023_IKESU`) heavy combat** | 60 FPS Exp | **~36.6 FPS** | `15.8 ms` | Heaviest multi-light combat room (`4` copies/f, `167` draws/f) |
-| **Host CI & Release Gates** | Automated | **52/52 suites PASS** | — | ASan/UBSan host suites, offline updater/rollback (85 cases), GXM `VPCK` shader audit, ELF/VELF/VPK gates |
+| Test suite / Scene | Mode | `v2.1.0 → v2.2.0` FPS | CPU p50 (ms) | GPU p50 (ms) | Notes |
+| --- | --- | --- | --- | --- | --- |
+| **Battle Stage 0 (`960 × 544` start)** | 60 FPS Exp | `36.86` → **41.46 FPS** (`+4.60`) | `18.83 → 18.73` | `53.26` → **43.20** (`−10.06 ms`) | GPU p95 `86.87 → 60.01 ms`; single-read `heat_pair_f` + multi-rect copies |
+| **Battle Stage 0 (`768 × 448` start / grab)** | 60 FPS Exp | `50.69` → **54.73** / `48.60` → **55.14 FPS** | `18.14 → 17.08` | `27.23` → **16.70** / `37.38` → **28.04** | Up to `+6.54 FPS` (`+13.5 %`) during heavy distortion grabs |
+| **Battle Stage 14 `R023_IKESU` (`960 × 544`)** | 60 FPS Exp | `41.52` → **43.64 FPS** (`+2.12`) | `19.61` → **14.81** (`−4.80 ms`) | `41.23 → 43.51` | Water/FX `fx_ig2` cut nearly in half (`6.86 → 3.50 ms`, `−49 %`) |
+| **Battle Stage 14 `R023_IKESU` (`768 × 448`)** | 60 FPS Exp | `50.18` → **55.85 FPS** (`+5.67`) | `17.98 → 17.00` (p95 `−5.65 ms`) | `15.55 → 15.41` (p95 `−5.31 ms`) | `fx_ig2` `6.14 → 4.27 ms` (`−30.5 %`) |
+| **Night 3 Pond `R022_NAKASU` (`960 × 544`)** | 60 FPS Exp | **59.94 FPS locked** | `11.87` → **9.87** (`−2.00 ms`) | `14.86 → 14.96` | `fx_ig2` `3.97 → 2.22 ms` (`−44 %`), pixel-parity confirmed |
+| **Entrance Hall (`960 × 544`)** | 30 / 60 Exp | **29.97 locked** / `57.09` → **57.25 FPS** | `9.24 → 8.97` / `8.46 → 8.42` | `17.74 → 17.77` / `34.98 → 34.87` | Screen Noise modes `0 / 1 / 2` verified visually on device |
+| **Full 64-scene sweep (`v2.0.0` baseline)** | 30 FPS (default) | **30.0 FPS locked** (`0` dips `< 28 FPS`) | `6.2–13.7 ms` (`work_avg`) | — | 5/5 chapters, 20/20 Battle stages, 26/26 rooms, `0` evictions |
+| **Host CI & Release Gates (`v2.2.0`)** | Automated | **All suites PASS** | — | — | ASan/UBSan host suites, offline `v2.1.0 → v2.2.0` updater/rollback (85 cases), GXM `VPCK` shader audit, ELF/VELF/VPK gates |
 
-See [docs/V30-PERFORMANCE.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.1.0/docs/V30-PERFORMANCE.md)
+See [docs/V30-PERFORMANCE.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.2.0/docs/V30-PERFORMANCE.md)
 for full round-by-round profiling history.
 
 ### Technical limitations & platform trade-offs
@@ -328,19 +377,21 @@ for full round-by-round profiling history.
 - **60 FPS Experimental variance & Uncapped speed coupling:** Heavy combat with
   fullscreen distortion grids drops below 60 FPS in Experimental mode; Uncapped
   mode ties simulation speed to frame rate whenever the GPU cannot sustain 60.
-- **Tight static memory budget:** The EU executable uses `~44.9 MiB` of static
-  BSS (`~102 KiB` remaining BSS headroom) and operates inside the Vita’s 60 MiB
-  CDRAM / 256 MiB user RAM limits.
+- **Static memory in v2.2.0.** Sharing one scratch buffer for synchronous
+  framebuffer operations saves 560 KiB of RAM. A two-way set-associative
+  preset cache with LRU eviction saves another 4 KiB. This reduces `.bss` from
+  44.995 MiB to about 44.44 MiB, leaving roughly 568 KiB below the 45 MiB
+  limit. The Vita budgets remain 60 MiB of CDRAM and 256 MiB of user RAM.
 - **Updater asset & transition policy:** The release VPK must stay named
   `Project-Zero-EU-25th.vpk` with the 102-file inventory (`60` packaged + `11`
-  embedded shaders) and a 3-part release tag (`v2.1.0`) so shipped
-  `v1.1.0`–`v1.2.1 Beta` clients can auto-update cleanly. The temporary
+  embedded shaders) and a 3-part release tag (`v2.2.0`) so shipped
+  `v1.1.0`–`v2.1.0` clients can auto-update cleanly. The temporary
   embedded `JapaneseText.bin` installer (`01.21`–`01.23`) is retired in `02.00`;
   existing files on `ux0:` are preserved and fresh installs use `VitaDataKit`.
 
 ### Source, rebuild & credits
 
-[Download the matching source (`Project-Zero-EU-v2.1.0-Source.zip`)](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.1.0/Project-Zero-EU-v2.1.0-Source.zip)
+[Download the stable v2.1.0 source (`Project-Zero-EU-v2.1.0-Source.zip`)](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.1.0/Project-Zero-EU-v2.1.0-Source.zip)
 or [browse the release tag (`v2.1.0`)](https://github.com/Anezium/MikuPan-PSVita/tree/v2.1.0).
 The archive contains the Vita and engine sources, [REBUILD.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.1.0/REBUILD.md),
 [CHANGELOG.md](https://github.com/Anezium/MikuPan-PSVita/blob/v2.1.0/CHANGELOG.md),

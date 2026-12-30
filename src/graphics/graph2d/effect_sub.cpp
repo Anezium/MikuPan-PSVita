@@ -227,6 +227,14 @@ static int g_effect_sub_live_framebuffer_copy_addr = -1;
  */
 static int g_effect_sub_live_copy_deferred = 0;
 
+/*
+ * Render thread only. Scratch use must not overlap: GS store/load consume
+ * their buffers synchronously. EffectSubCopyGsPsmct32 materializes the source
+ * before its store, and publication finishes both loads before remembering
+ * the alias, which can re-enter the upload path for a different readback.
+ */
+alignas(64) static u_long128 s_effect_sub_fb_scratch[(SCR_WIDTH * SCR_HEIGHT * 4) / sizeof(u_long128)];
+
 static int EffectSubUploadMainFramebufferToGs(int source_addr, int dst_addr);
 
 void EffectSubClearDeferredLiveCopy(void)
@@ -402,11 +410,10 @@ static void EffectSubPublishFramebuffer(int source_addr, int dst_addr, u_long128
 
 static int EffectSubUploadMainFramebufferToGs(int source_addr, int dst_addr)
 {
-    static u_long128 framebuffer_copy[(SCR_WIDTH * SCR_HEIGHT * 4) / sizeof(u_long128)];
-    if (!EffectSubReadFramebufferAddress(source_addr, framebuffer_copy))
+    if (!EffectSubReadFramebufferAddress(source_addr, s_effect_sub_fb_scratch))
         return 0;
 
-    EffectSubPublishFramebuffer(source_addr, dst_addr, framebuffer_copy);
+    EffectSubPublishFramebuffer(source_addr, dst_addr, s_effect_sub_fb_scratch);
     return 1;
 }
 
@@ -456,6 +463,8 @@ static void EffectSubApplyScreenEffectPresentationFixes(
     {
         MikuPan_ExpandScreenEffectQuadNoStretch(vertices, vertex_count);
     }
+
+    MikuPan_MatchScreenDitherToRenderResolution(tex, vertices, vertex_count);
 }
 
 static void EffectSubRenderTexturedSpriteVerticesGSAlpha(
@@ -465,6 +474,11 @@ static void EffectSubRenderTexturedSpriteVerticesGSAlpha(
     u_long gs_alpha,
     int nearest_sampler)
 {
+    if (MikuPan_IsScreenDitherHidden(tex))
+    {
+        return;
+    }
+
     if (EffectSubIsLiveFramebufferTexture(tex))
     {
         static const int tri_indices[6] = {0, 2, 1, 1, 2, 3};
@@ -3818,7 +3832,6 @@ static void EffectSubGsCopyRemember(int src_addr, int dst_addr, uint64_t src_ver
 
 static void EffectSubCopyGsPsmct32(int src_addr, int dst_addr)
 {
-    static u_long128 copy_buf[(SCR_WIDTH * SCR_HEIGHT * 4) / sizeof(u_long128)];
     sceGsStoreImage store_image;
     sceGsLoadImage load_image;
 
@@ -3856,7 +3869,7 @@ static void EffectSubCopyGsPsmct32(int src_addr, int dst_addr)
         0,
         SCR_WIDTH,
         SCR_HEIGHT);
-    sceGsExecStoreImage(&store_image, copy_buf);
+    sceGsExecStoreImage(&store_image, s_effect_sub_fb_scratch);
 
     sceGsSetDefLoadImage(
         &load_image,
@@ -3868,7 +3881,7 @@ static void EffectSubCopyGsPsmct32(int src_addr, int dst_addr)
         SCR_WIDTH,
         SCR_HEIGHT);
     EffectSubForgetLiveFramebufferCopy(dst_addr);
-    sceGsExecLoadImage(&load_image, copy_buf);
+    sceGsExecLoadImage(&load_image, s_effect_sub_fb_scratch);
 
     if (src_addr != dst_addr)
     {

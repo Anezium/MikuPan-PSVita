@@ -1,25 +1,46 @@
-# Project Zero (Fatal Frame) for PS Vita
-
-**v2.3.0 · `APP_VER 02.30` · EU (`PZEROEU01`)**
-
-<p>
-  <a href="https://ko-fi.com/anezium" target="_blank">
-    <img height="36" style="border:0px;height:36px;" src="https://storage.ko-fi.com/cdn/kofi4.png?v=6" border="0" alt="Buy Me a Coffee at ko-fi.com" />
-  </a>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/livearea-banner.png" alt="Project Zero (Fatal Frame) — PlayStation Vita" width="760" />
 </p>
 
-An unofficial native PS Vita port of **Project Zero (Fatal Frame)** running at **960 × 544**, by [Anezium](https://github.com/Anezium). Built on [MikuPan](https://github.com/Mikompilation/MikuPan) and [Himuro](https://github.com/Mikompilation/Himuro) by the Mikompilation team.
+<h1 align="center">Project Zero (Fatal Frame) — PlayStation Vita Port</h1>
 
-[Download v2.3.0](https://github.com/Anezium/MikuPan-PSVita/releases/tag/v2.3.0) · [Install](#install--update) · [Languages](#languages--optional-packs) · [Xbox Costumes](#xbox-costumes) · [Controls](#controls) · [Changelog](CHANGELOG.md) · [Technical Notes](#technical--developer-reference)
-
-<p>
-  <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png" alt="Camera Obscura viewfinder"></a>
-  <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/armor.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/armor.png" alt="Miku with flashlight"></a>
-  <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/himuro.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/himuro.png" alt="Entrance Hall in Himuro Mansion"></a>
-  <a href="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/final-shot.png"><img width="49%" src="https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/final-shot.png" alt="Fatal Frame shot"></a>
+<p align="center">
+  <a href="https://github.com/Anezium/MikuPan-PSVita/releases/tag/v2.3.0"><img src="https://img.shields.io/badge/Release-v2.3.0%20%28EU%29-1f6feb?style=for-the-badge" alt="Release — v2.3.0 (EU)" /></a>
+  <img src="https://img.shields.io/badge/Resolution-960%C3%97544%20Native-0969da?style=for-the-badge" alt="Resolution — 960×544 Native" />
+  <img src="https://img.shields.io/badge/Target-30%20FPS%20%2F%2060%20FPS%20Exp-2ea043?style=for-the-badge" alt="Target — 30 FPS / 60 FPS Exp" />
+  <br />
+  <img src="https://img.shields.io/badge/Renderer-Native%20SCE%20GXM-8957e5?style=for-the-badge" alt="Renderer — Native SCE GXM" />
+  <img src="https://img.shields.io/badge/Languages-EN%20%C2%B7%20FR%20%C2%B7%20DE%20%C2%B7%20IT%20%C2%B7%20ES%20%C2%B7%20JP%20%C2%B7%20%E7%AE%80%E4%B8%AD-b07a14?style=for-the-badge" alt="Languages — EN · FR · DE · IT · ES · JP · 简中" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPLv3-blue?style=for-the-badge" alt="License — AGPLv3" /></a>
 </p>
 
-*Captured on a real PS Vita. [View all screenshots](https://github.com/Anezium/MikuPan-PSVita/tree/media/screenshots).*
+<p align="center">
+  <a href="https://ko-fi.com/anezium" target="_blank"><img src="https://img.shields.io/badge/Support%20on-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Support on Ko-fi" /></a>
+  <a href="https://github.com/sponsors/Anezium" target="_blank"><img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub" /></a>
+</p>
+
+Explore Himuro Mansion with the Camera Obscura on **PlayStation Vita**. This unofficial native port of **Project Zero (Fatal Frame)** (`PZEROEU01`) by [Anezium](https://github.com/Anezium) runs at native **960 × 544** and builds directly on [MikuPan](https://github.com/Mikompilation/MikuPan) and [Himuro](https://github.com/Mikompilation/Himuro) by the Mikompilation team.
+
+<p align="center">
+  <a href="https://github.com/Anezium/MikuPan-PSVita/releases/tag/v2.3.0">Download v2.3.0</a> ·
+  <a href="#install--update">Install</a> ·
+  <a href="#languages--optional-packs">Languages</a> ·
+  <a href="#xbox-costumes">Xbox Costumes</a> ·
+  <a href="#controls">Controls</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="#technical--developer-reference">Technical Notes</a>
+</p>
+
+---
+
+## Screenshots (Real PS Vita Hardware · 960×544 Native GXM)
+
+| | |
+| :---: | :---: |
+| ![Camera Obscura viewfinder on PS Vita](https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/camera-obscura.png)<br>*Camera Obscura — Viewfinder & Ghost Capture* | ![Miku with flashlight between armor suits](https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/armor.png)<br>*Himuro Mansion — Dynamic Flashlight Lighting* |
+| ![Entrance Hall in Himuro Mansion](https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/himuro.png)<br>*Entrance Hall — Native 960×544 GXM* | ![Fatal Frame final shot](https://raw.githubusercontent.com/Anezium/MikuPan-PSVita/media/screenshots/final-shot.png)<br>*Mission 01 — Fatal Frame Shot* |
+
+*[View all screenshots on the `media` branch](https://github.com/Anezium/MikuPan-PSVita/tree/media/screenshots).*
 
 ---
 

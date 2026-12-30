@@ -70,6 +70,9 @@ void SetNega(EFFECT_CONT *ec);
 void* CallNega2(int in, int keep, int out);
 void* CallNega(int time);
 void SetOverRap(EFFECT_CONT *ec);
+#ifdef __vita__
+bool NextOverlapNeedsCapture(const float *position);
+#endif
 void SetForcusDepth(EFFECT_CONT *ec);
 void SetForcusDepth2(EFFECT_CONT *ec);
 void MakeRDither3();

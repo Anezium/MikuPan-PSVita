@@ -177,6 +177,33 @@ int main()
     Expect(-1, [] { SetMovieSubtitles(96, 48, false); });
     Expect(-1, [] { SetSubtitles(0, 18, 994); });
     Expect(36, [] { SetSubtitles(0, 18, 995); });
+    // At resolution 2 both ticks see the same SCN frame. IG3's voice
+    // dispatcher must not advance the scene cue a second time.
+    InitSubtitlesSys();
+    const auto scene_tick = [](int no, unsigned frame) {
+        SetSubtitles(0, no, frame);
+        MakeMovMes();
+        CallSubtitles();
+        CheckSubtitlesFlag();
+    };
+    for (int tick = 0; tick < 2; ++tick) {
+        Expect(44, [&] { scene_tick(24, 490); });
+        assert(subtitles_sys.alp == 128 && !subtitles_sys.cnt);
+    }
+    Expect(-1, [&] { scene_tick(24, 640); });
+    assert(!subtitles_sys.alp);
+    // Exercise the same type-0 dispatcher with a bank entry carrying
+    // the 0x20 fade attribute. The EU scene 1250 entries use hard cuts.
+    for (int tick = 1; tick <= 2; ++tick) {
+        Expect(86, [&] { scene_tick(75, 25); });
+        assert(subtitles_sys.alp == tick * 8);
+    }
+    Expect(86, [&] { scene_tick(75, 60); });
+    for (int tick = 1; tick <= 2; ++tick) {
+        Expect(86, [&] { scene_tick(75, 84); });
+        assert(subtitles_sys.alp == 128 - tick * 8);
+    }
+    InitSubtitlesSys();
     sys_wrk.pal_disp_mode = 0;
     Expect(-1, [] { SetMovieSubtitles(40, 41, false); });
     Expect(58, [] { SetMovieSubtitles(40, 42, false); });

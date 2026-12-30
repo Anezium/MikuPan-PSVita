@@ -55,6 +55,15 @@ static void boundaries()
         s.displayed(s.ticket(), true, 2);
         assert(!s.begin(true, room, resume));
     }
+    // Holding back an extra tick keeps the session active and preserves debt.
+    s.reset();
+    assert(!s.begin(true, 4, 0));
+    const auto held = s.ticket();
+    s.displayed(held, true, 1);
+    s.displayed(held, true, 2);
+    assert(!s.begin(true, 4, 0, false) && s.ticket() == held);
+    assert(s.begin(true, 4, 0, true));
+    assert(!s.begin(true, 4, 0, true));
 }
 
 // Random order of flips and game ticks. Keep a separate backlog per run of

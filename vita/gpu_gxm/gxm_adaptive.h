@@ -34,7 +34,8 @@ public:
 
     // Render thread. Reuse the game's established hidden tick, at most
     // once before a visible tick. Pause, menus and photos are single-tick.
-    bool begin(bool eligible, int current_room, uint32_t resume_epoch)
+    // When allow_extra is false, stay active and preserve pending debt.
+    bool begin(bool eligible, int current_room, uint32_t resume_epoch, bool allow_extra = true)
     {
         if (!eligible)
         {
@@ -52,7 +53,7 @@ public:
             pending.store(generation, std::memory_order_relaxed);
             return false;
         }
-        if ((pending.load(std::memory_order_relaxed) & kMask) == 0)
+        if (!allow_extra || (pending.load(std::memory_order_relaxed) & kMask) == 0)
             return false;
         // Only this thread can decrement or reset the counter.
         pending.fetch_sub(1, std::memory_order_relaxed);

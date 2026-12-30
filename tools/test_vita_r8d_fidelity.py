@@ -240,6 +240,7 @@ enum { INGAME_MODE_NOMAL, INGAME_MODE_EVENT, INGAME_MODE_SPECIAL_EVENT,
 enum { GAME_MODE_INGAME=1, INGAME_STTS_DSP3D_OFF=32, PAUSE_MODE_NO_REQ=0, PHOTO_MODE_NO_REQ=0 };
 struct { struct { int frame_rate_mode; } renderer; } mikupan_configuration;
 struct { int room_no; } room_wrk;
+struct { int movie_on; } ev_wrk;
 struct { int game_mode, reset; } sys_wrk{GAME_MODE_INGAME,0};
 struct { int play_event_sta; } movie_wrk;
 struct { int stts, mode; } ingame_wrk;
@@ -253,7 +254,8 @@ bool MikuPan_RmlOptionsIsOpen() { return options; }
 bool MikuPan_RmlSaveLoadIsOpen() { return load; }
 bool MikuPan_RmlSavePointIsOpen() { return save; }
 bool MikuPan_RmlDataSetupIsOpen() { return setup; }
-""" + function(read("../main/main.cpp"), "static bool MikuPan_FullSpeedEligible") + \
+""" + function(read("../main/main.cpp"), "static int MikuPan_PacingKey") + \
+    function(read("../main/main.cpp"), "static bool MikuPan_FullSpeedEligible") + \
     function(gra, "static inline int Gra3dHiddenVisualTick") + r"""
 void test() {
     assert(!MikuPan_FullSpeedEligible());

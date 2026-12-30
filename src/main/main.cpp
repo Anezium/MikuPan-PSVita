@@ -41,6 +41,8 @@
 #include "mikupan/gameplay/mikupan_photo_capture.h"
 #endif
 #ifdef __vita__
+#include "graphics/scene/scene.h"
+#include "ingame/event/ev_main.h"
 #include "ingame/map/furn_ctl.h"
 #include "ingame/menu/pause.h"
 #include "mikupan/mikupan_config.h"
@@ -197,20 +199,48 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
     return SDL_APP_CONTINUE;
 }
 
+#ifdef __vita__
+static int MikuPan_PacingKey()
+{
+    // Room numbers are bytes. Isolate backoff and late display callbacks
+    // even before SceneDraw selects the active slot, and across room loads.
+    return ev_wrk.movie_on == 4 ? 0x100 : room_wrk.room_no;
+}
+#endif
+
 static bool MikuPan_FullSpeedEligible(void)
 {
 #ifdef __vita__
     const int mode = mikupan_configuration.renderer.frame_rate_mode;
-    const bool backoff = MikuPan_GPUFullSpeedInBackoff(mode == MIKUPAN_FRAME_FULL_30, room_wrk.room_no);
+    // Voiced cutscenes cannot drop into 50% single-tick backoff without
+    // losing audio sync; passing enabled=false also clears prior room backoff.
+    const bool backoff = MikuPan_GPUFullSpeedInBackoff(
+        mode == MIKUPAN_FRAME_FULL_30 && ev_wrk.movie_on != 4, MikuPan_PacingKey());
     if (mode == MIKUPAN_FRAME_VARIABLE || backoff || !mikupan_game_initialized ||
         sys_wrk.game_mode != GAME_MODE_INGAME || sys_wrk.reset != 0 ||
         movie_wrk.play_event_sta != 0 ||
-        ((ingame_wrk.stts & INGAME_STTS_DSP3D_OFF) != 0 && furn_disp_flg != 1) ||
         pause_wrk.mode != PAUSE_MODE_NO_REQ ||
         photo_wrk.mode != PHOTO_MODE_NO_REQ || pic_save_flag != 0 ||
         MikuPan_RmlOptionsIsOpen() || MikuPan_RmlSaveLoadIsOpen() ||
         MikuPan_RmlSavePointIsOpen() || MikuPan_RmlDataSetupIsOpen())
     {
+        return false;
+    }
+
+    switch (ev_wrk.movie_on)
+    {
+    case 0:
+        if ((ingame_wrk.stts & INGAME_STTS_DSP3D_OFF) && furn_disp_flg != 1)
+            return false;
+        break;
+    case 1:
+    case 2: // Keep the gameplay fade paced until SceneFadeOut holds black.
+        if (ingame_wrk.stts & INGAME_STTS_DSP3D_OFF)
+            return false;
+        break;
+    case 4: // EventSceneCtrl replaces gra3dDraw with SceneDraw.
+        return ingame_wrk.mode == INGAME_MODE_EVENT || ingame_wrk.mode == INGAME_MODE_SPECIAL_EVENT;
+    default: // MPEG fade/playback or scene reload.
         return false;
     }
 
@@ -305,9 +335,13 @@ SDL_AppResult SDL_AppIterate(void *appstate)
     const bool eligible = MikuPan_FullSpeedEligible();
 #ifdef __vita__
     const bool adaptive = mikupan_configuration.renderer.frame_rate_mode == MIKUPAN_FRAME_ADAPTIVE_60;
+    // An overlap snapshots this tick's scene at IG32. Present its source once
+    // at interval 1 without spending any owed adaptive catch-up tick.
+    const bool hold_overlap = eligible && ev_wrk.movie_on == 4 && SceneNeedsOverlapCapture();
     // Always inform the scheduler when leaving gameplay, even on a mode switch.
-    const bool extra = MikuPan_GPUAdaptiveTick(adaptive && eligible, room_wrk.room_no);
-    const bool two = adaptive ? extra : eligible;
+    const int adaptive_req = adaptive && eligible ? (hold_overlap ? 2 : 1) : 0;
+    const bool extra = MikuPan_GPUAdaptiveTick(adaptive_req, MikuPan_PacingKey());
+    const bool two = !hold_overlap && (adaptive ? extra : eligible);
 #else
     const bool adaptive = false;
     const bool two = eligible;

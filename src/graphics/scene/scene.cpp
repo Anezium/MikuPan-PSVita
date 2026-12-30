@@ -45,6 +45,7 @@
 #include "graphics/motion/motion.h"
 #include "graphics/scene/fod.h"
 #include "graphics/scene/scene_dat.h"
+#include "mikupan/rendering/mikupan_renderer.h"
 
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -501,6 +502,57 @@ void SceneInitOtherMdl(SCN_ANM_MDL *sam, u_int *pk2_mot_addr, u_int mdl_id)
                         NULL);
 }
 
+#ifdef __vita__
+void AdvanceHiddenRoomAnimations(HeaderSection *hs);
+
+// Only preset block zero advances a texture animation. The non-preset
+// path just selects a frame for the meshes being submitted.
+static void SceneAdvanceTexture(HeaderSection *hs)
+{
+    if (hs->kind & 1)
+        AdvanceHiddenRoomAnimations(hs);
+}
+
+bool SceneNeedsOverlapCapture()
+{
+    // SceneDraw selects the playing slot on the first tick. Later loads
+    // may already be filling the other slot while this scene is running.
+    SCENE_CTRL &sc = scene_ctrl[realtime_scene_flg ? scn_now_play_id : scn_load_buf_id];
+    FOD_CTRL &fc = sc.fod_ctrl;
+    if (!sc.init_flg || !fc.eff_frame)
+        return false;
+
+    const auto *frame = fc.eff_frame;
+    const auto *data = reinterpret_cast<const FOD_EFF_DATA *>(frame + 1);
+    const auto *end = reinterpret_cast<const u_char *>(frame) + frame->size;
+    bool overlap = false;
+    for (; reinterpret_cast<const u_char *>(data) < end && !overlap; ++data)
+        overlap = data->dither.efct_id == FOD_EFF_CROSS_FADE;
+    constexpr u_int max_fix = sizeof(eff_param.fix) / sizeof(eff_param.fix[0]);
+    const u_int fix_num = eff_param.fix_eff_num < max_fix ? eff_param.fix_eff_num : max_fix;
+    for (u_int i = 0; i < fix_num && !overlap; ++i)
+    {
+        const FOD_EFF_DATA *fix = eff_param.fix[i];
+        if (!fix)
+            continue;
+        if (fix->dither.efct_id == 18)
+        {
+            i += 2;
+            continue;
+        }
+        overlap = fix->dither.efct_id == FOD_EFF_CROSS_FADE;
+    }
+    if (!overlap)
+        return false;
+
+    // Predict the IG32 camera without advancing FOD, effects or RNG.
+    SgCAMERA next = *sc.cam;
+    if (fc.now_reso == 0)
+        FodGetCamData(&next, &fc);
+    return NextOverlapNeedsCapture(next.p);
+}
+#endif
+
 void SceneDraw(int scene_no)
 {
     SCENE_CTRL *sc;
@@ -545,7 +597,7 @@ void SceneDraw(int scene_no)
 
     SceneLightClear(sc);
 
-    if (sc->mirror_flg == 1)
+    if (sc->mirror_flg == 1 && SgShouldPrepareMesh())
     {
         if (((HeaderSection *) room_addr_tbl[sc->room_no].near_sgd)->kind & 2)
         {
@@ -598,7 +650,10 @@ void SceneDraw(int scene_no)
         }
 
         FallenObjects();
-        FallenObjectsDraw();
+#ifdef __vita__
+        if (!mikupan_hidden_game_tick)
+#endif
+            FallenObjectsDraw();
     }
 
 #ifdef BUILD_EU_VERSION
@@ -629,11 +684,6 @@ void SceneDraw(int scene_no)
             FodNextFrame(fc);
         }
     }
-
-    if (SceneIsEnd() != 0)
-    {
-        FinishSubtitlesSys();
-    }
 #else
     if (sc->count_flg == 1)
     {
@@ -652,11 +702,14 @@ void SceneRenewEnvironment(SCENE_CTRL *sc)
         FodGetCamData(sc->cam, &sc->fod_ctrl);
     }
 
-    for (i = 0; i < sc->man_mdl_num; i++)
+    // SetEneVram installed the offsets at load. Only a drawn pose or
+    // load-uncover cache warm-up needs to refresh the texture lists.
+    if (SgShouldPrepareMesh())
     {
-        if (sc->man_mdl_tex[i] != 0)
+        for (i = 0; i < sc->man_mdl_num; i++)
         {
-            SetManmdlTm2(sc->man_mdl[i].mdl_anm.pk2_p, sc->man_mdl_tex[i], 1);
+            if (sc->man_mdl_tex[i] != 0)
+                SetManmdlTm2(sc->man_mdl[i].mdl_anm.pk2_p, sc->man_mdl_tex[i], 1);
         }
     }
 
@@ -811,7 +864,7 @@ int SceneIsEnd()
 
         SceneReleaseEffect(sc);
 
-        if (sc->scene_no == 24)
+        if (sc->scene_no == SCENE_NO_1_25_0)
         {
             StopFallenEffect();
         }
@@ -830,6 +883,11 @@ int SceneIsEnd()
         sc->init_flg = 0;
         realtime_scene_flg = 0;
 
+#ifdef BUILD_EU_VERSION
+        // Both EventSceneCtrl and the scene viewer call SceneIsEnd after
+        // their effects passes. Never run this teardown inside SceneDraw too.
+        FinishSubtitlesSys();
+#endif
         ret = 1;
     }
 
@@ -1188,7 +1246,9 @@ void SceneDrawManMdl(SCENE_CTRL *sc, u_int mdl_id)
 
     sceVu0RotMatrixX(cp->matrix, cp->matrix, PI);
     CalcCoordinate(cp, hs->blocks - 1);
-    FodSetMyLight(&fc->fod_light, sam->prefix, sc->cam->zd);
+    const bool draw = SgShouldPrepareMesh();
+    if (draw)
+        FodSetMyLight(&fc->fod_light, sam->prefix, sc->cam->zd);
     acsClothCtrl(&sam->mdl_anm, sam->mdl_anm.mpk_p, sam->mdl_no, 0);
 
     if (sam->ene_efct != NULL)
@@ -1199,6 +1259,24 @@ void SceneDrawManMdl(SCENE_CTRL *sc, u_int mdl_id)
     sam->mdl_alpha &= 0x7fffffff;
 
     ManmdlSetAlpha(base_p, sam->mdl_alpha);
+
+#ifdef __vita__
+    // The following tick's mirror reads this pose before animating it.
+    // Preserve the material alpha and texture clocks, skip all geometry.
+    if (!draw)
+    {
+        SceneAdvanceTexture(hs);
+        if (sam->mdl_no == M030_SAKKAGE || sam->mdl_no == M060_TENAKAGE)
+            ManmdlSetAlpha(base_p, 0);
+        else
+        {
+            u_int *mpk = sam->mdl_anm.mpk_p;
+            for (u_int i = 1; i < mpk[0]; ++i)
+                SceneAdvanceTexture((HeaderSection *)GetFileInPak(mpk, i));
+        }
+        return;
+    }
+#endif
 
     if (sam->mdl_no != M030_SAKKAGE && sam->mdl_no != M060_TENAKAGE)
     {
@@ -1375,6 +1453,16 @@ void SceneDrawOtherMdl(SCENE_CTRL *sc, SCN_ANM_MDL *sam)
         sceVu0MulMatrix(cp->matrix, fod_cmn_mtx, cp->matrix);
         CalcCoordinate(cp, base_p[5] - 1);
 
+        sam->mdl_alpha &= 0x7fffffff;
+        ManmdlSetAlpha(sam->mdl_anm.base_p, sam->mdl_alpha);
+#ifdef __vita__
+        if (!SgShouldPrepareMesh())
+        {
+            SceneAdvanceTexture((HeaderSection *)base_p);
+            return;
+        }
+#endif
+
         if (strncmp(sam->prefix, "i001", 4) == 0)
         {
             FodSetMyLight(&fc->fod_light, "m000", sc->cam->zd);
@@ -1384,9 +1472,6 @@ void SceneDrawOtherMdl(SCENE_CTRL *sc, SCN_ANM_MDL *sam)
             FodSetMyLight(&fc->fod_light, sam->prefix, sc->cam->zd);
         }
 
-        sam->mdl_alpha &= 0x7fffffff;
-
-        ManmdlSetAlpha(sam->mdl_anm.base_p, sam->mdl_alpha);
         SgSortUnitKind(base_p, -1);
     }
 }
@@ -1405,6 +1490,17 @@ void SceneDrawRoom(SCENE_CTRL *sc)
 
         if (hs != NULL)
         {
+#ifdef __vita__
+            const bool draw = SgShouldPrepareMesh();
+            if (!draw)
+            {
+                SceneAdvanceTexture(hs);
+                // PreMirrorPrim reads the near room's world transform
+                // before the next SceneDrawRoom has a chance to set it.
+                if (i != 0 || sc->mirror_flg != 1)
+                    continue;
+            }
+#endif
             cp = GetCoordP(hs);
 
             sceVu0UnitMatrix(cp->matrix);
@@ -1421,8 +1517,13 @@ void SceneDrawRoom(SCENE_CTRL *sc)
             sceVu0RotMatrixX(cp->matrix, cp->matrix, PI);
 
             CalcCoordinate(cp, hs->blocks - 1);
-            FodSetMyLight(&sc->fod_ctrl.fod_light, "room", sc->cam->zd);
-            SgSortUnitKind(room_mdl[i], -1);
+#ifdef __vita__
+            if (draw)
+#endif
+            {
+                FodSetMyLight(&sc->fod_ctrl.fod_light, "room", sc->cam->zd);
+                SgSortUnitKind(room_mdl[i], -1);
+            }
 
             cp->flg = 0;
         }

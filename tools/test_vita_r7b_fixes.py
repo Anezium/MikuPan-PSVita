@@ -404,23 +404,28 @@ int main() {
         # hidden ticks just in the accessory implementation on the host.
         fixture = read(ROOT / "tools/test_vita_cloth.cpp")
         include = '#include "graphics/motion/accessory.cpp"'
-        fixture = fixture.replace(include, "bool mikupan_hidden_game_tick;\n#define __vita__ 1\n"
+        fixture = fixture.replace(include, "bool mikupan_hidden_game_tick;\nu_int realtime_scene_flg;\n#define __vita__ 1\n"
                                   + include + "\n#undef __vita__")
         fixture = fixture.replace("        ++checks;", r"""
         std::memcpy(&initial, &state, sizeof(state));
-        for (int hidden : {0, 1}) {
+        unsigned char mirror_mesh[sizeof(state.mesh)];
+        for (int hidden : {0, 1, 2}) {
             std::memcpy(&state, &initial, sizeof(state));
+            realtime_scene_flg = hidden == 2;
             mikupan_hidden_game_tick = hidden;
             inversions = 0;
             for (int i=0; i<2; ++i) {
                 pose[0].lwmtx[3][0] = 2.f+i;
                 acsMoveCloth(vtx, panel, pose, collision, 1.919f, 1.f, model);
             }
-            if (hidden && !contacts && wrist != Shared) {
+            if (hidden == 1 && !contacts && wrist != Shared) {
                 assert(!inversions);
                 assert(!memcmp(state.mesh, initial.mesh, sizeof(state.mesh)));
             }
+            if (!hidden) std::memcpy(mirror_mesh, state.mesh, sizeof(state.mesh));
+            if (realtime_scene_flg) assert(!std::memcmp(mirror_mesh, state.mesh, sizeof(state.mesh)));
             mikupan_hidden_game_tick = false;
+            realtime_scene_flg = 0;
             pose[0].lwmtx[3][0] = 201.f;
             panel->reset_flg |= 4;
             acsMoveCloth(vtx, panel, pose, collision, 1.919f, 1.f, model);

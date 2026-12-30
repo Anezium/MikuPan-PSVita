@@ -414,7 +414,11 @@ void FallenObjects()
         }
     
         FallObjLight(leaves[i], fall_wrk.rgba[i], fall_wrk.mode_keep);
-        FallObjDraw(leaves[i], rots[i], fall_wrk.rgba[i], fall_wrk.mode_keep);
+#ifdef __vita__
+        // The next tick rebuilds the vertex buffer from the simulated leaves.
+        if (!mikupan_hidden_game_tick)
+#endif
+            FallObjDraw(leaves[i], rots[i], fall_wrk.rgba[i], fall_wrk.mode_keep);
     }
 }
 

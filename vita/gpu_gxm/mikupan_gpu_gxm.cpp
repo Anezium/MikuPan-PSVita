@@ -6144,7 +6144,7 @@ void MikuPan_GPURecordGameTicks(int ticks, uint64_t tick1)
 
 int MikuPan_GPUAdaptiveTick(int eligible, int room)
 {
-    return g_adaptive.begin(eligible != 0, room, MikuPan_PowerGetResumeEpoch());
+    return g_adaptive.begin(eligible != 0, room, MikuPan_PowerGetResumeEpoch(), eligible == 1);
 }
 
 int MikuPan_GPUFullSpeedInBackoff(int enabled, int room)

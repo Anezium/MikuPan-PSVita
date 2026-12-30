@@ -1290,7 +1290,8 @@ static void acsMoveClothSteps(sceVu0FVECTOR *vtx, CLOTH_CTRL *cloth, SgCOORDUNIT
     const bool shared_wrist = dat->type == 1 && cloth->cdat->rist_vtx &&
         (uintptr_t)cloth->cdat->rist_vtx < (uintptr_t)(vtx + cloth->p_num) &&
         (uintptr_t)vtx < (uintptr_t)cloth->cdat->rist_vtx + 4 * sizeof(*vtx);
-    const bool write_mesh = !mikupan_hidden_game_tick || shared_wrist ||
+    // Scene mirrors draw the previous local mesh before the next cloth step.
+    const bool write_mesh = !mikupan_hidden_game_tick || realtime_scene_flg || shared_wrist ||
                             cloth->p_num < 4 + chunks;
     if (cloth->pad && cloth->p_num >= 4 + chunks)
     {

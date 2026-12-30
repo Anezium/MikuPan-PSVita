@@ -34,6 +34,7 @@
 #include "mikupan/mikupan_utils.h"
 #include "mikupan/rendering/mikupan_renderer.h"
 #ifdef __vita__
+#include "ingame/event/ev_main.h"
 #include "mikupan/mikupan_config.h"
 #include "mikupan/rendering/mikupan_shader.h"
 #if defined(__ARM_NEON__) || defined(__ARM_NEON)
@@ -453,6 +454,12 @@ void InitEffectScr()
 void InitEffectScrEF()
 {
     overlap_passflg[1] = overlap_passflg[0];
+#ifdef __vita__
+    // Chained events can enter IG0E without an intervening gameplay pass.
+    // Scope to movie_on == 4 so the gameplay fade (movie_on == 2) keeps its overlap.
+    if (change_efbank == 0 && ev_wrk.movie_on == 4 && !realtime_scene_flg)
+        overlap_passflg[1] = 0;
+#endif
 
     overlap_passflg[0] = 0;
     
@@ -801,6 +808,10 @@ void CallBlur3(/* a0 4 */ int in, /* a1 5 */ int keep, /* a2 6 */ int out, /* a3
 
 void SubFocus(/* a0 4 */ int ef)
 {
+#ifdef __vita__
+    if (mikupan_hidden_game_tick)
+        return;
+#endif
 	/* 0x0(sp) */ SPRITE_DATA sd = {
         .g_GsTex0 = {
             .TBP0 = 0,
@@ -880,6 +891,11 @@ void SetFocus1(/* s0 16 */ EFFECT_CONT *ec)
 {
     if (ec->dat.uc8[2] == 0 || eff_focus.flow != 3)
     {
+#ifdef __vita__
+        // A per-frame FOD command expires even when timed focus owns the pass.
+        if (change_efbank == 0 && (ec->dat.uc8[1] & 1))
+            ResetEffects(ec);
+#endif
         return;
     }
     
@@ -3449,57 +3465,56 @@ void* CallNega(/* a0 4 */ int time)
     return CallNega2(0, time, 0);
 }
 
+static float overlap_position[3];
+static float overlap_alpha;
+
+static bool OverlapNeedsCapture(const float *position, bool previous_pass)
+{
+    if (!previous_pass)
+        return true;
+    if (overlap_alpha > 0.0f)
+        return false;
+    for (int i = 0; i < 3; ++i)
+    {
+        // The original test truncated the displacement before comparing.
+        if (fabsf(overlap_position[i] - position[i]) >= 129.0f)
+            return true;
+    }
+    return false;
+}
+
+#ifdef __vita__
+bool NextOverlapNeedsCapture(const float *position)
+{
+    // Called before IG0E shifts this tick's pass flag into slot 1.
+    return OverlapNeedsCapture(position, realtime_scene_flg && overlap_passflg[0]);
+}
+#endif
+
 void SetOverRap(/* s0 16 */ EFFECT_CONT *ec)
 {
-	/* sdata 35649c */ static float cx = 0.0f;
-	/* sdata 3564a0 */ static float cy = 0.0f;
-	/* sdata 3564a4 */ static float cz = 0.0f;
-	/* sdata 3564a8 */ static float alp = 0.0f;
-	/* f4 42 */ float x;
-	/* f2 40 */ float y;
-	/* f3 41 */ float z;
-	/* f0 38 */ float fn;
-	/* v1 3 */ int fl;
-	/* v1 3 */ int ret;
-	/* 0x0(sp) */ SPRITE_DATA sd;
-	/* 0x60(sp) */ DRAW_ENV de;
+    float &alp = overlap_alpha;
+    float fn;
+    SPRITE_DATA sd;
+    DRAW_ENV de;
 
     overlap_passflg[0] = 1;
-
-    x = camera.p[0];
-    y = camera.p[1];
-    z = camera.p[2];
-    
-    ret = 0;
-
-    fl = cx - camera.p[0];
-    if (__builtin_abs(fl) > 128.0f)
+    const bool capture = OverlapNeedsCapture(camera.p, overlap_passflg[1]);
+    memcpy(overlap_position, camera.p, sizeof(overlap_position));
+    if (capture)
     {
-        ret = 1;
-    }
-    else
-    {
-        fl = cy - camera.p[1];
-        if (__builtin_abs(fl) > 128.0f)
+#ifdef __vita__
+        // START can restore the gameplay camera between FOD and IG32.
+        // Never snapshot the old framebuffer if that looks like a cut.
+        if (mikupan_hidden_game_tick && change_efbank == 0)
         {
-            ret = 1;
+            overlap_passflg[0] = 0;
+            alp = 0.0f;
+            if (ec->dat.uc8[1] & 1)
+                ResetEffects(ec);
+            return;
         }
-        else
-        { 
-            fl = cz - camera.p[2];
-            if (__builtin_abs(fl) > 128.0f)
-            {
-                ret = 1;
-            }
-        }
-    }
-
-    cx = x;
-    cy = y;
-    cz = z;
-    
-    if ((ret && alp <= 0.0f) || overlap_passflg[0] != overlap_passflg[1])
-    {
+#endif
         if (!MikuPan_CapturePauseScreen(0x1a40))
         {
             LocalCopyLtoB2(1, (sys_wrk.count & 1) * 0x8c0);
@@ -3508,7 +3523,12 @@ void SetOverRap(/* s0 16 */ EFFECT_CONT *ec)
         alp = 128.0f;
     }
 
+#ifdef __vita__
+    // A hidden scene tick still consumes its one-shot slot and alpha step.
+    if (!mikupan_hidden_game_tick && 0.0f < alp)
+#else
     if (0.0f < alp)
+#endif
     {
         if (MikuPan_RenderPauseScreen(0x1a40, 0x80, 0x80, 0x80, (u_char)alp))
         {

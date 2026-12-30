@@ -81,6 +81,9 @@ void SceneAllMdlInit(SCENE_CTRL *sc);
 void SceneInitManMdl(SCN_ANM_MDL *sam, u_int *mot_addr, u_int *mim_addr, u_int mdl_id);
 void SceneInitOtherMdl(SCN_ANM_MDL *sam, u_int *pk2_mot_addr, u_int mdl_id);
 void SceneDraw(int scene_no);
+#ifdef __vita__
+bool SceneNeedsOverlapCapture();
+#endif
 void SceneRenewEnvironment(SCENE_CTRL *sc);
 void SceneMirrorMdlDraw();
 int SceneIsEnd();

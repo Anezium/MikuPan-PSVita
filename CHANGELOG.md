@@ -2,6 +2,26 @@
 
 All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) are documented here.
 
+## v2.3.0 (`APP_VER 02.30`)
+
+### Player highlights
+
+- **Real-time in-game cutscenes fixed at full 1.0× speed.** Previously, real-time 3D cutscenes (`ev_wrk.movie_on == 4`) dropped to half-speed slow motion because their `INGAME_STTS_DSP3D_OFF` flag excluded them from the full-speed frame scheduler. Both **30 FPS** and **60 FPS (Experimental)** modes now pace real-time cutscenes at full 60 simulation ticks/s, keeping animation, cross-fades, subtitles, and voice audio synchronized. Verified on retail PS Vita hardware (Prologue scenes `0020` and `0022`: locked `30.0 FPS` × `2.00 ticks/frame`, `4.317 s` measured subtitle duration vs `4.333 s` theoretical, `fs_backoff=0`, `work_avg = 10.7–12.0 ms`, `0` crashes).
+- **Simplified Chinese UI & in-game text (`Settings → Special → Simplified Chinese`).**
+  - Port menus (title, options, save/load, save point, data setup, mode select) switch immediately to Simplified Chinese (`zh-Hans.po`, AGPL-3.0, based on [kasumi-ko/MikuPan-SimplifiedChinese](https://github.com/kasumi-ko/MikuPan-SimplifiedChinese)) rendered with a subsetted SIL OFL 1.1 CJK fallback font (`LXGW WenKai Medium`).
+  - In-game dialogue, documents, item names/descriptions, pause/inventory/map screens, control-strip captions, aligned Yes/No choice boxes (`是` / `不是`), and puzzle prompts display in Simplified Chinese via `ChineseText.bin` (**零zero[简][汉化测试版][非高汉化团]** `SLPS-25074` 20×20 Hanzi fan translation) after restarting. Voices and timed cutscene subtitles stay unchanged; enabling Simplified Chinese automatically turns off Japanese Text and vice versa.
+- **Automatic first-launch `ChineseText.bin` delivery (`02.30` release VPK).** The single `v2.3.0` release VPK (`Project-Zero-EU-25th.vpk`) embeds `ChineseText.bin` (`642 943` bytes, compressed inside `eboot.bin`) and atomically installs + SHA-256 verifies it to `ux0:data/MikuPan/ChineseText.bin` on first launch if absent, without touching existing files or enabling Chinese automatically. Players updating via the in-game auto-updater receive it automatically; future releases (`02.31+`) retire the embedded installer while preserving the installed file. `VitaDataKit-EU-v2.3.0.zip` also adds `make_chinese_text.py` and `--chinese` / `--chinese-text-only` options.
+
+### Technical details
+
+- **Cutscene scheduler & hidden-tick fidelity.** `MikuPan_FullSpeedEligible()` now covers `ev_wrk.movie_on == 4` and preserves gameplay fades (`movie_on == 1/2`) until `DSP3D_OFF`; a dedicated pacing key (`0x100`) isolates cutscene adaptive/backoff state from gameplay rooms and disables 30 FPS single-tick backoff during voiced cutscenes. Hidden ticks skip redundant geometry, lighting, mirror, shadow, and fallen-leaf draws while preserving FOD progression, cloth/MIME mirror pose state, texture clocks, and subtitle timing. Added `FOD_EFF_CROSS_FADE` capture prediction so `SetOverRap` always snapshots a rendered frame without losing adaptive debt, fixed duplicate EU `SceneIsEnd()` teardown, and added `tools/test_vita_cutscene.py` to CI.
+- **Chinese engine & 102-file OTA preservation.** Added `PZCNTX01` pack support (`mikupan_japanese_text.{h,cpp}`), `0xF0..0xF4` 20×20 Hanzi rendering (`message.cpp`), `PutChineseChoiceMessageYW` cursor centering across pause, item, camera, album, and save-point menus, and `tools/make_chinese_text.py`. On Vita, `zh-Hans.po` and `LXGWWenKai-Medium-Subset.ttf` are zlib-9 embedded in `eboot.bin` (`vita_embedded_chinese.cpp`), and `MIKUPAN_RW_PIN` is bumped to `0x819C0000` (`~350 KiB` VELF RX→RW headroom with the `02.30` seed), preserving the exact 102-entry VPK allowlist required by `v1.1.0`/`v1.1.1` auto-updaters. Added `tools/test_chinese_text.py` (including TTF `cmap` coverage and embedded zlib roundtrip) and `tools/test_vita_chinese_seed.py` to CI.
+
+### Upgrade notes
+
+- **Updating from `v1.1.0`–`v2.2.0`:** Update directly from the title screen with the in-game auto-updater. Launch once so `ChineseText.bin` is installed automatically to `ux0:data/MikuPan/ChineseText.bin`; saves, albums, settings, Xbox costumes, and `JapaneseText.bin` stay untouched. To use Simplified Chinese, enable **Settings → Special → Simplified Chinese**, leave Settings, and restart.
+- **Updating from `v1.00 Beta`:** Install `Project-Zero-EU-25th.vpk` once over your existing `PZEROEU01` bubble with VitaShell.
+
 ## v2.2.0 (`APP_VER 02.20`)
 
 ### Player highlights

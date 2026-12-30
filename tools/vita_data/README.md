@@ -45,7 +45,7 @@ py -3 pack_data.py MikuPan --text-only --out Data-JP-Text.zip
 
 ### Textes chinois simplifié en option
 
-Pour jouer avec la traduction chinoise simplifiée (disque **SLPS-25074** patché par 非高汉化团), tu peux ajouter `--chinese` à `prepare_data.py` ou extraire uniquement `ChineseText.bin` :
+Pour jouer avec la traduction chinoise simplifiée (**零zero[简][汉化测试版][非高汉化团]**, disque **SLPS-25074** patché par 非高汉化团), tu peux ajouter `--chinese` à `prepare_data.py` ou extraire uniquement `ChineseText.bin` :
 
 ```sh
 py -3 make_chinese_text.py "Zero (CN).iso" --out MikuPan
@@ -140,7 +140,7 @@ py -3 pack_data.py MikuPan --text-only --out Data-JP-Text.zip
 
 ### Optional Simplified Chinese text
 
-To play with the Simplified Chinese translation (Feigao-patched **SLPS-25074** disc), pass `--chinese` to `prepare_data.py` or build `ChineseText.bin` standalone:
+To play with the Simplified Chinese translation (**零zero[简][汉化测试版][非高汉化团]**, Feigao-patched **SLPS-25074** disc), pass `--chinese` to `prepare_data.py` or build `ChineseText.bin` standalone:
 
 ```sh
 py -3 make_chinese_text.py "Zero (CN).iso" --out MikuPan

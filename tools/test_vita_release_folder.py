@@ -9,7 +9,13 @@ import subprocess
 import sys
 import tempfile
 
-from audit_vita_release import EU_ASSET, EU_VERSION, TEXT_INSTALLER_VERSIONS, release_vpk
+from audit_vita_release import (
+    CHINESE_TEXT_INSTALLER_VERSIONS,
+    EU_ASSET,
+    EU_VERSION,
+    TEXT_INSTALLER_VERSIONS,
+    release_vpk,
+)
 
 
 def run(root, folder, *options, expected=0, message=None):
@@ -37,8 +43,11 @@ def main():
                         help="optional EU 01.21–01.23 VPK with embedded Japanese text installer")
     args = parser.parse_args()
     expect_embedded = EU_VERSION in TEXT_INSTALLER_VERSIONS
+    expect_chinese = EU_VERSION in CHINESE_TEXT_INSTALLER_VERSIONS
     shipped = run(args.root, args.release)
-    assert bool(shipped["embedded_japanese_text"]) is expect_embedded and not shipped["private_qa"]
+    assert bool(shipped["embedded_japanese_text"]) is expect_embedded
+    assert bool(shipped["embedded_chinese_text"]) is expect_chinese
+    assert not shipped["private_qa"]
     with tempfile.TemporaryDirectory() as td:
         folder = Path(td)
         target = folder / EU_ASSET
@@ -61,6 +70,11 @@ def main():
         else:
             run(args.root, folder, "--version", "01.21", expected=1,
                 message="expected exactly one verified")
+        if expect_chinese:
+            run(args.root, folder, "--version", "02.31", expected=1, message="unexpected embedded Chinese")
+        else:
+            run(args.root, folder, "--version", "02.30", expected=1,
+                message="expected exactly one verified Chinese")
         if args.transition:
             shutil.copyfile(args.transition, target)
             run(args.root, folder, expected=1, message="unexpected embedded")

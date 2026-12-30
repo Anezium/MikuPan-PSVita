@@ -81,6 +81,7 @@ jobs:
             tools/test_vita_grid.py \
             tools/test_vita_items.py \
             tools/test_vita_japanese_seed.py \
+            tools/test_vita_chinese_seed.py \
             tools/test_vita_livearea.py \
             tools/test_vita_mesh_shaders.py \
             tools/test_vita_opt60_fx.py \

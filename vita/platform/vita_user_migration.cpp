@@ -1,10 +1,15 @@
 #include "vita_diag.h"
 
-#ifdef MIKUPAN_INSTALL_JAPANESE_TEXT
+#if defined(MIKUPAN_INSTALL_JAPANESE_TEXT) || defined(MIKUPAN_INSTALL_CHINESE_TEXT)
 #include "mikupan/mikupan_japanese_text.h"
 #include <zlib.h>
 #include <utility>
+#endif
+#ifdef MIKUPAN_INSTALL_JAPANESE_TEXT
 #include "private_japanese_text.inc"
+#endif
+#ifdef MIKUPAN_INSTALL_CHINESE_TEXT
+#include "private_chinese_text.inc"
 #endif
 
 #include <algorithm>
@@ -405,6 +410,57 @@ void MikuPan_VitaInstallJapaneseText(const char *root)
     catch (const std::exception &error)
     {
         MikuPan_DiagLog("[migration] Japanese text installation deferred: %s", error.what());
+    }
+}
+#endif
+
+#ifdef MIKUPAN_INSTALL_CHINESE_TEXT
+// Only EU transition builds contain this code. Always prefer a file
+// already installed by the player, a data pack or the legacy migration.
+void MikuPan_VitaInstallChineseText(const char *root)
+{
+    namespace jp = MIKUPAN_NAMESPACE::JapaneseText;
+    try
+    {
+        if (!fs::is_directory(EntryStatus(root)))
+            throw std::runtime_error("game data folder unavailable");
+        const auto destination = fs::path(root) / jp::ChineseFilename;
+        if (EntryStatus(destination).type() != fs::file_type::not_found)
+            return;
+
+        std::vector<uint8_t> bytes(jp::ChinesePackSize);
+        uLongf length = bytes.size();
+        if (uncompress(bytes.data(), &length, kChineseSeed + kChineseSeedOffset,
+                       sizeof(kChineseSeed) - kChineseSeedOffset) != Z_OK || length != bytes.size())
+            throw std::runtime_error("could not unpack Chinese text");
+
+        StageDirectory stage(root);
+        const auto staged = stage.NewEntry();
+        std::ofstream output(staged, std::ios::binary);
+        output.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        output.close();
+        if (!output.good())
+            throw std::runtime_error("could not write Chinese text");
+        SyncDestination();
+
+        // Validate the actual readback with the same digest and format check
+        // that the game uses. A partial file must never reach the data path.
+        std::ifstream input(staged, std::ios::binary);
+        input.read(reinterpret_cast<char *>(bytes.data()), bytes.size());
+        if (!input || input.peek() != std::char_traits<char>::eof() || input.bad() ||
+            !jp::Pack{}.LoadChinese(std::move(bytes)))
+            throw std::runtime_error("Chinese text readback failed");
+        input.close();
+        if (EntryStatus(destination).type() != fs::file_type::not_found)
+            return;
+        if (!TryRename(staged, destination))
+            throw std::runtime_error("could not install Chinese text");
+        SyncDestination();
+        MikuPan_DiagLog("[migration] installed verified ChineseText.bin");
+    }
+    catch (const std::exception &error)
+    {
+        MikuPan_DiagLog("[migration] Chinese text installation deferred: %s", error.what());
     }
 }
 #endif

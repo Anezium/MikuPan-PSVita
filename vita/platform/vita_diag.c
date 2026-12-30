@@ -607,6 +607,9 @@ void MikuPan_DiagInit(void)
 #ifdef MIKUPAN_INSTALL_JAPANESE_TEXT
     MikuPan_VitaInstallJapaneseText(kVitaRoot);
 #endif
+#ifdef MIKUPAN_INSTALL_CHINESE_TEXT
+    MikuPan_VitaInstallChineseText(kVitaRoot);
+#endif
     sceIoMkdir(MIKUPAN_VITA_DATA_ROOT "/config", 0777);
     sceIoMkdir(MIKUPAN_VITA_DATA_ROOT "/game", 0777);
 

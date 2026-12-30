@@ -38,6 +38,9 @@ void MikuPan_VitaMigrateUserData(const char *old_root, const char *new_root);
 #ifdef MIKUPAN_INSTALL_JAPANESE_TEXT
 void MikuPan_VitaInstallJapaneseText(const char *root);
 #endif
+#ifdef MIKUPAN_INSTALL_CHINESE_TEXT
+void MikuPan_VitaInstallChineseText(const char *root);
+#endif
 void MikuPan_DiagShutdown(void);
 void MikuPan_DiagMarker(const char *marker);
 void MikuPan_DiagLog(const char *fmt, ...);

@@ -85,6 +85,25 @@ transition can copy the file from the data kit or its text-only ZIP.
 Run `ZERO_JP_PACK=/path/to/JapaneseText.bin python3 -B tools/test_vita_japanese_seed.py`
 to include the complete installation and persistence test on the host.
 
+## Simplified Chinese text in the `02.30` EU transition release
+
+The same temporary out-of-tree seed mechanism can deliver `ChineseText.bin`
+on first launch for the `02.30` (`v2.3.0`) EU release while keeping the source
+repository free of disc text and preserving the exact 102-entry VPK inventory:
+
+```sh
+python3 -B tools/make_chinese_text.py "Zero_Feigao_CN.iso" --out ../MikuPan
+MIKUPAN_VITA_CN_SEED="$PWD/../MikuPan/ChineseText.bin" bash tools/build-vita-release.sh EU ../build-vita-cn-transition
+python3 -B tools/audit_vita_release.py --root . --eu ../build-vita-cn-transition --with-chinese-text
+```
+
+The installer verifies the unpacked readback via `Pack::LoadChinese`, leaves
+any existing `ux0:data/MikuPan/ChineseText.bin` untouched, and never enables
+Simplified Chinese automatically. Unset `MIKUPAN_VITA_CN_SEED` to omit the
+installer; from `02.31` CMake refuses the option. Run
+`ZERO_CN_PACK=/path/to/ChineseText.bin python3 -B tools/test_vita_chinese_seed.py`
+for the full host install/persistence test.
+
 ## Check the Japanese audio and movie selection
 
 On a host with SDL3 development files, run the undub test to exercise the

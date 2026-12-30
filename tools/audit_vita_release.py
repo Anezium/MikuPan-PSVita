@@ -63,6 +63,7 @@ MAX_BYTES = 64 * 1024 * 1024
 EU_ASSET = "Project-Zero-EU-25th.vpk"
 EU_VERSION = "02.20"
 TEXT_INSTALLER_VERSIONS = {"01.21", "01.22", "01.23"}
+CHINESE_TEXT_INSTALLER_VERSIONS = {"02.30"}
 
 
 def allowed():
@@ -230,7 +231,9 @@ def jp_windows(root):
     return b"".join(struct.pack("<II", int(a), int(b)) for a, b in cues)
 
 
-def inspect(path, root, version, previous, private_qa=False, with_japanese_text=False):
+def inspect(path, root, version, previous, private_qa=False,
+            with_japanese_text=False, with_chinese_text=False):
+    import embed_chinese_text as cn_seed
     import embed_japanese_text as seed
     path = vpk_path(path)
     errors = []
@@ -270,6 +273,7 @@ def inspect(path, root, version, previous, private_qa=False, with_japanese_text=
                 missing = dict(embedded_shaders(root))
                 missing_cn = {rel: comp for rel, comp, _ in embedded_chinese_ui(root)}
                 seeds = 0
+                cn_seeds = 0
                 for i, body in linked_segments(payload):
                     if seed.MARKER in body:
                         seeds += body.count(seed.MARKER)
@@ -277,6 +281,12 @@ def inspect(path, root, version, previous, private_qa=False, with_japanese_text=
                         data = decoder.decompress(body.split(seed.MARKER, 1)[1], seed.SIZE + 1)
                         if not decoder.eof or not seed.verified(data):
                             errors.append("invalid embedded Japanese text")
+                    if cn_seed.MARKER in body:
+                        cn_seeds += body.count(cn_seed.MARKER)
+                        decoder = zlib.decompressobj()
+                        data = decoder.decompress(body.split(cn_seed.MARKER, 1)[1], cn_seed.SIZE + 1)
+                        if not decoder.eof or not cn_seed.verified(data):
+                            errors.append("invalid embedded Chinese text")
                     missing = {n: data for n, data in missing.items() if data not in body}
                     missing_cn = {n: data for n, data in missing_cn.items() if data not in body}
                     found = path_hits(body)
@@ -294,6 +304,10 @@ def inspect(path, root, version, previous, private_qa=False, with_japanese_text=
                 if seeds != int(with_japanese_text):
                     errors.append("expected exactly one verified Japanese text payload" if with_japanese_text
                                   else "unexpected embedded Japanese text")
+                result["embedded_chinese_text"] = cn_seeds == 1
+                if cn_seeds != int(with_chinese_text):
+                    errors.append("expected exactly one verified Chinese text payload" if with_chinese_text
+                                  else "unexpected embedded Chinese text")
                 if "japanese_subtitle_windows" not in result:
                     errors.append("JP subtitle timings missing or stale in EU executable")
                 if not has_experimental:
@@ -331,16 +345,21 @@ def main():
     parser.add_argument("--private-qa", action="store_true",
                         help="require the private playtest controls in an EU test VPK")
     parser.add_argument("--with-japanese-text", "--private-japanese-text", action="store_true",
-                        help="require and verify the EU text installer in an individual build")
+                        help="require and verify the EU Japanese text installer in an individual build")
+    parser.add_argument("--with-chinese-text", "--private-chinese-text", action="store_true",
+                        help="require and verify the EU Chinese text installer in an individual build")
     parser.add_argument("--release-dir", type=Path,
                         help="audit the only EU release VPK and enforce the installer policy for its version")
     args = parser.parse_args()
     if args.release_dir is not None:
-        if (args.eu or args.private_qa or args.with_japanese_text or args.update_list
-                or args.list_embedded_shaders or args.embed_shaders or args.embed_chinese_ui):
+        if (args.eu or args.private_qa or args.with_japanese_text or args.with_chinese_text
+                or args.update_list or args.list_embedded_shaders or args.embed_shaders
+                or args.embed_chinese_ui):
             parser.error("--release-dir requires a standalone EU release audit")
         args.eu = release_vpk(args.release_dir)
-        args.with_japanese_text = (args.version or EU_VERSION) in TEXT_INSTALLER_VERSIONS
+        target_version = args.version or EU_VERSION
+        args.with_japanese_text = target_version in TEXT_INSTALLER_VERSIONS
+        args.with_chinese_text = target_version in CHINESE_TEXT_INSTALLER_VERSIONS
     if args.list_embedded_shaders:
         print(";".join(name + ".gxp" for name in EMBEDDED_SHADERS))
         return 0
@@ -362,7 +381,7 @@ def main():
             fields = parse_sfo(pkg.read(SFO))
         older.append({"file": path.name, "title_id": fields["TITLE_ID"], "app_ver": fields["APP_VER"]})
     package = inspect(args.eu, args.root, args.version or EU_VERSION, older,
-                      args.private_qa, args.with_japanese_text)
+                      args.private_qa, args.with_japanese_text, args.with_chinese_text)
     print(json.dumps({"packages": {"EU": package}}, sort_keys=True, indent=2))
     return int(bool(package["errors"]))
 

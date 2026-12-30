@@ -55,7 +55,7 @@ option(MIKUPAN_VITA_QA "Private playthrough aids and a separate test memory card
 set(MIKUPAN_SANITIZE "" CACHE STRING "Host sanitizers, e.g. address,undefined")
 set(FFV_DEPS_DIR "$ENV{HOME}/vita-j0/fatal-frame/deps" CACHE PATH "Out-of-tree pinned dependency cache")
 set(MIKUPAN_VITA_LIVEAREA_DIR "$ENV{HOME}/vita-j0/fatal-frame/livearea" CACHE PATH "Out-of-tree LiveArea art, under eu/")
-set(MIKUPAN_RW_PIN "0x81980000" CACHE STRING "Explicit .init_array start address for Vita ELF (RX end + >=256 KiB)")
+set(MIKUPAN_RW_PIN "0x819C0000" CACHE STRING "Explicit .init_array start address for Vita ELF (RX end + >=256 KiB)")
 
 if(NOT MIKUPAN_REGION STREQUAL "EU")
     message(FATAL_ERROR "Project Zero EU only: MIKUPAN_REGION must be EU, got '${MIKUPAN_REGION}'")
@@ -577,6 +577,7 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
     set_property(SOURCE "${UPSTREAM_ROOT}/src/mikupan/ui/mikupan_rml_title.cpp"
                  APPEND PROPERTY COMPILE_DEFINITIONS MIKUPAN_VITA_PORT_VERSION="${_port_version}")
     include(install_japanese_text.cmake)
+    include(install_chinese_text.cmake)
     set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
 
     set(_vpk_extra_files "")

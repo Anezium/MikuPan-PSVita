@@ -54,7 +54,7 @@ def movie_table(tmp):
     return japanese
 
 
-def compile_test(tmp):
+def compile_test(tmp, compact=False):
     for header in ("mikupan/io/mikupan_file.h", "mikupan/mikupan_config.h",
                    "mikupan/ui/mikupan_ui.h", "os/eeiop/cdvd/eecdvd.h"):
         write(tmp / header, "#pragma once\n")
@@ -66,11 +66,20 @@ def compile_test(tmp):
     sanitize = os.environ.get("MIKUPAN_SANITIZE")
     if sanitize:
         flags += ["-fsanitize=" + sanitize, "-fno-sanitize-recover=all"]
+    if compact:
+        pack = (SRC / "mikupan/rendering/mikupan_baked_texture.cpp").read_text(encoding="utf-8")
+        # Build the actual pack validator without the renderer or baker.
+        types = pack[pack.index("#ifdef MIKUPAN_COMPACT_DATA\nstruct PackStream"):
+                     pack.index("std::unique_ptr<Pack> g_pack;")]
+        loader = pack[pack.index("const char* PackFileName()"):pack.index("/// First-launch bake")]
+        write(tmp / "pack_loader.inc", types + loader)
+        flags += ["-DMIKUPAN_COMPACT_DATA", str(SRC / "mikupan/io/mikupan_compact.cpp")]
     binary = tmp / "test-undub"
     subprocess.run([os.environ.get("CXX", "c++"), *flags,
                     str(TOOLS / "test_vita_undub.cpp"),
                     str(SRC / "mikupan/io/mikupan_disc_image.cpp"),
-                    *sdl_flags(), "-o", str(binary)], check=True)
+                    *sdl_flags(), *(["-lzstd", "-lz"] if compact else []),
+                    "-o", str(binary)], check=True)
     return binary
 
 

@@ -15,6 +15,10 @@
 #include <string>
 #include <vector>
 
+#ifdef MIKUPAN_COMPACT_DATA
+#include "mikupan/io/mikupan_compact.h"
+#include "mikupan/bake/mikupan_bake_format.h"
+#endif
 #include "mikupan/io/mikupan_undub.h"
 #include "mikupan/io/mikupan_undub_data.h"
 
@@ -31,6 +35,10 @@ std::string MikuPan_GetGameDataPath(const char *file)
 
 SDL_IOStream *MikuPan_OpenStream(const char *path)
 {
+#ifdef MIKUPAN_COMPACT_DATA
+    if (MikuPanCompact::IsArchive(path))
+        return MikuPanCompact::OpenArchive(path);
+#endif
     return SDL_IOFromFile(path, "rb");
 }
 
@@ -152,6 +160,10 @@ static void checkMovies()
     assert(selected.size() == 40 && jp == 80 && eu == 10);
 }
 
+#ifdef MIKUPAN_COMPACT_DATA
+#include "test_vita_pack_probes.h"
+#endif
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -161,6 +173,24 @@ int main(int argc, char **argv)
         std::ifstream in("selection", std::ios::binary);
         assert(in.read(reinterpret_cast<char *>(&mikupan_configuration), sizeof(Selection)));
     }
+#ifdef MIKUPAN_COMPACT_DATA
+    if (mode == "mixed")
+    {
+        mikupan_configuration.undub_enabled = 1;
+        MikuPan_Undub_Activate();
+        assert(MikuPan_Undub_IsActive());
+        checkArchive();
+        return 0;
+    }
+    if (mode == "probe-jp" || mode == "probe-eu")
+    {
+        mikupan_configuration.undub_enabled = mode == "probe-jp";
+        MikuPan_Undub_Activate();
+        assert(MikuPan_Undub_IsActive() == (mode == "probe-jp"));
+        checkProbes();
+        return 0;
+    }
+#endif
     MikuPan_Undub_Activate();
     if (mode == "missing")
     {

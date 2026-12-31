@@ -4,7 +4,10 @@
 #include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_stdinc.h>
 #include <algorithm>
+#include <bitset>
+#include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <memory>
 #include <new>
 #include <zlib.h>
@@ -53,6 +56,8 @@ uint32_t Checksum(const void* data, size_t size, uint32_t seed = 0)
     return crc32(seed, static_cast<const Bytef*>(data), size);
 }
 
+SDL_IOStream* Open(const char* path, bool texture, const char* base_path, PackHeader* identity = nullptr);
+
 struct Decoder
 {
     struct Slot
@@ -62,6 +67,7 @@ struct Decoder
         uint8_t bytes[kChunk];
     };
     Slot cache[8];
+    std::bitset<65536> reported;
     uint64_t age = 0;
     uint8_t input[kChunk];
     uint8_t palette[2 + 256 * 4 + kChunk / 4];
@@ -76,6 +82,9 @@ struct Reader
     Header h{};
     std::unique_ptr<Record[]> table;
     std::unique_ptr<Decoder> decoder;
+    std::string path;
+    std::mutex mutex;
+    bool failed = false;
     Sint64 position = 0;
 
     uint32_t Length(uint32_t i) const
@@ -83,10 +92,10 @@ struct Reader
         return (i + 1 == h.count ? h.logical : table[i + 1].start) - table[i].start;
     }
 
-    bool Init(bool texture, const char* base_path, uint32_t physical)
+    bool InitHeader(bool texture, const char* base_path, uint32_t physical)
     {
         const uint32_t prefix = texture ? sizeof(pack) : 0;
-        if (!ReadAt(file.get(), prefix, &h, sizeof(h)) ||
+        if ((texture && !ReadAt(file.get(), prefix, &h, sizeof(h))) ||
             std::memcmp(h.magic, texture ? "MPTXIDX5" : "MPBDZSTD", 8) ||
             h.version != 1 || h.limit != kChunk || !h.count || h.count > 65536 ||
             h.logical <= prefix || h.logical > 0x80000000u || h.physical != physical ||
@@ -94,25 +103,59 @@ struct Reader
             Checksum(&h, offsetof(Header, header_crc), Checksum(&pack, prefix)) != h.header_crc)
             return false;
 
+        if (prefix + sizeof(h) + h.count * sizeof(Record) + h.pad > physical) return false;
+        if (texture)
+        {
+            pack.version = kPackVersion;
+            pack.pack_size = h.logical;
+        }
         if (h.base_size)
         {
             if (!texture || !base_path) return false;
-            base.reset(OpenTexture(base_path));
+            // Take the reconstructed v4 identity directly. Reading even one
+            // logical byte here would force the base index and decoder in.
             PackHeader identity;
-            if (!base || SDL_GetIOSize(base.get()) != h.base_size ||
-                !ReadAt(base.get(), 0, &identity, sizeof(identity)) ||
+            base.reset(Open(base_path, true, nullptr, &identity));
+            if (!base || identity.pack_size != h.base_size ||
                 Checksum(&identity, sizeof(identity)) != h.base_crc)
+            {
+                std::fprintf(stderr, "%s: invalid texture base %s\n", path.c_str(), base_path);
                 return false;
+            }
         }
         else if (h.base_crc) return false;
+        return true;
+    }
 
+    bool FailIndex(const char* reason, uint32_t id = UINT32_MAX)
+    {
+        failed = true;
+        if (id == UINT32_MAX)
+            std::fprintf(stderr, "%s: compact index: %s\n", path.c_str(), reason);
+        else
+            std::fprintf(stderr, "%s: record %u codec %u: %s\n", path.c_str(), id, table[id].codec, reason);
+        table.reset();
+        decoder.reset();
+        return false;
+    }
+
+    // Only Read calls this, under the cursor lock. A rejected index stays
+    // failed for the stream lifetime, including after seek/retry.
+    bool InitIndex()
+    {
+        if (failed) return false;
+        if (decoder) return true;
+        const bool texture = pack.version == kPackVersion;
+        const uint32_t prefix = texture ? sizeof(pack) : 0;
+        const uint32_t physical = h.physical;
         const uint32_t bytes = h.count * sizeof(Record);
         const uint32_t payload = prefix + sizeof(h) + bytes;
-        if (payload + h.pad > physical) return false;
         table.reset(new (std::nothrow) Record[h.count]);
-        if (!table || !ReadAt(file.get(), prefix + sizeof(h), table.get(), bytes) ||
-            Checksum(table.get(), bytes) != h.table_crc || table[0].start != prefix)
-            return false;
+        if (!table) return FailIndex("allocation failed");
+        if (!ReadAt(file.get(), prefix + sizeof(h), table.get(), bytes))
+            return FailIndex("short read");
+        if (Checksum(table.get(), bytes) != h.table_crc) return FailIndex("CRC mismatch");
+        if (table[0].start != prefix) return FailIndex("invalid first offset", 0);
 
         uint32_t end = payload;
         for (uint32_t i = 0; i < h.count; ++i)
@@ -121,16 +164,16 @@ struct Reader
             const uint32_t n = Length(i);
             if (r.start >= h.logical || !n || n > kChunk ||
                 (!texture && (n % 2048 || r.codec > Zstd)) || r.codec > Delta)
-                return false;
+                return FailIndex("invalid length or codec", i);
             if (r.codec == Base || r.codec == Delta)
             {
                 if (!base || r.reference < sizeof(pack) ||
-                    uint64_t(r.reference) + n > h.base_size) return false;
+                    uint64_t(r.reference) + n > h.base_size) return FailIndex("invalid base reference", i);
             }
-            else if (r.reference) return false;
+            else if (r.reference) return FailIndex("unexpected reference", i);
             if (r.codec == Zero || r.codec == Base)
             {
-                if (r.offset || r.stored) return false;
+                if (r.offset || r.stored) return FailIndex("unexpected payload", i);
                 continue;
             }
             // A tiny P8 image may need more bytes for its frame and
@@ -140,54 +183,52 @@ struct Reader
                 ((r.codec == Zstd || r.codec == Delta) && r.stored >= n) ||
                 (r.codec == Palette && n % 4) ||
                 uint64_t(r.offset) + r.stored > physical - h.pad)
-                return false;
+                return FailIndex("invalid payload bounds", i);
             if (r.offset == end) end += r.stored;
-            else if (r.offset + r.stored > end) return false;
+            else if (r.offset + r.stored > end) return FailIndex("partial overlap", i);
         }
-        if (end != physical - h.pad) return false;
-        if (texture)
-        {
-            pack.version = kPackVersion;
-            pack.pack_size = h.logical;
-        }
+        if (end != physical - h.pad) return FailIndex("invalid payload end");
         decoder.reset(new (std::nothrow) Decoder);
-        return decoder && decoder->context;
+        if (!decoder || !decoder->context) return FailIndex("decoder allocation failed");
+        return true;
     }
 
-    bool Decode(const Record& r, uint8_t* dst, uint32_t size)
+    const char* Decode(const Record& r, uint8_t* dst, uint32_t size)
     {
         auto& d = *decoder;
         if (r.codec == Zero)
         {
             std::memset(dst, 0, size);
-            return true;
+            return nullptr;
         }
-        if (r.codec == Base) return ReadAt(base.get(), r.reference, dst, size);
-        if (r.codec == Raw) return ReadAt(file.get(), r.offset, dst, size);
-        if (!ReadAt(file.get(), r.offset, d.input, r.stored)) return false;
+        if (r.codec == Base) return ReadAt(base.get(), r.reference, dst, size) ? nullptr : "base read failed";
+        if (r.codec == Raw) return ReadAt(file.get(), r.offset, dst, size) ? nullptr : "short read";
+        if (!ReadAt(file.get(), r.offset, d.input, r.stored)) return "short read";
         if (r.codec == Palette)
         {
             const size_t got = ZSTD_decompressDCtx(d.context.get(), d.palette,
                                                    sizeof(d.palette), d.input, r.stored);
-            if (ZSTD_isError(got) || got < 2) return false;
+            if (ZSTD_isError(got)) return ZSTD_getErrorName(got);
+            if (got < 2) return "short Zstd palette";
             const unsigned count = d.palette[0] | (unsigned(d.palette[1]) << 8);
-            if (!count || count > 256 || got != 2 + count * 4 + size / 4) return false;
+            if (!count || count > 256 || got != 2 + count * 4 + size / 4) return "invalid palette length";
             const auto* indices = d.palette + 2 + count * 4;
             for (unsigned j = 0; j < size / 4; ++j)
             {
-                if (indices[j] >= count) return false;
+                if (indices[j] >= count) return "invalid palette index";
                 std::memcpy(dst + j * 4, d.palette + 2 + indices[j] * 4, 4);
             }
-            return true;
+            return nullptr;
         }
-        if (ZSTD_decompressDCtx(d.context.get(), dst, size, d.input, r.stored) != size)
-            return false;
+        const auto got = ZSTD_decompressDCtx(d.context.get(), dst, size, d.input, r.stored);
+        if (ZSTD_isError(got)) return ZSTD_getErrorName(got);
+        if (got != size) return "Zstd size mismatch";
         if (r.codec == Delta)
         {
-            if (!ReadAt(base.get(), r.reference, d.input, size)) return false;
+            if (!ReadAt(base.get(), r.reference, d.input, size)) return "base read failed";
             for (unsigned j = 0; j < size; ++j) dst[j] ^= d.input[j];
         }
-        return true;
+        return nullptr;
     }
 
     const uint8_t* Load(uint32_t id)
@@ -205,8 +246,17 @@ struct Reader
         slot->id = UINT32_MAX;
         const Record& r = table[id];
         const uint32_t n = Length(id);
-        if (!Decode(r, slot->bytes, n) || Checksum(slot->bytes, n) != r.checksum)
+        const char* error = Decode(r, slot->bytes, n);
+        if (!error && Checksum(slot->bytes, n) != r.checksum) error = "CRC mismatch";
+        if (error)
+        {
+            if (!decoder->reported[id])
+            {
+                decoder->reported[id] = true;
+                std::fprintf(stderr, "%s: chunk %u codec %u: %s\n", path.c_str(), id, r.codec, error);
+            }
             return nullptr;
+        }
         slot->id = id;
         slot->age = ++decoder->age;
         return slot->bytes;
@@ -221,6 +271,7 @@ Sint64 SDLCALL Size(void* ctx)
 Sint64 SDLCALL Seek(void* ctx, Sint64 offset, SDL_IOWhence whence)
 {
     auto& r = *static_cast<Reader*>(ctx);
+    std::lock_guard<std::mutex> lock(r.mutex);
     Sint64 start = 0;
     if (whence == SDL_IO_SEEK_CUR) start = r.position;
     else if (whence == SDL_IO_SEEK_END) start = r.h.logical;
@@ -232,6 +283,12 @@ Sint64 SDLCALL Seek(void* ctx, Sint64 offset, SDL_IOWhence whence)
 size_t SDLCALL Read(void* ctx, void* dst, size_t size, SDL_IOStatus* status)
 {
     auto& r = *static_cast<Reader*>(ctx);
+    std::lock_guard<std::mutex> lock(r.mutex);
+    if (size && r.position < r.h.logical && !r.InitIndex())
+    {
+        *status = SDL_IO_STATUS_ERROR;
+        return 0;
+    }
     size_t done = 0;
     while (done < size && r.position < r.h.logical)
     {
@@ -274,7 +331,7 @@ bool SDLCALL Close(void* ctx)
     return true;
 }
 
-SDL_IOStream* Open(const char* path, bool texture, const char* base_path)
+SDL_IOStream* Open(const char* path, bool texture, const char* base_path, PackHeader* identity)
 {
     std::unique_ptr<Reader> r(new (std::nothrow) Reader);
     if (!r || !path || !*path) return nullptr;
@@ -294,17 +351,21 @@ SDL_IOStream* Open(const char* path, bool texture, const char* base_path)
     }
     else
     {
-        char magic[8];
-        if (!ReadAt(r->file.get(), 0, magic, sizeof(magic))) return nullptr;
-        legacy = std::memcmp(magic, "MPBDZSTD", 8) != 0;
+        if (!ReadAt(r->file.get(), 0, &r->h, sizeof(r->h))) return nullptr;
+        legacy = std::memcmp(r->h.magic, "MPBDZSTD", 8) != 0;
         if (legacy && size % 2048) return nullptr;
     }
+    if (!legacy)
+    {
+        r->path = path;
+        if (!r->InitHeader(texture, base_path, size)) return nullptr;
+    }
+    if (identity) *identity = r->pack;
     if (legacy)
     {
         if (SDL_SeekIO(r->file.get(), 0, SDL_IO_SEEK_SET) != 0) return nullptr;
         return r->file.release();
     }
-    if (!r->Init(texture, base_path, size)) return nullptr;
     SDL_IOStreamInterface iface;
     SDL_INIT_INTERFACE(&iface);
     iface.size = Size;

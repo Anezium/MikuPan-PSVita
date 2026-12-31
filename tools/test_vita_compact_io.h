@@ -11,6 +11,7 @@
 
 static std::atomic<uint32_t> epoch, opens;
 static std::atomic<bool> retry, truncated;
+static std::atomic<uint64_t> bytesRead;
 extern "C" uint32_t MikuPan_PowerGetResumeEpoch() { return epoch; }
 extern "C" void MikuPan_DiagLog(const char*, ...) {}
 using SceUID = int;
@@ -33,7 +34,9 @@ static int sceIoGetstatByFd(int fd, SceIoStat* st)
 static int sceIoPread(int fd, void* ptr, SceSize n, SceOff pos)
 {
     if (retry.exchange(false)) return -1;
-    return pread(fd, ptr, epoch ? std::min(n, 997u) : n, pos);
+    const auto got = pread(fd, ptr, epoch ? std::min(n, 997u) : n, pos);
+    if (got > 0) bytesRead += got;
+    return got;
 }
 #define __vita__ 1
 #include "../vita/platform/io_stream.cpp"

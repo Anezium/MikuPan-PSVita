@@ -105,6 +105,8 @@ def fixtures(raw, out):
     (out / "wrong-base").write_bytes(wrong)
     reject = out / "reject"
     reject.mkdir()
+    invalid = out / "invalid-index"
+    invalid.mkdir()
     (reject / "truncated").write_bytes(archive[:-1])
     (reject / "short").write_bytes(archive[:8])
     (reject / "truncated.tex").write_bytes(base[:-1])
@@ -113,7 +115,7 @@ def fixtures(raw, out):
         for i in (0, 8, 12, 16, 20, 24, 28, 44, 48):
             bad = bytearray(blob)
             bad[prefix+i] ^= 1
-            (reject / f"crc{i}{suffix}").write_bytes(bad)
+            ((invalid if i >= 48 else reject) / f"crc{i}{suffix}").write_bytes(bad)
         # Recompute checksums to exercise structural checks separately.
         for i in (8, 12, 16, 20, 24, 48, 52, 56, 60, 64, 72):
             bad = bytearray(blob)
@@ -121,7 +123,7 @@ def fixtures(raw, out):
             end = prefix + 48 + len(records(blob, prefix)) * 24
             struct.pack_into("<I", bad, prefix+28, crc32(bad[prefix+48:end]))
             struct.pack_into("<I", bad, prefix+44, crc32(bad[:prefix+44]))
-            (reject / f"bounds{i}{suffix}").write_bytes(bad)
+            ((invalid if i >= 48 else reject) / f"bounds{i}{suffix}").write_bytes(bad)
     broken = out / "broken"
     broken.mkdir()
     for name, blob, pos in (("raw", archive, chunks[0][2]), ("zstd", archive, chunks[1][2]),
@@ -148,7 +150,10 @@ def main():
                         "-o", binary], check=True)
         raw, out = tmp / "raw", tmp / "out"
         fixtures(raw, out)
-        subprocess.run([binary, raw, out, "--fixture"], check=True)
+        result = subprocess.run([binary, raw, out, "--fixture"], check=True, stderr=subprocess.PIPE, text=True)
+        for marker in ("crc48: compact index: CRC mismatch", "crc48.tex: compact index: CRC mismatch",
+                       "raw: chunk 0 codec 1: CRC mismatch", "zstd: chunk 1 codec 2:", "p8.tex: chunk 0 codec 3:"):
+            assert result.stderr.count(marker) == 1, result.stderr
         print("PASS compact codecs, malformed inputs, independent readers and Vita reopen", flush=True)
         undub.movie_table(tmp)
         os.environ.setdefault("MIKUPAN_SANITIZE", "address,undefined")

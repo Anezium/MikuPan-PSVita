@@ -55,8 +55,10 @@ reference in the base and CRC32 of the final decoded bytes. Logical starts
 increase strictly from byte 0 (archive) or 128 (pack). The next start or
 logical EOF determines length. Physical payloads follow the table in order
 of first use and identical chunks can share a payload. CRC32 uses zlib's
-convention throughout. Metadata is checked on open and payloads before
-entering the cache.
+convention throughout. Opening checks the headers and base identity.
+The first read validates the record table and allocates the decoder and
+cache. Invalid tables fail all subsequent reads on that handle. Payloads
+are checked before entering the cache.
 
 | Codec | Data |
 | --- | --- |

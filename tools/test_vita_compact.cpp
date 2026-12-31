@@ -65,7 +65,27 @@ static void failures(const fs::path& dir)
                                                   : OpenArchive(path.c_str()), SDL_CloseIO);
         assert(!stream);
     }
+    for (const auto& file : fs::directory_iterator(dir / "invalid-index"))
+    {
+        const auto path = file.path();
+        const bool texture = path.extension() == ".tex";
+        bytesRead = 0;
+        Stream io(texture ? OpenTexture(path.c_str()) : OpenArchive(path.c_str()), SDL_CloseIO);
+        assert(io && SDL_GetIOSize(io.get()) > 0);
+        assert(SDL_SeekIO(io.get(), 0, SDL_IO_SEEK_SET) == 0);
+        assert(bytesRead == (texture ? 128 + 48 : 48));
+        uint8_t byte;
+        assert(!SDL_ReadIO(io.get(), &byte, 1));
+        assert(SDL_GetIOStatus(io.get()) == SDL_IO_STATUS_ERROR);
+        const auto count = bytesRead.load();
+        assert(count > 176 && SDL_SeekIO(io.get(), 0, SDL_IO_SEEK_SET) == 0);
+        assert(!SDL_ReadIO(io.get(), &byte, 1) && bytesRead == count);
+        assert(SDL_GetIOStatus(io.get()) == SDL_IO_STATUS_ERROR);
+    }
     const auto overlay = dir / "IMG_TEX_EU_UNDUB.BIN";
+    bytesRead = 0;
+    Stream probe(OpenTexture(overlay.c_str(), (dir / "IMG_TEX_EU.BIN").c_str()), SDL_CloseIO);
+    assert(probe && SDL_GetIOSize(probe.get()) > 0 && bytesRead == 2 * (128 + 48));
     assert(!OpenTexture(overlay.c_str()));
     assert(!OpenTexture(overlay.c_str(), overlay.c_str()));
     assert(!OpenTexture(overlay.c_str(), (dir / "wrong-base").c_str()));
@@ -77,6 +97,8 @@ static void failures(const fs::path& dir)
         assert(stream);
         Bytes dst(SDL_GetIOSize(stream.get()));
         assert(SDL_ReadIO(stream.get(), dst.data(), dst.size()) < dst.size());
+        assert(SDL_GetIOStatus(stream.get()) == SDL_IO_STATUS_ERROR);
+        assert(!SDL_ReadIO(stream.get(), dst.data(), 1));
         assert(SDL_GetIOStatus(stream.get()) == SDL_IO_STATUS_ERROR);
     }
 }

@@ -53,7 +53,9 @@ def fixtures(tmp, binary):
     bad = bytearray(blob)
     bad[m.HEADER.size + m.ENTRY.size] ^= 1
     put(out / "broken", bad)
-    subprocess.run([binary, raw, out, "--fixture"], check=True)
+    result = subprocess.run([binary, raw, out, "--fixture"], check=True, stderr=subprocess.PIPE, text=True)
+    marker = "broken/MOVIES.MPV: MOVIE/SCN0010.PSS block 0 chunk 0 codec raw: CRC mismatch"
+    assert result.stderr.count(marker) == 1, result.stderr
 
 
 def search(tmp):

@@ -3,6 +3,8 @@
 #include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_stdinc.h>
 #include <algorithm>
+#include <bitset>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -67,13 +69,15 @@ bool ReadAt(SDL_IOStream* io, uint32_t at, void* ptr, size_t n)
 struct Container
 {
     Stream io{nullptr, SDL_CloseIO};
+    std::string path;
     Header h{};
     std::unique_ptr<Entry[]> entries;
 
     uint32_t First() const { return sizeof(Header) + h.count * sizeof(Entry); }
 
-    bool Open(const std::string& path, bool overlay)
+    bool Open(const std::string& filename, bool overlay)
     {
+        path = filename;
         io.reset(SDL_IOFromFile(path.c_str(), "rb"));
         if (!io || !ReadAt(io.get(), 0, &h, sizeof(h)) ||
             std::memcmp(h.magic, "MPVMOVIE", 8) || h.version != 1 || h.chunk != Chunk ||
@@ -145,6 +149,7 @@ struct Movie
     Cache output[2], decoded[3];
     uint8_t input[Chunk];
     std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> context{ZSTD_createDCtx(), ZSTD_freeDCtx};
+    std::bitset<MaxMovie / Chunk> reported;
     Sint64 position = 0;
 
     const uint32_t* Starts(uint32_t i) const
@@ -191,9 +196,22 @@ struct Movie
         return true;
     }
 
-    bool Copy(unsigned k, uint32_t& pos, uint32_t end, void* dst, uint32_t n)
+    void Report(uint32_t block, const char* reason, const Container& file,
+                const char* codec, uint32_t id)
     {
-        if (n > end - pos) return false;
+        if (reported[block]) return;
+        reported[block] = true;
+        std::fprintf(stderr, "%s: %s block %u chunk %u codec %s: %s\n",
+                     file.path.c_str(), entry.name, block, id, codec, reason);
+    }
+
+    bool Copy(uint32_t block, unsigned k, uint32_t& pos, uint32_t end, void* dst, uint32_t n)
+    {
+        if (n > end - pos)
+        {
+            Report(block, "track overrun", files.local, "framing", block);
+            return false;
+        }
         auto& slot = decoded[k];
         auto* out = static_cast<uint8_t*>(dst);
         while (n)
@@ -206,9 +224,21 @@ struct Movie
                 auto& file = (p.stored & External) ? files.base : files.local;
                 const uint32_t stored = p.stored & ~External;
                 const uint32_t size = std::min(Chunk, entry.length[k] - id * Chunk);
-                if (!ReadAt(file.io.get(), p.offset, stored == size ? slot.bytes : input, stored) ||
-                    (stored != size && ZSTD_decompressDCtx(context.get(), slot.bytes, size, input, stored) != size) ||
-                    Crc(slot.bytes, size) != p.crc) return false;
+                const char* error = nullptr;
+                if (!ReadAt(file.io.get(), p.offset, stored == size ? slot.bytes : input, stored))
+                    error = (p.stored & External) ? "base short read" : "short read";
+                else if (stored != size)
+                {
+                    const auto got = ZSTD_decompressDCtx(context.get(), slot.bytes, size, input, stored);
+                    if (ZSTD_isError(got)) error = ZSTD_getErrorName(got);
+                    else if (got != size) error = "Zstd size mismatch";
+                }
+                if (!error && Crc(slot.bytes, size) != p.crc) error = "CRC mismatch";
+                if (error)
+                {
+                    Report(block, error, file, stored == size ? "raw" : "Zstd", id);
+                    return false;
+                }
                 slot.id = id;
             }
             const uint32_t take = std::min(n, Chunk - pos % Chunk);
@@ -232,14 +262,22 @@ struct Movie
         for (uint32_t done = 0; done < size;)
         {
             uint32_t run;
-            if (!Copy(2, pos[2], end[2], &run, sizeof(run))) return nullptr;
+            if (!Copy(id, 2, pos[2], end[2], &run, sizeof(run))) return nullptr;
             const uint32_t k = run >> 30, n = run & 0x3fffffff;
-            if (k >= 3 || !n || n > size - done ||
-                !Copy(k, pos[k], end[k], slot.bytes + done, n)) return nullptr;
+            if (k >= 3 || !n || n > size - done)
+            {
+                Report(id, "invalid run", files.local, "framing", id);
+                return nullptr;
+            }
+            if (!Copy(id, k, pos[k], end[k], slot.bytes + done, n)) return nullptr;
             done += n;
         }
-        if (std::memcmp(pos, end, sizeof(pos)) || Crc(slot.bytes, size) != blocks[id].crc)
+        const bool incomplete = std::memcmp(pos, end, sizeof(pos)) != 0;
+        if (incomplete || Crc(slot.bytes, size) != blocks[id].crc)
+        {
+            Report(id, incomplete ? "track size mismatch" : "CRC mismatch", files.local, "framing", id);
             return nullptr;
+        }
         slot.id = id;
         return slot.bytes;
     }

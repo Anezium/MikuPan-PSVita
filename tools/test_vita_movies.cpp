@@ -128,6 +128,8 @@ int main(int argc, char** argv)
         uint8_t byte;
         assert(broken && !SDL_ReadIO(broken.get(), &byte, 1));
         assert(SDL_GetIOStatus(broken.get()) == SDL_IO_STATUS_ERROR);
+        assert(!SDL_ReadIO(broken.get(), &byte, 1));
+        assert(SDL_GetIOStatus(broken.get()) == SDL_IO_STATUS_ERROR);
         return 0;
     }
 #ifdef TEST_FFMPEG

@@ -65,6 +65,12 @@ pack or the text-only ZIP. See the [build instructions](../REBUILD.md#japanese-t
   with the previous and candidate VPKs to verify installation and rollback.
 * Provide matching source with every binary. Keep the game archives and optional
   Japanese audio pack separate. Store listings still depend on each store's own update process.
+* Structure every GitHub Release body with two top-level changelog sections:
+  start with `## PS Vita Changelog` containing 2–4 concise plain-text bullets
+  totaling at most 240 UTF-8 bytes (the updater's `formatReleaseNotes()` stops
+  at the next `#` heading and `buildUpdatePrompt()` caps notes at 260 bytes so
+  the entire summary fits inside `SceMsgDialog` without `...` truncation),
+  followed by `## Full Changelog` for the detailed release notes.
 
 ## Installation and recovery
 

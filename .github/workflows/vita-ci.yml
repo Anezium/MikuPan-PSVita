@@ -30,7 +30,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            g++ cmake ninja-build curl pkg-config python3 zlib1g-dev \
+            g++ cmake ninja-build curl pkg-config python3 zlib1g-dev libzstd-dev \
             libcurl4-openssl-dev libzip-dev libjsoncpp-dev libavutil-dev
           if apt-cache show libsdl3-dev > /dev/null 2>&1; then
             sudo apt-get install -y --no-install-recommends libsdl3-dev
@@ -111,6 +111,8 @@ jobs:
             tools/test_vita_rigid.py \
             tools/test_vita_shaders.py \
             tools/test_vita_title.py \
+            tools/test_vita_compact.py \
+            tools/test_vita_movies.py \
             tools/test_vita_undub.py
           do
             echo "=== $script ==="

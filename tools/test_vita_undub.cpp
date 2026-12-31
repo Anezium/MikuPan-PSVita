@@ -30,7 +30,11 @@ struct Selection {
 int GetFileNameCount() { return 2169; }
 std::string MikuPan_GetGameDataPath(const char *file)
 {
+#ifdef MIKUPAN_COMPACT_DATA
+    return MikuPanCompact::DataPath("ux0:data/MikuPan", file);
+#else
     return std::string("ux0:data/MikuPan/") + file;
+#endif
 }
 
 SDL_IOStream *MikuPan_OpenStream(const char *path)
@@ -71,7 +75,7 @@ static void checkArchive()
 {
     auto *hd = MikuPan_Undub_OpenStream(MikuPan_Undub_GetDataPath("IMG_HD.BIN"));
     auto *bd = MikuPan_Undub_OpenStream(MikuPan_Undub_GetDataPath("IMG_BD.BIN"));
-    auto *eu = MikuPan_OpenStream("ux0:data/MikuPan/IMG_BD.BIN");
+    auto *eu = MikuPan_OpenStream(MikuPan_GetGameDataPath("IMG_BD.BIN").c_str());
     auto *jp = MikuPan_OpenStream("ux0:data/MikuPan/undub/IMG_BD.BIN");
     assert(hd && bd && eu && jp);
     constexpr uint64_t offset = 1ull << 31;

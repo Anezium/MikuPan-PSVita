@@ -95,10 +95,15 @@ def read_index(hd, size):
     return raw, entries
 
 
-def check_pack(pack, bd, raw, entries, japanese_bd=None, jp_offset=None):
+def data_path(root, name):
+    path = root / name
+    return path if path.is_file() else root / "game" / name
+
+
+def check_pack(pack, bd, raw, entries, japanese_bd=None, jp_offset=None, base=None):
     """Mirror the v4 OpenPack metadata and BD probes, without loading pixels."""
     with ExitStack() as stack:
-        data = Logical(stack, pack, texture=True, base=pack.with_name(EU_PACK) if japanese_bd else None, verify=True)
+        data = Logical(stack, pack, texture=True, base=base, verify=True)
         size = data.size
         local = Logical(stack, bd)
         expected_size = local.size
@@ -168,7 +173,7 @@ def movie_inventory(folder, *, japanese=False):
     path = folder / "MOVIES.MPV"
     if not path.exists():
         return names, [name for name in names if not nonempty(folder / name)]
-    found = check_movies(path, folder.parent / path.name if japanese else None)
+    found = check_movies(path, data_path(folder.parent, path.name) if japanese else None)
     if not japanese and len(found) == 45:
         names = [name for name in names if not name.endswith("P.PSS")]
     require(found == set(names), f"Invalid movie inventory in {path}")
@@ -188,7 +193,7 @@ def check_japanese(root, folder, raw, require_movies):
     except SystemExit as exc:
         raise InvalidData(str(exc)) from exc
     jp = root / "undub"
-    pack = root / EU_UNDUB
+    pack = data_path(root, EU_UNDUB)
     require(nonempty(jp / HD) and nonempty(jp / BD), "Missing Japanese archives in undub/.")
     require(nonempty(pack), f"Missing {EU_UNDUB}. Prepare it from both discs.")
     require((jp / HD).stat().st_size == count * INDEX.size, "Wrong Japanese disc index. Expected SLPS-25074.")
@@ -201,7 +206,8 @@ def check_japanese(root, folder, raw, require_movies):
         sector, length = INDEX.unpack_from(jp_hd, jp_id * INDEX.size)
         require(length and sector * 2048 + length <= size, f"Missing or incomplete Japanese entry {jp_id}.")
         INDEX.pack_into(combined, local_id * INDEX.size, sector + undub.JP_SECTOR_BASE, length)
-    probes = check_pack(pack, folder / BD, combined, list(INDEX.iter_unpack(combined)), jp / BD, undub.JP_OFFSET)
+    probes = check_pack(pack, folder / BD, combined, list(INDEX.iter_unpack(combined)),
+                        jp / BD, undub.JP_OFFSET, base=data_path(root, EU_PACK))
     # Japanese cutscenes use the original unsuffixed names in MOVIE and MOVIE2.
     movies, missing = movie_inventory(jp, japanese=True)
     warnings = []

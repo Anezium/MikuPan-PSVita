@@ -13,7 +13,7 @@ from zlib import crc32
 
 import test_vita_undub as u
 from test_vita_compact import pack
-from vita_data import compact_movies as m, check_data as kit
+from vita_data import compact, compact_movies as m, check_data as kit
 from vita_data.compact_zstd import compressor
 
 
@@ -85,6 +85,25 @@ def search(tmp):
     (root / "backup").replace(root / m.NAME)
     launch("search")
     launch("active")
+    (tmp / "selection").unlink()
+    game = root / "game"
+    game.mkdir()
+    (root / m.NAME).rename(game / m.NAME)
+    raw = tmp / "raw"
+    (raw / kit.EU_PACK).write_bytes(pack(False))
+    (raw / kit.EU_UNDUB).write_bytes(pack(True))
+    compact.compact_file(raw / kit.EU_PACK, game / kit.EU_PACK)
+    compact.compact_file(raw / kit.EU_UNDUB, root / kit.EU_UNDUB, base=raw / kit.EU_PACK)
+    for name in (kit.HD, kit.BD):
+        (root / name).rename(raw / name)
+    (raw / kit.HD).rename(game / kit.HD)
+    compact.compact_file(raw / kit.BD, game / kit.BD, hd=game / kit.HD)
+    (root / kit.EU_PACK).write_bytes(b"wrong root copy")
+    launch("invalid")
+    (root / kit.EU_PACK).unlink()
+    launch("search")
+    launch("active")
+    print("PASS game/ compact EU archives, textures and movies with undub/")
     print("PASS mixed and compact JP Search, pair rejection, activation and 90 movie requests")
 
 

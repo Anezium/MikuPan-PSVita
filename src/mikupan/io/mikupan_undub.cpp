@@ -252,8 +252,8 @@ bool OpenJpSource(const std::string& path, JpSource* source,
         if (std::filesystem::exists(folder / "MOVIES.MPV", ec))
         {
             const auto root = folder.parent_path().parent_path();
-            const auto pack = (root / "IMG_TEX_EU_UNDUB.BIN").generic_string();
-            const auto base = (root / "IMG_TEX_EU.BIN").generic_string();
+            const auto pack = MikuPanCompact::DataPath(root, "IMG_TEX_EU_UNDUB.BIN");
+            const auto base = MikuPanCompact::DataPath(root, "IMG_TEX_EU.BIN");
             if (!MikuPanCompact::CheckMovieOverlay(source->folder.c_str()) ||
                 StreamSize(MikuPanCompact::OpenTexture(pack.c_str(), base.c_str())) <= 0)
             {

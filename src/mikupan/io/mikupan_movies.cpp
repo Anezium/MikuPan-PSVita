@@ -123,7 +123,7 @@ struct Files
         const bool jp = !SDL_strcasecmp(leaf.c_str(), "undub/") || !SDL_strcasecmp(leaf.c_str(), "jp/");
         if (!local.Open(folder + "MOVIES.MPV", jp)) return false;
         if (!jp) return true;
-        return base.Open(folder.substr(0, parent + 1) + "MOVIES.MPV", false) &&
+        return base.Open(DataPath(folder.substr(0, parent + 1), "MOVIES.MPV"), false) &&
                base.h.physical == local.h.base_size && base.h.crc == local.h.base_crc;
     }
 };

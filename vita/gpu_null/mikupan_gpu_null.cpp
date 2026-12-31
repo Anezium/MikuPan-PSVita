@@ -400,11 +400,13 @@ int MikuPan_GPUDepthQueryPointVisibleWorldScreenQueued(int kind, int object_id,
     return MIKUPAN_GPU_DEPTH_QUERY_PENDING;
 }
 
-void MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_texture_id,
+bool MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_texture_id,
                             int width, int height)
 {
-    (void)src_texture_id; (void)dst_texture_id; (void)width; (void)height;
     ++g_null_stats.copy_tex_calls;
+    return width > 0 && height > 0 && src_texture_id != dst_texture_id &&
+           src_texture_id > 0 && src_texture_id < kMaxTextures && g_texture_used[src_texture_id] &&
+           dst_texture_id > 0 && dst_texture_id < kMaxTextures && g_texture_used[dst_texture_id];
 }
 
 unsigned int MikuPan_GPURegisterVertexArray(int pipeline_type, unsigned int num_buffers,

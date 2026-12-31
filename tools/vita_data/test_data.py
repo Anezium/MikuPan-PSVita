@@ -180,6 +180,17 @@ class KitTests(unittest.TestCase):
                     call(self.iso, self.dest, **({"compact": True} if module is compact_zstd else {}))
                 self.assertFalse(self.dest.exists())
 
+    def test_incompatible_libzstd_falls_back_to_cli(self):
+        for backend in (compact_zstd.compressor, compact_zstd.decompressor):
+            for error in (OSError("cannot load"), None):
+                with self.subTest(backend=backend.__name__, error=error), \
+                        patch.dict(sys.modules, {"compression": None, "zstandard": None}), \
+                        patch("ctypes.util.find_library", return_value="libzstd"), \
+                        patch("ctypes.CDLL", side_effect=error, return_value=object()), \
+                        patch("shutil.which", return_value="zstd") as which:
+                    self.assertTrue(callable(backend()))
+                    which.assert_called_once_with("zstd")
+
     def test_extra_files_notice(self):
         for name in ("saves", "config", "xbox_costumes", "BASLUS-123", "MOVIE"):
             (self.src / name).mkdir()

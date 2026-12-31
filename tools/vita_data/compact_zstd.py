@@ -21,20 +21,23 @@ def compressor(level=9):
     # Avoid a process per 64 KiB on older Linux distributions.
     library = ctypes.util.find_library("zstd")
     if library:
-        lib = ctypes.CDLL(library)
-        size = ctypes.c_size_t
-        lib.ZSTD_compress.argtypes = [ctypes.c_void_p, size, ctypes.c_void_p, size, ctypes.c_int]
-        lib.ZSTD_compress.restype = size
-        lib.ZSTD_isError.argtypes = [size]
-        lib.ZSTD_isError.restype = ctypes.c_uint
-
-        def compress(data):
-            buf = ctypes.create_string_buffer(len(data) * 2 + 256)
-            length = lib.ZSTD_compress(buf, len(buf), data, len(data), level)
-            if lib.ZSTD_isError(length):
-                raise ValueError("ZSTD_compress failed")
-            return buf.raw[:length]
-        return compress
+        try:
+            lib = ctypes.CDLL(library)
+            size = ctypes.c_size_t
+            lib.ZSTD_compress.argtypes = [ctypes.c_void_p, size, ctypes.c_void_p, size, ctypes.c_int]
+            lib.ZSTD_compress.restype = size
+            lib.ZSTD_isError.argtypes = [size]
+            lib.ZSTD_isError.restype = ctypes.c_uint
+        except (OSError, AttributeError):
+            pass
+        else:
+            def compress(data):
+                buf = ctypes.create_string_buffer(len(data) * 2 + 256)
+                length = lib.ZSTD_compress(buf, len(buf), data, len(data), level)
+                if lib.ZSTD_isError(length):
+                    raise ValueError("ZSTD_compress failed")
+                return buf.raw[:length]
+            return compress
 
     exe = shutil.which("zstd")
     if not exe:
@@ -76,18 +79,21 @@ def decompressor():
         pass
     library = ctypes.util.find_library("zstd")
     if library:
-        lib = ctypes.CDLL(library)
-        size = ctypes.c_size_t
-        lib.ZSTD_decompress.argtypes = [ctypes.c_void_p, size, ctypes.c_void_p, size]
-        lib.ZSTD_decompress.restype = size
-
-        def decode(data, limit):
-            buf = ctypes.create_string_buffer(limit)
-            n = lib.ZSTD_decompress(buf, limit, data, len(data))
-            if n > limit:
-                raise ValueError("Invalid Zstandard frame")
-            return buf.raw[:n]
-        return decode
+        try:
+            lib = ctypes.CDLL(library)
+            size = ctypes.c_size_t
+            lib.ZSTD_decompress.argtypes = [ctypes.c_void_p, size, ctypes.c_void_p, size]
+            lib.ZSTD_decompress.restype = size
+        except (OSError, AttributeError):
+            pass
+        else:
+            def decode(data, limit):
+                buf = ctypes.create_string_buffer(limit)
+                n = lib.ZSTD_decompress(buf, limit, data, len(data))
+                if n > limit:
+                    raise ValueError("Invalid Zstandard frame")
+                return buf.raw[:n]
+            return decode
     exe = shutil.which("zstd")
     if not exe:
         raise RuntimeError("Use Python 3.14+, install zstandard, or install zstd")

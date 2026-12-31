@@ -180,12 +180,12 @@ int main(int argc, char **argv)
         assert(in.read(reinterpret_cast<char *>(&mikupan_configuration), sizeof(Selection)));
     }
 #ifdef MIKUPAN_COMPACT_DATA
-    if (mode == "mixed")
+    if (mode == "mixed" || mode == "invalid-boot")
     {
         mikupan_configuration.undub_enabled = 1;
         MikuPan_Undub_Activate();
-        assert(MikuPan_Undub_IsActive());
-        checkArchive();
+        assert(MikuPan_Undub_IsActive() == (mode == "mixed"));
+        if (mode == "mixed") checkArchive();
         return 0;
     }
     if (mode == "probe-jp" || mode == "probe-eu")
@@ -210,6 +210,10 @@ int main(int argc, char **argv)
     }
     if (mode == "active")
     {
+#ifdef MIKUPAN_COMPACT_DATA
+        if (std::filesystem::exists("ux0:data/MikuPan/undub/MOVIES.MPV"))
+            assert(MikuPanCompact::CheckMovieOverlay("ux0:data\\MikuPan\\undub\\"));
+#endif
         assert(MikuPan_Undub_IsActive() && !MikuPan_Undub_IsRestartPending());
         assert(MikuPan_Undub_GetStatus().find("Playing the Japanese") == 0);
         checkArchive();

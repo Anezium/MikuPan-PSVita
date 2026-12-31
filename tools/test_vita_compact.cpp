@@ -108,6 +108,17 @@ static void resume(const fs::path& dir)
     const auto path = dir / "IMG_BD.BIN";
     Stream io(OpenArchive(path.c_str()), SDL_CloseIO);
     assert(io);
+    // Fail the reopen during the first index read, then recover in place.
+    ++epoch;
+    truncated = true;
+    uint8_t byte;
+    for (int i = 0; i < 2; ++i)
+    {
+        assert(!SDL_ReadIO(io.get(), &byte, 1));
+        assert(SDL_GetIOStatus(io.get()) == SDL_IO_STATUS_ERROR);
+        assert(SDL_TellIO(io.get()) == 0);
+    }
+    truncated = false;
     const auto count = opens.load();
     ++epoch;
     retry = true;

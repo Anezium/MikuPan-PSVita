@@ -120,8 +120,9 @@ struct Files
 {
     Container local, base;
 
-    bool Open(const std::string& folder)
+    bool Open(std::string folder)
     {
+        std::replace(folder.begin(), folder.end(), '\\', '/');
         const auto parent = folder.size() > 1 ? folder.rfind('/', folder.size() - 2) : std::string::npos;
         const auto leaf = folder.substr(parent + 1);
         const bool jp = !SDL_strcasecmp(leaf.c_str(), "undub/") || !SDL_strcasecmp(leaf.c_str(), "jp/");
@@ -202,7 +203,7 @@ struct Movie
         if (reported[block]) return;
         reported[block] = true;
         std::fprintf(stderr, "%s: %s block %u chunk %u codec %s: %s\n",
-                     file.path.c_str(), entry.name, block, id, codec, reason);
+                     file.path.c_str(), entry.name, unsigned(block), unsigned(id), codec, reason);
     }
 
     bool Copy(uint32_t block, unsigned k, uint32_t& pos, uint32_t end, void* dst, uint32_t n)
@@ -326,6 +327,7 @@ bool SDLCALL Close(void* ctx)
 
 bool Locate(const char* path, Files& files, const Entry*& entry)
 {
+    if (!path || !*path) return false;
     std::string name(path);
     std::replace(name.begin(), name.end(), '\\', '/');
     const auto slash = name.rfind('/');
@@ -352,6 +354,7 @@ bool HasMovie(const char* path)
 
 bool CheckMovieOverlay(const char* folder)
 {
+    if (!folder || !*folder) return false;
     Files files;
     if (!files.Open(folder) || !files.base.io || files.local.h.count != 40) return false;
     for (unsigned i = 0; i < files.local.h.count; ++i)
@@ -365,6 +368,7 @@ bool CheckMovieOverlay(const char* folder)
 
 SDL_IOStream* OpenMovie(const char* path)
 {
+    if (!path || !*path) return nullptr;
     if (auto* loose = SDL_IOFromFile(path, "rb")) return loose;
     std::unique_ptr<Movie> movie(new (std::nothrow) Movie);
     const Entry* entry;

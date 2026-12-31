@@ -1430,6 +1430,7 @@ static void termMov()
 {
 #ifdef BUILD_EU_VERSION
     g_movie_from_undub = false;
+    g_movie_pal_fallback = false;
 #endif
     if (g_vd.tex)
     {

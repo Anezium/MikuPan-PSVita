@@ -85,6 +85,7 @@ struct Reader
     std::string path;
     std::mutex mutex;
     bool failed = false;
+    bool warned = false;
     Sint64 position = 0;
 
     uint32_t Length(uint32_t i) const
@@ -133,14 +134,26 @@ struct Reader
         if (id == UINT32_MAX)
             std::fprintf(stderr, "%s: compact index: %s\n", path.c_str(), reason);
         else
-            std::fprintf(stderr, "%s: record %u codec %u: %s\n", path.c_str(), id, table[id].codec, reason);
+            std::fprintf(stderr, "%s: record %u codec %u: %s\n",
+                         path.c_str(), unsigned(id), unsigned(table[id].codec), reason);
         table.reset();
         decoder.reset();
         return false;
     }
 
-    // Only Read calls this, under the cursor lock. A rejected index stays
-    // failed for the stream lifetime, including after seek/retry.
+    bool RetryIndex(const char* reason)
+    {
+        if (!warned)
+        {
+            std::fprintf(stderr, "%s: compact index: %s\n", path.c_str(), reason);
+            warned = true;
+        }
+        table.reset();
+        decoder.reset();
+        return false;
+    }
+
+    // Under the cursor lock. Only malformed indexes fail permanently.
     bool InitIndex()
     {
         if (failed) return false;
@@ -151,9 +164,9 @@ struct Reader
         const uint32_t bytes = h.count * sizeof(Record);
         const uint32_t payload = prefix + sizeof(h) + bytes;
         table.reset(new (std::nothrow) Record[h.count]);
-        if (!table) return FailIndex("allocation failed");
+        if (!table) return RetryIndex("allocation failed");
         if (!ReadAt(file.get(), prefix + sizeof(h), table.get(), bytes))
-            return FailIndex("short read");
+            return RetryIndex("short read");
         if (Checksum(table.get(), bytes) != h.table_crc) return FailIndex("CRC mismatch");
         if (table[0].start != prefix) return FailIndex("invalid first offset", 0);
 
@@ -189,7 +202,7 @@ struct Reader
         }
         if (end != physical - h.pad) return FailIndex("invalid payload end");
         decoder.reset(new (std::nothrow) Decoder);
-        if (!decoder || !decoder->context) return FailIndex("decoder allocation failed");
+        if (!decoder || !decoder->context) return RetryIndex("decoder allocation failed");
         return true;
     }
 
@@ -253,7 +266,8 @@ struct Reader
             if (!decoder->reported[id])
             {
                 decoder->reported[id] = true;
-                std::fprintf(stderr, "%s: chunk %u codec %u: %s\n", path.c_str(), id, r.codec, error);
+                std::fprintf(stderr, "%s: chunk %u codec %u: %s\n",
+                             path.c_str(), unsigned(id), unsigned(r.codec), error);
             }
             return nullptr;
         }

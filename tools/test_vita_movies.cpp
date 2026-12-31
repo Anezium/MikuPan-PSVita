@@ -116,6 +116,13 @@ int main(int argc, char** argv)
     if (std::string(argv[3]) == "--fixture")
     {
         const auto name = "MOVIE/SCN0010.PSS";
+        assert(!HasMovie(nullptr) && !HasMovie(""));
+        assert(!OpenMovie(nullptr) && !OpenMovie(""));
+        assert(!CheckMovieOverlay(nullptr) && !CheckMovieOverlay(""));
+        const auto windows = out.string() + "\\undub\\MOVIE\\SCN0010.PSS";
+        assert(HasMovie(windows.c_str()));
+        Stream movie(OpenMovie(windows.c_str()), SDL_CloseIO);
+        assert(movie);
         compare(raw / name, out / name, false);
         compare(raw / "undub" / name, out / "undub" / name, false);
         bool fallback;

@@ -103,6 +103,17 @@ def search(tmp):
     (root / kit.EU_PACK).write_bytes(b"wrong root copy")
     launch("invalid")
     (root / kit.EU_PACK).unlink()
+    (jp / kit.BD).rename(raw / "jp.bin")
+    compact.compact_file(raw / "jp.bin", jp / kit.BD, hd=jp / kit.HD)
+    for path, prefix in ((jp / kit.BD, 0), (root / kit.EU_UNDUB, compact.PACK.size),
+                         (game / kit.EU_PACK, compact.PACK.size)):
+        original = path.read_bytes()
+        bad = bytearray(original)
+        bad[prefix + compact.HEADER.size] ^= 1  # valid header, damaged index
+        path.write_bytes(bad)
+        launch("invalid")
+        launch("invalid-boot")
+        path.write_bytes(original)
     launch("search")
     launch("active")
     print("PASS game/ compact EU archives, textures and movies with undub/")

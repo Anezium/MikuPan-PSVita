@@ -152,6 +152,7 @@ def main():
         fixtures(raw, out)
         result = subprocess.run([binary, raw, out, "--fixture"], check=True, stderr=subprocess.PIPE, text=True)
         for marker in ("crc48: compact index: CRC mismatch", "crc48.tex: compact index: CRC mismatch",
+                       "IMG_BD.BIN: compact index: short read",
                        "raw: chunk 0 codec 1: CRC mismatch", "zstd: chunk 1 codec 2:", "p8.tex: chunk 0 codec 3:"):
             assert result.stderr.count(marker) == 1, result.stderr
         print("PASS compact codecs, malformed inputs, independent readers and Vita reopen", flush=True)

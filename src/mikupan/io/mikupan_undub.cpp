@@ -142,14 +142,18 @@ bool ReadAll(SDL_IOStream* io, std::vector<uint8_t>* out)
     return read;
 }
 
-int64_t StreamSize(SDL_IOStream* io)
+int64_t StreamSize(SDL_IOStream* io, bool validate_index = false)
 {
     if (io == nullptr)
     {
         return -1;
     }
 
-    const Sint64 size = SDL_GetIOSize(io);
+    // Search and activation must force lazy compact indexes before accepting
+    // the disc. These streams are discarded immediately after the probe.
+    uint8_t byte;
+    const Sint64 size = validate_index && SDL_ReadIO(io, &byte, 1) != 1
+                            ? -1 : SDL_GetIOSize(io);
     SDL_CloseIO(io);
     return size;
 }
@@ -237,7 +241,7 @@ bool OpenJpSource(const std::string& path, JpSource* source,
         return false;
     }
 
-    const int64_t size = StreamSize(source->Open(kBdName));
+    const int64_t size = StreamSize(source->Open(kBdName), true);
     if (size <= 0 || size % kSectorSize != 0)
     {
         *problem = kIncompleteDisc;
@@ -254,8 +258,12 @@ bool OpenJpSource(const std::string& path, JpSource* source,
             const auto root = folder.parent_path().parent_path();
             const auto pack = MikuPanCompact::DataPath(root, "IMG_TEX_EU_UNDUB.BIN");
             const auto base = MikuPanCompact::DataPath(root, "IMG_TEX_EU.BIN");
+            // A standalone legacy JP pack doesn't require an EU pack. An
+            // overlay checks its base identity on open, but not its index.
             if (!MikuPanCompact::CheckMovieOverlay(source->folder.c_str()) ||
-                StreamSize(MikuPanCompact::OpenTexture(pack.c_str(), base.c_str())) <= 0)
+                StreamSize(MikuPanCompact::OpenTexture(pack.c_str(), base.c_str()), true) <= 0 ||
+                (std::filesystem::exists(base, ec) &&
+                 StreamSize(MikuPanCompact::OpenTexture(base.c_str()), true) <= 0))
             {
                 *problem = "Check the Japanese texture pack and matching EU and Japanese MOVIES.MPV files.";
                 return false;

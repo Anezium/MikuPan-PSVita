@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 from audit_vita_release import (
     CHINESE_TEXT_INSTALLER_VERSIONS,
@@ -65,6 +66,16 @@ def main():
         run(args.root, folder, "--private-qa", expected=2, message="standalone EU release")
         run(args.root, folder, "--update-list", str(extra), expected=2, message="standalone EU release")
         assert not extra.exists()
+        kit = folder / "VitaDataKit-EU.zip"
+        with zipfile.ZipFile(kit, "w") as archive:
+            archive.writestr("VitaDataKit/prepare_data.py", "prepare")
+        run(args.root, folder, expected=2, message="COMPACT.md")
+        with zipfile.ZipFile(kit, "a") as archive:
+            source = Path(__file__).with_name("vita_data")
+            for file in [source / "COMPACT.md", *source.glob("compact*.py")]:
+                archive.write(file, "VitaDataKit/" + file.name)
+        run(args.root, folder)
+        kit.unlink()
         if expect_embedded:
             run(args.root, folder, "--version", "02.00", expected=1, message="unexpected embedded")
         else:

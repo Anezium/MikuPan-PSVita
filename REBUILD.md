@@ -199,4 +199,7 @@ cmake --build build-baker --parallel 3
 ```
 
 Use `build-baker/sgdstitch.exe` as `VitaDataKit/bin/sgdstitch-win64.exe`.
+Include `tools/vita_data/compact*.py` and `tools/vita_data/COMPACT.md` alongside
+`prepare_data.py`. The release directory audit checks these files whenever a
+`VitaDataKit*.zip` is staged alongside the VPK.
 Third-party notices are under `licenses/` and `resources/fonts/`.

@@ -2,6 +2,10 @@
 
 All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) are documented here.
 
+## Unreleased
+
+- **Optional compact game data.** VitaDataKit can now compress archives, textures and cutscenes losslessly, including Japanese add-ons. Existing v2.3.0 installations keep working without conversion. Use `--keep-pal` to retain the additional 50 Hz movies.
+
 ## v2.3.0 (`APP_VER 02.30`)
 
 ### Player highlights

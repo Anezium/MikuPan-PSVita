@@ -1656,6 +1656,9 @@ msgstr "Wähle die japanische Disc aus, um mit Undub zu spielen."
 msgid "That is not the Japanese release of the game (Zero, SLPS-25074)."
 msgstr "Das ist nicht die japanische Version des Spiels (Zero, SLPS-25074)."
 
+msgid "Check the Japanese texture pack and matching EU and Japanese MOVIES.MPV files."
+msgstr "Überprüfe das japanische Texturpaket und die dazugehörigen europäischen und japanischen MOVIES.MPV-Dateien."
+
 msgid "The Japanese disc is incomplete. Select it again."
 msgstr "Die japanische Disc ist unvollständig. Wähle sie erneut aus."
 

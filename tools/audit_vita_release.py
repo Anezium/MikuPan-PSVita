@@ -98,6 +98,18 @@ def release_vpk(folder):
     return path
 
 
+def check_data_kit(path):
+    """The PC tools belong beside prepare_data.py, never in the updater VPK."""
+    required = {"COMPACT.md", "compact.py", "compact_reader.py", "compact_movies.py", "compact_zstd.py"}
+    with zipfile.ZipFile(path) as kit:
+        files = {item.filename for item in kit.infolist() if item.file_size}
+        scripts = [name for name in files if name.split("/")[-1] == "prepare_data.py"]
+        require(len(scripts) == 1, f"{path.name}: expected one prepare_data.py")
+        prefix = scripts[0].removesuffix("prepare_data.py")
+        for name in sorted(required):
+            require(prefix + name in files, f"{path.name}: missing or empty {name}")
+
+
 def embedded_shaders(root):
     for name in EMBEDDED_SHADERS:
         data = (root / "vita/shaders" / (name + ".gxp")).read_bytes()
@@ -357,6 +369,8 @@ def main():
                 or args.embed_chinese_ui):
             parser.error("--release-dir requires a standalone EU release audit")
         args.eu = release_vpk(args.release_dir)
+        for kit in args.release_dir.glob("VitaDataKit*.zip"):
+            check_data_kit(kit)
         target_version = args.version or EU_VERSION
         args.with_japanese_text = target_version in TEXT_INSTALLER_VERSIONS
         args.with_chinese_text = target_version in CHINESE_TEXT_INSTALLER_VERSIONS

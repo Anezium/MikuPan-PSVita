@@ -3838,6 +3838,9 @@ msgstr "请选择日版光盘以启用日语语音。"
 msgid "That is not the Japanese release of the game (Zero, SLPS-25074)."
 msgstr "这不是日版游戏光盘（Zero, SLPS-25074）。"
 
+msgid "Check the Japanese texture pack and matching EU and Japanese MOVIES.MPV files."
+msgstr "请检查日版纹理包及配套的欧版和日版 MOVIES.MPV 文件。"
+
 msgid "The Japanese disc is incomplete. Select it again."
 msgstr "日版光盘文件不完整，请重新选择。"
 

@@ -132,7 +132,9 @@ run `MIKUPAN_SANITIZE=address,undefined python3 tools/test_vita_compact.py`.
 Use `--prepared ORIGINAL OUTPUT` with a full EU + JP kit for exhaustive
 comparisons and source validation. Set SDL3_PREFIX and LD_LIBRARY_PATH
 for a private SDL installation. Run `tools/test_vita_undub.py` for the
-90 EU movie names and the JP resolver.
+90 EU movie names and the JP resolver. Run `python3 tools/test_vita_libcdvd.py`
+to check concurrent sector and audio reads, error recovery and the switch
+to Japanese data through the production CD and file APIs.
 
 For a 60 Hz kit, retain MOVIE and MOVIE2 plus the five non-P staff movies
 in MOVIE5. The runtime tries the requested name first, preserving the

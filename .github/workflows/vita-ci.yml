@@ -112,6 +112,7 @@ jobs:
             tools/test_vita_shaders.py \
             tools/test_vita_title.py \
             tools/test_vita_compact.py \
+            tools/test_vita_libcdvd.py \
             tools/test_vita_movies.py \
             tools/test_vita_undub.py
           do

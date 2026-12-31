@@ -167,7 +167,7 @@ struct JpSource
 
         /// Discs name their files in upper case; a copy on a case-sensitive
         /// file system may not.
-        SDL_IOStream* io = SDL_IOFromFile((folder + name).c_str(), "rb");
+        SDL_IOStream* io = MikuPan_OpenStream((folder + name).c_str());
         if (io == nullptr)
         {
             std::string lower = name;
@@ -175,7 +175,7 @@ struct JpSource
                            [](unsigned char ch) {
                                return static_cast<char>(std::tolower(ch));
                            });
-            io = SDL_IOFromFile((folder + lower).c_str(), "rb");
+            io = MikuPan_OpenStream((folder + lower).c_str());
         }
 
         return io;
@@ -344,25 +344,21 @@ Sint64 SDLCALL ArchiveStreamSeek(void* userdata, Sint64 offset,
                                  SDL_IOWhence whence)
 {
     auto* stream = static_cast<ArchiveStream*>(userdata);
-    Sint64 position = offset;
-
+    Sint64 start = 0;
     if (whence == SDL_IO_SEEK_CUR)
-    {
-        position += stream->position;
-    }
+        start = stream->position;
     else if (whence == SDL_IO_SEEK_END)
-    {
-        position += static_cast<Sint64>(stream->state->ArchiveSize());
-    }
+        start = static_cast<Sint64>(stream->state->ArchiveSize());
+    else if (whence != SDL_IO_SEEK_SET)
+        return -1;
 
-    if (position < 0)
+    if (offset < -start || offset > INT64_MAX - start)
     {
-        SDL_SetError("Seek before the start of the archive");
+        SDL_SetError("Archive seek outside representable range");
         return -1;
     }
 
-    stream->position = position;
-    return position;
+    return stream->position = start + offset;
 }
 
 size_t SDLCALL ArchiveStreamRead(void* userdata, void* buffer, size_t size,

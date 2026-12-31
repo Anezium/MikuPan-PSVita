@@ -11,7 +11,6 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 
-static constexpr int kMaxReadStreams = 64;
 static constexpr int kVitaEnodev = (int)0x80010013; /* SCE_ERROR_ERRNO_ENODEV */
 
 struct VitaReadStream {
@@ -35,8 +34,13 @@ static bool ReopenStream(VitaReadStream *s)
         return false;
     SceIoStat st;
     memset(&st, 0, sizeof(st));
-    if (sceIoGetstatByFd(nfd, &st) >= 0)
-        s->size = st.st_size;
+    // A compact index describes the exact file opened before suspend.
+    // Reject a replaced or shortened file instead of reusing stale offsets.
+    if (sceIoGetstatByFd(nfd, &st) < 0 || st.st_size != s->size)
+    {
+        sceIoClose(nfd);
+        return false;
+    }
     s->fd = nfd;
     s->epoch = MikuPan_PowerGetResumeEpoch();
     ++s->reopen_count;
@@ -54,17 +58,17 @@ static Sint64 SDLCALL VitaStreamSize(void *userdata)
 static Sint64 SDLCALL VitaStreamSeek(void *userdata, Sint64 offset, SDL_IOWhence whence)
 {
     auto *s = static_cast<VitaReadStream *>(userdata);
-    SceOff next = s->pos;
+    SceOff start = 0;
     switch (whence)
     {
-        case SDL_IO_SEEK_SET: next = (SceOff)offset; break;
-        case SDL_IO_SEEK_CUR: next = s->pos + (SceOff)offset; break;
-        case SDL_IO_SEEK_END: next = s->size + (SceOff)offset; break;
+        case SDL_IO_SEEK_SET: break;
+        case SDL_IO_SEEK_CUR: start = s->pos; break;
+        case SDL_IO_SEEK_END: start = s->size; break;
         default: return -1;
     }
-    if (next < 0)
+    if (offset < -start || offset > INT64_MAX - start)
         return -1;
-    s->pos = next;
+    s->pos = start + offset;
     return (Sint64)s->pos;
 }
 
@@ -80,8 +84,11 @@ static size_t SDLCALL VitaStreamRead(void *userdata, void *ptr, size_t size, SDL
     }
 
     uint32_t cur_epoch = MikuPan_PowerGetResumeEpoch();
-    if (s->fd < 0 || s->epoch != cur_epoch)
-        ReopenStream(s);
+    if ((s->fd < 0 || s->epoch != cur_epoch) && !ReopenStream(s))
+    {
+        if (status) *status = SDL_IO_STATUS_ERROR;
+        return 0;
+    }
 
     size_t want = size;
     if ((uint64_t)s->pos + want > (uint64_t)s->size)

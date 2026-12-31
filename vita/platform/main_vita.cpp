@@ -23,6 +23,7 @@
 
 #ifdef __vita__
 #include "mikupan/bake/mikupan_bake_format.h"
+#include "mikupan/io/mikupan_compact.h"
 #include "mikupan/io/mikupan_disc_image.h"
 #include "mikupan/io/mikupan_file.h"
 #include "mikupan/io/mikupan_undub_data.h"
@@ -113,7 +114,7 @@ static bool HasMatchingBaseTexturePack(int entry_count)
     using namespace MIKUPAN_NAMESPACE::MikuPanBake;
 
     const std::string path = FindBootPack("IMG_TEX_EU.BIN");
-    const BootStream pack(path.empty() ? nullptr : SDL_IOFromFile(path.c_str(), "rb"), SDL_CloseIO);
+    const BootStream pack(MIKUPAN_NAMESPACE::MikuPanCompact::OpenTexture(path.c_str()), SDL_CloseIO);
     const int64_t pack_size = pack ? SDL_GetIOSize(pack.get()) : -1;
     PackHeader header{};
     if (pack_size < int64_t(sizeof(header)) ||
@@ -206,7 +207,7 @@ static bool HasVitaJapaneseDisc()
         std::string problem;
         const auto disc = extracted ? nullptr : MikuPan_DiscImageIndex(chosen.c_str(), &problem);
         const auto open = [&](const fs::path &path) -> BootStream {
-            return BootStream(extracted ? SDL_IOFromFile(path.c_str(), "rb")
+            return BootStream(extracted ? MikuPan_OpenStream(path.c_str())
                           : disc ? MikuPan_DiscIndexOpenFile(*disc, path.filename().string())
                                  : nullptr, SDL_CloseIO);
         };

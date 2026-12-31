@@ -4,6 +4,10 @@
 #include "mikupan/bake/mikupan_bake.h"
 #include "mikupan/bake/mikupan_bake_format.h"
 #include "mikupan/io/mikupan_file.h"
+#ifdef MIKUPAN_COMPACT_DATA
+#include "mikupan/io/mikupan_compact.h"
+#include <SDL3/SDL_iostream.h>
+#endif
 #include "mikupan/io/mikupan_undub.h"
 #include "mikupan/io/mikupan_xbox_costume.h"
 #include "mikupan/mikupan_japanese_text.h"
@@ -57,6 +61,16 @@ struct TexturePreload
 };
 #endif
 
+#ifdef MIKUPAN_COMPACT_DATA
+struct PackStream
+{
+    std::unique_ptr<SDL_IOStream, decltype(&SDL_CloseIO)> io{nullptr, SDL_CloseIO};
+    explicit operator bool() const { return bool(io); }
+};
+#else
+using PackStream = std::ifstream;
+#endif
+
 /// The loaded pack. Archive entries are read on the IOP thread and texture
 /// pixels on the render thread, so each has its own file handle.
 struct Pack
@@ -71,8 +85,8 @@ struct Pack
     std::vector<PatchRecord> patches;
     std::vector<PatchRange> patch_ranges;
     std::mutex entry_mutex;
-    std::ifstream entry_file;
-    std::ifstream pixel_file;
+    PackStream entry_file;
+    PackStream pixel_file;
 #ifdef MIKUPAN_USE_GXM_BACKEND
     TexturePreload preload{};
     // Kept separate from g_textures until first use. Some mapped objects
@@ -121,11 +135,11 @@ const char* PackFileName()
 #endif
 }
 
-std::string PackPath()
+std::string PackPath(const char* name = PackFileName())
 {
     char path[1024];
 
-    if (!MikuPan_ResolveUserPath(PackFileName(), path, sizeof(path)))
+    if (!MikuPan_ResolveUserPath(name, path, sizeof(path)))
     {
         return std::string();
     }
@@ -135,9 +149,9 @@ std::string PackPath()
 
 /// The pack to read. On PS Vita, also check the optional game subfolder.
 /// Baking always writes PackPath().
-std::string ReadPackPath()
+std::string ReadPackPath(const char* name = PackFileName())
 {
-    std::string path = PackPath();
+    std::string path = PackPath(name);
 #ifdef __vita__
     std::error_code ec;
     if (!path.empty() && fs::is_regular_file(path, ec))
@@ -146,7 +160,7 @@ std::string ReadPackPath()
     }
 
     const std::string candidate =
-        (fs::path("ux0:data/MikuPan/game") / PackFileName()).generic_string();
+        (fs::path("ux0:data/MikuPan/game") / name).generic_string();
     if (fs::is_regular_file(candidate, ec))
     {
         return candidate;
@@ -155,12 +169,26 @@ std::string ReadPackPath()
     return path;
 }
 
-bool ReadAt(std::ifstream& file, uint64_t offset, void* dst, size_t size)
+void OpenStreamForPack(PackStream& file, const std::string& path)
 {
+#ifdef MIKUPAN_COMPACT_DATA
+    const auto base = MikuPan_Undub_IsActive() ? ReadPackPath("IMG_TEX_EU.BIN") : std::string();
+    file.io.reset(MikuPanCompact::OpenTexture(path.c_str(), base.empty() ? nullptr : base.c_str()));
+#else
+    file.open(path, std::ios::binary);
+#endif
+}
+
+bool ReadAt(PackStream& file, uint64_t offset, void* dst, size_t size)
+{
+#ifdef MIKUPAN_COMPACT_DATA
+    return !size || MikuPan_ReadOpenDataFile(file.io.get(), offset, dst, size);
+#else
     file.clear();
     file.seekg((std::streamoff)offset);
     file.read((char*)dst, (std::streamsize)size);
     return (bool)file;
+#endif
 }
 
 bool ReadDataFile(const char* name, std::vector<uint8_t>* out)
@@ -175,17 +203,21 @@ bool ReadDataFile(const char* name, std::vector<uint8_t>* out)
 std::unique_ptr<Pack> OpenPack(std::string* why)
 {
     const std::string path = ReadPackPath();
+    auto pack = std::make_unique<Pack>();
+    OpenStreamForPack(pack->pixel_file, path);
+#ifdef MIKUPAN_COMPACT_DATA
+    const auto length = pack->pixel_file ? SDL_GetIOSize(pack->pixel_file.io.get()) : -1;
+    const uint64_t file_size = length > 0 ? uint64_t(length) : 0;
+#else
     std::error_code ec;
     const uint64_t file_size = path.empty() ? 0 : fs::file_size(path, ec);
-
-    if (path.empty() || ec || file_size < sizeof(PackHeader))
+#endif
+    if (!pack->pixel_file || file_size < sizeof(PackHeader))
     {
         *why = "no texture pack yet";
         return nullptr;
     }
 
-    auto pack = std::make_unique<Pack>();
-    pack->pixel_file.open(path, std::ios::binary);
     PackHeader& h = pack->header;
 
     if (!ReadAt(pack->pixel_file, 0, &h, sizeof(h))
@@ -204,7 +236,10 @@ std::unique_ptr<Pack> OpenPack(std::string* why)
                && count * item <= file_size - offset;
     };
 
-    if (!fits(h.source_hd_offset, h.source_hd_size, 1)
+    if (h.entry_count > 65536 || h.source_hd_size != uint64_t(h.entry_count) * 8
+        || h.texture_count > 65536 || h.tex2d_count > 65536
+        || h.derived_count > 65536 || h.patch_count > 131072
+        || !fits(h.source_hd_offset, h.source_hd_size, 1)
         || !fits(h.texture_directory_offset, h.texture_count,
                  sizeof(TextureEntry))
         || !fits(h.entry_directory_offset, h.entry_count,
@@ -261,7 +296,8 @@ std::unique_ptr<Pack> OpenPack(std::string* why)
         if (e.owner >= h.texture_count
             || pack->directory[e.owner].owner != e.owner
             || pack->directory[e.owner].offset != e.offset
-            || e.offset + (uint64_t)e.width * e.height * 4 > file_size)
+            || !e.width || !e.height || e.width > 4096 || e.height > 4096
+            || !fits(e.offset, uint64_t(e.width) * e.height, 4))
         {
             *why = "the texture pack is damaged";
             return nullptr;
@@ -301,7 +337,7 @@ std::unique_ptr<Pack> OpenPack(std::string* why)
             continue;
         }
 
-        if (o.size != size || o.offset + o.size > file_size)
+        if (o.size != size || !fits(o.offset, o.size, 1))
         {
             MikuPan_CloseDataFile(bd);
             *why = "the texture pack is damaged";
@@ -350,7 +386,7 @@ std::unique_ptr<Pack> OpenPack(std::string* why)
     {
         if (e.width == 0 || e.height == 0 || e.width > 4096 || e.height > 4096
             || (e.offset != 0
-                && e.offset + (uint64_t)e.width * e.height * 4 > file_size)
+                && !fits(e.offset, uint64_t(e.width) * e.height, 4))
             || (uint64_t)e.derived_first + e.derived_count > h.derived_count)
         {
             *why = "the texture pack is damaged";
@@ -388,7 +424,7 @@ std::unique_ptr<Pack> OpenPack(std::string* why)
         }
     }
 
-    pack->entry_file.open(path, std::ios::binary);
+    OpenStreamForPack(pack->entry_file, path);
     if (!pack->entry_file)
     {
         *why = "the texture pack cannot be opened";

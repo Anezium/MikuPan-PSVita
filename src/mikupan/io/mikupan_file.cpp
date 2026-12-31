@@ -1,6 +1,9 @@
 #include "mikupan/mikupan_region.h"
 #include "typedefs.h"
 #include "mikupan_file.h"
+#ifdef MIKUPAN_COMPACT_DATA
+#include "mikupan_compact.h"
+#endif
 #include "sce/libmc.h"
 #include "mikupan/host/asset_check.h"
 #include "mikupan/io/mikupan_disc_image.h"
@@ -338,6 +341,9 @@ static bool MikuPan_IsSdlAssetPathString(const std::string& path)
         || MikuPan_IsDiscPathString(path)
         || MikuPan_Undub_IsUndubPath(path)
         || MikuPan_IsPickedPathString(path)
+#ifdef MIKUPAN_COMPACT_DATA
+        || MikuPanCompact::IsArchive(path.c_str())
+#endif
 #ifdef __ANDROID__
         || MikuPan_IsAndroidContentUriString(path)
 #endif
@@ -1619,6 +1625,10 @@ SDL_IOStream *MikuPan_OpenStream(const char *path)
         return MikuPan_Undub_OpenStream(path);
     }
 
+#ifdef MIKUPAN_COMPACT_DATA
+    if (MikuPanCompact::IsArchive(path))
+        return MikuPanCompact::OpenArchive(path);
+#endif
     return SDL_IOFromFile(path, "rb");
 }
 

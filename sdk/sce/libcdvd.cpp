@@ -4,6 +4,11 @@
 #include "mikupan/io/mikupan_file_c.h"
 
 #include <SDL3/SDL.h>
+#ifdef MIKUPAN_COMPACT_DATA
+#include "mikupan/io/mikupan_undub.h"
+#include <memory>
+#include <mutex>
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -29,6 +34,31 @@ static int cd_last_error;
  * previously made every sceCdRead fail on Android and hung ICdvdInitOnce in its
  * load-retry loop. */
 static SDL_IOStream* cd_stream_file;
+
+#ifdef MIKUPAN_COMPACT_DATA
+// The disc is fixed during play. Reuse its cursor for the IOP's sector and
+// ADPCM reads, keeping the index, decoder and LRU hot across requests.
+static std::mutex archive_mutex;
+static std::unique_ptr<void, decltype(&MikuPan_CloseDataFile)>
+    archive_stream(nullptr, MikuPan_CloseDataFile);
+static bool archive_undub;
+
+static int ReadArchiveBytes(u_int offset, void* buf, u_int size)
+{
+    std::lock_guard<std::mutex> lock(archive_mutex);
+    const bool undub = MikuPan_Undub_IsActive();
+    if (!archive_stream || undub != archive_undub)
+    {
+        archive_stream.reset(MikuPan_OpenDataFile("IMG_BD.BIN"));
+        archive_undub = undub;
+    }
+    const bool ok = archive_stream &&
+        MikuPan_ReadOpenDataFile(archive_stream.get(), offset, buf, size);
+    if (!ok) memset(buf, 0, size);
+    cd_last_error = !ok;
+    return ok;
+}
+#endif
 
 static u_char DecToBcd(u_char dec)
 {
@@ -110,6 +140,10 @@ static MikuPanCdFile* AddFileMapping(const char* path, u_int lsn, u_int size)
 int sceCdInit(int init_mode)
 {
     (void)init_mode;
+#ifdef MIKUPAN_COMPACT_DATA
+    std::lock_guard<std::mutex> lock(archive_mutex);
+    archive_stream.reset();
+#endif
     return 1;
 }
 
@@ -174,6 +208,10 @@ int sceCdRead(u_int lsn, u_int sectors, void* buf, sceCdRMode* mode)
         return ReadFileBytes(path, offset, buf, sectors * 0x800u);
     }
 
+#ifdef MIKUPAN_COMPACT_DATA
+    if (lsn < MIKUPAN_CD_HD_LSN_BASE)
+        return ReadArchiveBytes(offset, buf, sectors * 0x800u);
+#endif
     file = FindFileByLsn(lsn);
     if (file != NULL) 
     {
@@ -193,6 +231,10 @@ int sceCdReadFile(const char* name, u_int offset, void* buf, u_int size)
 {
     char path[1024];
 
+#ifdef MIKUPAN_COMPACT_DATA
+    if (buf && name && SDL_strcasecmp(name, "\\IMG_BD.BIN;1") == 0)
+        return ReadArchiveBytes(offset, buf, size);
+#endif
     if (buf == NULL || name == NULL || !ResolveDataFile(name, path, sizeof(path)))
     {
         cd_last_error = 1;

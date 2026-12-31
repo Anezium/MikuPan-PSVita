@@ -293,6 +293,7 @@ else()
 endif()
 add_library(${ENGINE_LIB} STATIC
     ${ENGINE_SOURCES}
+    "${UPSTREAM_ROOT}/src/mikupan/io/mikupan_compact.cpp"
     "${UPSTREAM_ROOT}/src/mikupan/host/engine.cpp"
     "${FFV_GPU_BACKEND_SRC}"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/ui_lifecycle_vita.cpp"
@@ -388,7 +389,10 @@ target_include_directories(${ENGINE_LIB} PRIVATE
     "${FFV_FFMPEG_INCLUDE_DIRS}"
 )
 
+find_library(FFV_ZSTD_LIBRARY NAMES zstd REQUIRED)
+target_compile_definitions(${ENGINE_LIB} PUBLIC MIKUPAN_COMPACT_DATA=1)
 target_link_libraries(${ENGINE_LIB} PRIVATE
+    ${FFV_ZSTD_LIBRARY}
     ZLIB::ZLIB
     RmlUi::RmlUi
     cimgui_headers

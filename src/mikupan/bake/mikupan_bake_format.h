@@ -37,6 +37,9 @@ constexpr char kPackMagic[4] = {'M', 'P', 'T', 'X'};
 /// 1: model textures. 4: also the 2D textures (2 and 3 were never
 /// released).
 constexpr uint32_t kPackVersion = 4;
+/// v5 wraps the v4 address space in an indexed stream. Its outer PackHeader
+/// reports physical size. The logical header and all table offsets are v4.
+constexpr uint32_t kCompactPackVersion = 5;
 
 /// File name of the pack, next to the user's configuration.
 constexpr const char* kPackFileName = "IMG_TEX.BIN";

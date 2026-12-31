@@ -10,10 +10,10 @@ import tempfile
 from zlib import crc32
 
 if __package__:
-    from .compact_zstd import compressor
+    from .compact_zstd import compressor, decompressor
     from . import compact_movies as movies
 else:
-    from compact_zstd import compressor
+    from compact_zstd import compressor, decompressor
     import compact_movies as movies
 
 CHUNK = 65536
@@ -185,13 +185,38 @@ def compact_file(source, output, *, hd=None, base=None, level=9):
             with tmp:
                 write_container(tmp, data, chunks, compressor(level), hd is None,
                                 mapped(base) if base else None)
+            Path(tmp.name).chmod(0o644)
             Path(tmp.name).replace(output)
         finally:
             Path(tmp.name).unlink(missing_ok=True)
 
 
+def warn_extras(source, paths):
+    # Inspect only the directories we convert. List user folders as a whole.
+    expected = {}
+    for name in paths:
+        path = Path(name)
+        while path.name:
+            expected.setdefault(path.parent, set()).add(path.name)
+            path = path.parent
+    extras = []
+    for parent, names in expected.items():
+        folder = source / parent
+        if folder.is_dir():
+            for child in folder.iterdir():
+                if child.name not in names:
+                    extras.append(child.relative_to(source).as_posix() + ("/" if child.is_dir() else ""))
+    if extras:
+        print("NOTICE  These files and folders will not be copied. Back up your saves, settings and "
+              "other personal data before replacing the original folder:", flush=True)
+        for name in sorted(extras):
+            print(f"  {name}", flush=True)
+
+
 def build(source, output, *, level=9, keep_pal=False):
     """Stage a whole installation beside its destination. Never merge with stale files."""
+    compress = compressor(level)
+    decompressor()
     if __package__:
         from . import check_data as kit
     else:
@@ -202,6 +227,12 @@ def build(source, output, *, level=9, keep_pal=False):
     kit.require(source not in output.parents, "Choose an output outside the original folder.")
     jp = (source / "undub").exists() or (source / JP).exists()
     kit.check_folder(source, japanese=jp)
+    # PAL duplicates are intentionally optional, not personal data.
+    known = [kit.BD, kit.HD, EU, kit.JP_TEXT, kit.CN_TEXT, *kit.movie_paths()]
+    if jp:
+        known.append(JP)
+        known.extend("undub/" + name for name in (kit.BD, kit.HD, *kit.movie_paths(japanese=True)))
+    warn_extras(source, known)
     names = [name for name in kit.movie_paths() if keep_pal or not name.endswith("P.PSS")]
     jp_names = list(kit.movie_paths(japanese=True))
     for folder, paths in [(source, names), (source / "undub", jp_names if jp else [])]:
@@ -220,7 +251,6 @@ def build(source, output, *, level=9, keep_pal=False):
         for name in (kit.JP_TEXT, kit.CN_TEXT):
             if (source / name).is_file():
                 shutil.copyfile(source / name, stage / name)
-        compress = compressor(level)
         base = movies.write_movies(source, stage / movies.NAME, names, compress)
         if jp:
             movies.write_movies(source / "undub", stage / "undub" / movies.NAME, jp_names, compress, base)

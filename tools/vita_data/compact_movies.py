@@ -104,5 +104,6 @@ def write_movies(source, output, names, compress, base=None):
         out.seek(0)
         out.write(header[:-4] + struct.pack("<I", identity))
         out.write(directory)
+    output.chmod(0o644)
     print(f"{output.name} ({len(names)} movies): {physical} bytes", flush=True)
     return physical, identity, pool

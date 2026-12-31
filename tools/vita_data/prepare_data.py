@@ -162,6 +162,10 @@ def find_baker(work, requested):
 
 def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices_only=False, chinese=None,
             compact=False, keep_pal=False):
+    if compact:
+        from compact_zstd import compressor, decompressor
+        compressor()
+        decompressor()
     # Stage beside the final path. No source file, existing installation or save is updated.
     src = src.resolve(strict=True)
     require(not dest.is_symlink() and not dest.exists(), f"Output already exists at {dest}. Choose a new --out folder.")

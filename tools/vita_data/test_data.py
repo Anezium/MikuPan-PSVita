@@ -16,6 +16,8 @@ from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 import check_data as c
+import compact
+import compact_zstd
 import pack_data
 import prepare_data as p
 
@@ -170,7 +172,31 @@ class KitTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return p.prepare(src, self.dest, baker=Path(__file__), **kwargs)
 
+    def test_missing_zstd_fails_before_source_access(self):
+        for backend in ("compressor", "decompressor"):
+            for module, call in ((compact, compact.build), (compact_zstd, p.prepare)):
+                with patch.object(module, "compressor"), patch.object(module, backend,
+                        side_effect=RuntimeError("install zstd")), self.assertRaisesRegex(RuntimeError, "install zstd"):
+                    call(self.iso, self.dest, **({"compact": True} if module is compact_zstd else {}))
+                self.assertFalse(self.dest.exists())
+
+    def test_extra_files_notice(self):
+        for name in ("saves", "config", "xbox_costumes", "BASLUS-123", "MOVIE"):
+            (self.src / name).mkdir()
+        for name in ("mikupan.ini", "album.png", "MOVIE/extra.png", "MOVIE/expected.PSS"):
+            (self.src / name).touch()
+        with contextlib.redirect_stdout(io.StringIO()) as notice:
+            compact.warn_extras(self.src, [c.HD, c.BD, c.EU_PACK, "MOVIE/expected.PSS"])
+        self.assertEqual(notice.getvalue().splitlines()[1:], [
+            "  BASLUS-123/", "  MOVIE/extra.png", "  album.png", "  config/", "  mikupan.ini",
+            "  saves/", "  xbox_costumes/"])
+
     def test_compact_kit(self):
+        try:
+            compact_zstd.compressor()
+            compact_zstd.decompressor()
+        except RuntimeError as error:
+            self.skipTest(str(error))
         fixture(self.src, movies=True)
         before = snapshot(self.src)
 
@@ -202,6 +228,8 @@ class KitTests(unittest.TestCase):
             self.assertEqual(snapshot(self.src), before)
             for name in (c.BD, c.EU_PACK, "MOVIES.MPV"):
                 path = original / name
+                if sys.platform != "win32":
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o644)
                 good = path.read_bytes()
                 path.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
                 with self.assertRaises(ValueError):

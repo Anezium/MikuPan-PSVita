@@ -114,6 +114,21 @@ static void checkMovies()
     unsigned eu = 0, jp = 0;
     for (const auto &row : movies)
     {
+        const size_t index = &row - movies;
+        const bool pal = index < 40 || (index >= 80 && index < 85);
+        const std::string cd = "cdrom0:/" + std::string(row.request) + ";1";
+        bool fallback;
+        int calls = 0;
+        assert(MikuPanMovies::ResolveMovie(cd.c_str(), [&](const char* path) {
+            ++calls;
+            return cd == path;
+        }, fallback));
+        assert(!fallback && calls == 1);
+        assert(MikuPanMovies::ResolveMovie(cd.c_str(), [&](const char* path) {
+            return pal && std::string(path) == movies[index + (index < 40 ? 40 : 5)].request;
+        }, fallback) == pal);
+        assert(fallback == pal);
+        assert(!MikuPanMovies::ResolveMovie(cd.c_str(), [](const char*) { return false; }, fallback));
         const auto path = MikuPan_Undub_GetDataPath(row.request);
         if (!*row.expected)
         {

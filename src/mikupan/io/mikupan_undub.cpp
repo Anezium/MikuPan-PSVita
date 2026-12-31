@@ -1,5 +1,6 @@
 #include "mikupan/mikupan_region.h"
 #include "mikupan_undub.h"
+#include "mikupan_movie_path.h"
 
 #include "mikupan/io/mikupan_disc_image.h"
 #include "mikupan/io/mikupan_file.h"
@@ -312,21 +313,14 @@ std::string JapaneseMovieName(const std::string& name)
     }
 
     const std::string folder = name.substr(0, slash);
-    const std::string file = name.substr(slash + 1);
 
     if (folder == "MOVIE" || folder == "MOVIE2")
     {
         return name;
     }
 
-    if ((folder == "MOVIE3" || folder == "MOVIE4") && file.size() > 5
-        && file[file.size() - 5] == 'P')
-    {
-        return (folder == "MOVIE3" ? "MOVIE/" : "MOVIE2/")
-               + file.substr(0, file.size() - 5) + ".PSS";
-    }
-
-    return std::string();
+    return folder == "MOVIE3" || folder == "MOVIE4"
+               ? MikuPanMovies::SixtyHz(name) : std::string();
 }
 
 /// IMG_BD.BIN of the undub: this release's archive, then the Japanese one

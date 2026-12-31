@@ -83,6 +83,7 @@
 #endif
 
 #include "graphics/graph2d/tim2_new.h"
+#include "mikupan/io/mikupan_movie_path.h"
 #include "graphics/graph3d/sgdma.h"
 #include "graphics/scene/scene.h"
 #include "graphics/scene/scene_dat.h"
@@ -287,6 +288,7 @@ static VideoDecoder g_vd = {0};
 /// The movie comes from the Japanese disc of the undub, which only has the
 /// 60 Hz movies, also in 50 Hz mode.
 static bool g_movie_from_undub = false;
+static bool g_movie_pal_fallback = false;
 #endif
 static ReadBuffer g_rb = {0};
 static AudioState g_audio_state = {0};
@@ -794,9 +796,9 @@ static void presentMovFrame()
 #ifdef BUILD_EU_VERSION
     /// Subtitles and vibrations are timed in 60 Hz frames, and 50 Hz mode
     /// plays 50 Hz movies. SetMovieSubtitles() scales from 50 Hz by itself.
-    if (sys_wrk.pal_disp_mode == 0 && g_movie_from_undub)
+    if (sys_wrk.pal_disp_mode == 0 && (g_movie_from_undub || g_movie_pal_fallback))
     {
-        SetMovieSubtitles(movie_wrk.play_event_no, (g_vd.current_frame * 5) / 6, true);
+        SetMovieSubtitles(movie_wrk.play_event_no, (g_vd.current_frame * 5) / 6, g_movie_from_undub);
     }
     else
     {
@@ -804,7 +806,7 @@ static void presentMovFrame()
     }
     MakeMovMes();
 
-    if (sys_wrk.pal_disp_mode == 0 && !g_movie_from_undub)
+    if (sys_wrk.pal_disp_mode == 0 && !g_movie_from_undub && !g_movie_pal_fallback)
     {
         SceneSetVibrate(movie_wrk.play_event_no, (g_vd.current_frame * 6) / 5);
     }
@@ -1263,7 +1265,13 @@ void initMov(char *bsfilename)
 #endif
 
     char resolvedPath[256];
+#ifdef BUILD_EU_VERSION
+    if (!MikuPanMovies::ResolveMovie(bsfilename, [&](const char* path) {
+            return MikuPan_ResolveCdPath(path, resolvedPath, sizeof(resolvedPath));
+        }, g_movie_pal_fallback))
+#else
     if (!MikuPan_ResolveCdPath(bsfilename, resolvedPath, sizeof(resolvedPath)))
+#endif
     {
         info_log("Failed to resolve path for file.bin");
         return;

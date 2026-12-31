@@ -104,6 +104,7 @@ void info_log(const char*, ...) {}
 #include "data_eu/font_w_b3.h"
 #include "data_eu/font_w_b4.h"
 
+MikuPan_Config mikupan_configuration{};
 SYS_WRK sys_wrk{};
 INGAME_WRK ingame_wrk{};
 BTL_MODE_WRK btl_wrk{};
@@ -144,12 +145,15 @@ u_int MikuPan_GetFileSize(const char *path) { return std::filesystem::file_size(
 void MikuPan_ReadFullFile(const char *path, char *out) {
     assert(std::ifstream(path, std::ios::binary).read(out, MikuPan_GetFileSize(path)));
 }
+#include "mikupan/mikupan_japanese_text.h"
 namespace JapaneseText {
-struct Pack {
-    bool Owns(const u_char *) { return false; }
-    int Width(int,int) { abort(); }
-} pack;
+Pack pack;
+bool Pack::Owns(const uint8_t *) const { return false; }
+int Pack::Width(int, int) const { abort(); }
 }
+constexpr int kLatinGlyphs = JapaneseText::ChineseLatinGlyphs;
+void SetFontTex(...) { abort(); }
+void SetFontPat(...) { abort(); }
 // FONT
 // WIDTH
 #define SetSprFile(...) ((void)0)

@@ -2361,7 +2361,10 @@ int MikuPan_ShadowPlayerCasterPrePass(void)
     /* Guard against room/mission/mode/FMV transitions and hidden ticks so a
      * stale pgirlshadow pointer from an earlier room or mode is never walked. */
     if (sys_wrk.game_mode != GAME_MODE_INGAME || ev_wrk.movie_on != 0 ||
-        mikupan_hidden_game_tick || pgirlshadow == NULL ||
+#ifdef __vita__
+        mikupan_hidden_game_tick ||
+#endif
+        pgirlshadow == NULL ||
         player_caster.shadow_model != (void *) pgirlshadow ||
         player_caster.msn_no != (int) ingame_wrk.msn_no ||
         player_caster.room_no != (int) map_wrk.now_room)

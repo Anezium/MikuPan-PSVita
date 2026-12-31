@@ -170,7 +170,7 @@ struct { int play_event_sta, play_event_no; } movie_wrk;
 struct { int current_frame, ti; } g_vd;
 int g_rb, queue, binds, flushes, uploaded, rendered, sub, vib, closed, token, decode = 1;
 double clock_sec = 10;
-bool g_movie_from_undub, fail_put, fail_flush, pump_eof, pop_empty, skip;
+bool g_movie_from_undub, g_movie_pal_fallback, fail_put, fail_flush, pump_eof, pop_empty, skip;
 double now_sec() { return clock_sec; }
 bool START_PRESSED() { return skip; }
 void movVblankPad() {}
@@ -200,8 +200,9 @@ void SceneSetVibrate(int,int n) { vib=n; }
 void MakeMovMes() {}
 void renderMovFrame(int) {
     assert(uploaded==g_vd.current_frame);
-    assert(sub==(sys_wrk.pal_disp_mode || !g_movie_from_undub ? uploaded : uploaded*5/6));
-    assert(vib==(sys_wrk.pal_disp_mode || g_movie_from_undub ? uploaded : uploaded*6/5));
+    const bool sixty = g_movie_from_undub || g_movie_pal_fallback;
+    assert(sub==(sys_wrk.pal_disp_mode || !sixty ? uploaded : uploaded*5/6));
+    assert(vib==(sys_wrk.pal_disp_mode || sixty ? uploaded : uploaded*6/5));
     ++rendered;
 }
 """ + extract_region(src, "typedef struct AudioState", "//static int readMpeg") +
@@ -235,6 +236,11 @@ int main() {
     g_movie_from_undub=true;
     for (int i=0;i<3;i++) assert(stepMovPlayback());
     assert(uploaded==13 && sub==10 && vib==13);
+    g_movie_from_undub=false;
+    g_movie_pal_fallback=true;
+    presentMovFrame();
+    assert(sub==10 && vib==13);
+    g_movie_pal_fallback=false;
     sys_wrk.pal_disp_mode=1;
     queue=0; clock_sec+=5;
     assert(stepMovPlayback() && uploaded==16 && binds==1);

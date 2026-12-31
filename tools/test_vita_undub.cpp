@@ -36,6 +36,8 @@ std::string MikuPan_GetGameDataPath(const char *file)
 SDL_IOStream *MikuPan_OpenStream(const char *path)
 {
 #ifdef MIKUPAN_COMPACT_DATA
+    if (MikuPanCompact::IsMovie(path))
+        return MikuPanCompact::OpenMovie(path);
     if (MikuPanCompact::IsArchive(path))
         return MikuPanCompact::OpenArchive(path);
 #endif

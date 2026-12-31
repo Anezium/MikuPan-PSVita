@@ -458,6 +458,10 @@ static bool MikuPan_PathHasContent(const std::string& path)
     std::error_code error;
     if (!std::filesystem::is_regular_file(path, error) || error)
     {
+#ifdef MIKUPAN_COMPACT_DATA
+        if (MikuPanCompact::IsMovie(path.c_str()))
+            return MikuPanCompact::HasMovie(path.c_str());
+#endif
         return false;
     }
 
@@ -1626,6 +1630,8 @@ SDL_IOStream *MikuPan_OpenStream(const char *path)
     }
 
 #ifdef MIKUPAN_COMPACT_DATA
+    if (MikuPanCompact::IsMovie(path))
+        return MikuPanCompact::OpenMovie(path);
     if (MikuPanCompact::IsArchive(path))
         return MikuPanCompact::OpenArchive(path);
 #endif

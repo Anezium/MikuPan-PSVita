@@ -294,6 +294,7 @@ endif()
 add_library(${ENGINE_LIB} STATIC
     ${ENGINE_SOURCES}
     "${UPSTREAM_ROOT}/src/mikupan/io/mikupan_compact.cpp"
+    "${UPSTREAM_ROOT}/src/mikupan/io/mikupan_movies.cpp"
     "${UPSTREAM_ROOT}/src/mikupan/host/engine.cpp"
     "${FFV_GPU_BACKEND_SRC}"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/ui_lifecycle_vita.cpp"

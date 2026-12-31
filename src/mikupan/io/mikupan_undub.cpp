@@ -1,6 +1,9 @@
 #include "mikupan/mikupan_region.h"
 #include "mikupan_undub.h"
 #include "mikupan_movie_path.h"
+#ifdef MIKUPAN_COMPACT_DATA
+#include "mikupan_compact.h"
+#endif
 
 #include "mikupan/io/mikupan_disc_image.h"
 #include "mikupan/io/mikupan_file.h"
@@ -241,6 +244,25 @@ bool OpenJpSource(const std::string& path, JpSource* source,
         return false;
     }
 
+#if defined(__vita__) && defined(MIKUPAN_COMPACT_DATA)
+    if (!source->folder.empty())
+    {
+        std::error_code ec;
+        const std::filesystem::path folder(source->folder);
+        if (std::filesystem::exists(folder / "MOVIES.MPV", ec))
+        {
+            const auto root = folder.parent_path().parent_path();
+            const auto pack = (root / "IMG_TEX_EU_UNDUB.BIN").generic_string();
+            const auto base = (root / "IMG_TEX_EU.BIN").generic_string();
+            if (!MikuPanCompact::CheckMovieOverlay(source->folder.c_str()) ||
+                StreamSize(MikuPanCompact::OpenTexture(pack.c_str(), base.c_str())) <= 0)
+            {
+                *problem = "Check the Japanese texture pack and matching EU and Japanese MOVIES.MPV files.";
+                return false;
+            }
+        }
+    }
+#endif
     *bd_size = static_cast<uint64_t>(size);
 
     for (const MikuPan_UndubFile& file : mikupan_undub_files)
@@ -527,7 +549,7 @@ std::unique_ptr<UndubState> MakeState(const std::string& disc,
 
 #ifdef __vita__
 /// PS Vita has no file picker, so the Japanese disc goes in a fixed folder:
-/// IMG_HD.BIN and IMG_BD.BIN (and MOVIE/, MOVIE2/ for the movies), or one
+/// IMG_HD.BIN and IMG_BD.BIN (with loose movies or MOVIES.MPV), or one
 /// disc image. The first folder holding either is used.
 constexpr const char* kVitaUndubFolders[] = {
     "ux0:data/MikuPan/undub",

@@ -73,7 +73,8 @@ def compile_test(tmp, compact=False):
                      pack.index("std::unique_ptr<Pack> g_pack;")]
         loader = pack[pack.index("const char* PackFileName()"):pack.index("/// First-launch bake")]
         write(tmp / "pack_loader.inc", types + loader)
-        flags += ["-DMIKUPAN_COMPACT_DATA", str(SRC / "mikupan/io/mikupan_compact.cpp")]
+        flags += ["-DMIKUPAN_COMPACT_DATA", str(SRC / "mikupan/io/mikupan_compact.cpp"),
+                  str(SRC / "mikupan/io/mikupan_movies.cpp")]
     binary = tmp / "test-undub"
     subprocess.run([os.environ.get("CXX", "c++"), *flags,
                     str(TOOLS / "test_vita_undub.cpp"),

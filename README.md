@@ -5,7 +5,7 @@
 <h1 align="center">Project Zero (Fatal Frame) — PlayStation Vita Port</h1>
 
 <p align="center">
-  <a href="https://github.com/Anezium/MikuPan-PSVita/releases/tag/v2.3.0"><img src="https://img.shields.io/badge/Release-v2.3.0%20%28EU%29-1f6feb?style=for-the-badge" alt="Release — v2.3.0 (EU)" /></a>
+  <a href="https://github.com/Anezium/MikuPan-PSVita/releases/tag/v2.4.0"><img src="https://img.shields.io/badge/Release-v2.4.0%20%28EU%29-1f6feb?style=for-the-badge" alt="Release — v2.4.0 (EU)" /></a>
   <img src="https://img.shields.io/badge/Resolution-960%C3%97544%20Native-0969da?style=for-the-badge" alt="Resolution — 960×544 Native" />
   <img src="https://img.shields.io/badge/Target-30%20FPS%20%2F%2060%20FPS%20Exp-2ea043?style=for-the-badge" alt="Target — 30 FPS / 60 FPS Exp" />
   <br />
@@ -22,7 +22,7 @@
 Explore Himuro Mansion with the Camera Obscura on **PlayStation Vita**. This unofficial native port of **Project Zero (Fatal Frame)** (`PZEROEU01`) by [Anezium](https://github.com/Anezium) runs at native **960 × 544** and builds directly on [MikuPan](https://github.com/Mikompilation/MikuPan) and [Himuro](https://github.com/Mikompilation/Himuro) by the Mikompilation team.
 
 <p align="center">
-  <a href="https://github.com/Anezium/MikuPan-PSVita/releases/tag/v2.3.0">Download v2.3.0</a> ·
+  <a href="https://github.com/Anezium/MikuPan-PSVita/releases/tag/v2.4.0">Download v2.4.0</a> ·
   <a href="#install--update">Install</a> ·
   <a href="#languages--optional-packs">Languages</a> ·
   <a href="#xbox-costumes">Xbox Costumes</a> ·
@@ -50,31 +50,31 @@ Explore Himuro Mansion with the Camera Obscura on **PlayStation Vita**. This uno
 - **Languages:** English, French, German, Italian, and Spanish built in — plus optional **Simplified Chinese** (menus + in-game text) and **Japanese voices, movies, and text**.
 - **Extras:** Import Miku's **Xbox costumes** (Story + Battle Mode), optional **Cheats**, gyro viewfinder aiming, adjustable PS2 film grain, original title screen, PNG album photo export, and an **in-game auto-updater**.
 
-### What’s new in v2.3.0
+### What’s new in v2.4.0
 
-- **Real-time cutscenes fixed:** In-game 3D cutscenes now run at full normal speed with synchronized voices and subtitles instead of half-speed slow motion.
-- **Simplified Chinese support:** Switch menus and in-game text to Simplified Chinese under **Settings → Special → Simplified Chinese** (restart once for in-game dialogue, files, items, and maps).
-- **Automatic `ChineseText.bin` install:** On `v2.3.0`, updating and launching the game once installs `ChineseText.bin` automatically if missing — nothing is overwritten and your current language stays unchanged until you enable the toggle.
+- **Optional lossless compact game data (`−44 %` storage):** `VitaDataKit` adds `--compact` (and `compact.py` for existing folders), shrinking EU data from **3.95 GB to 2.03 GB** and EU + Japanese Undub from **5.55 GB to 3.11 GB** with zero quality loss on all 60 Hz gameplay assets, textures, and cutscenes.
+- **Full backward compatibility:** Existing uncompressed `v2.3.0` installations continue to work without any conversion or migration.
+- **Clean `v2.4.0` VPK:** The temporary `v2.3.0` embedded `ChineseText.bin` installer has been retired from the VPK; existing `ChineseText.bin` files stay intact across updates, and fresh installs can build it via `VitaDataKit`.
 
-See [CHANGELOG.md](CHANGELOG.md) for earlier releases (`v2.2.0`, `v2.1.0`, `v2.0.0`, etc.).
+See [CHANGELOG.md](CHANGELOG.md) for earlier releases (`v2.3.0`, `v2.2.0`, `v2.1.0`, `v2.0.0`, etc.).
 
 ---
 
 ## Install & Update
 
-You need your own **European PS2 copy** of *Project Zero* (`SLES-50821`). Plan for **5 GB** free on your Vita (**7 GB** with the optional Japanese audio/video pack).
+You need your own **European PS2 copy** of *Project Zero* (`SLES-50821`). Plan for **2.1 GB** compact / **5 GB** uncompressed free on your Vita (**3.2 GB** compact / **7 GB** uncompressed with the optional Japanese audio/video pack).
 
-### Updating from v1.1.0–v2.2.0
+### Updating from v1.1.0–v2.3.0
 
-Back up `ux0:data/MikuPan/` if you want to be safe, then just accept the update from the title screen with the **built-in auto-updater** (or install the new VPK over your existing bubble with VitaShell). Your saves, photo albums, settings, Xbox costumes, and `JapaneseText.bin` stay intact.
+Back up `ux0:data/MikuPan/` if you want to be safe, then just accept the update from the title screen with the **built-in auto-updater** (or install the new VPK over your existing bubble with VitaShell). Your saves, photo albums, settings, Xbox costumes, `JapaneseText.bin`, and `ChineseText.bin` stay intact. Existing uncompressed data keeps working without conversion.
 
 *(Still on `v1.00 Beta`? Install the new VPK once over your existing bubble with VitaShell.)*
 
 ### Fresh install
 
-1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.3.0/Project-Zero-EU-25th.vpk) for your Vita and [VitaDataKit-EU-v2.3.0.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.3.0/VitaDataKit-EU-v2.3.0.zip) for your PC ([English / French guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.3.0/INSTALL.md)).
+1. Download [Project-Zero-EU-25th.vpk](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.4.0/Project-Zero-EU-25th.vpk) for your Vita and [VitaDataKit-EU-v2.4.0.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.4.0/VitaDataKit-EU-v2.4.0.zip) for your PC ([English / French guide](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.4.0/INSTALL.md)).
 2. Extract `VitaDataKit` (requires Python 3.10+; on macOS/Linux use `python3` instead of `py -3`, with CMake 3.20+ and a C++17 compiler).
-3. Open a terminal inside `VitaDataKit` and run **one** of these commands with your uncompressed ISO (or extracted disc folder):
+3. Open a terminal inside `VitaDataKit` and run **one** of these commands with your uncompressed ISO (or extracted disc folder). Add `--compact` for the lossless compact layout (~2.03 GB EU / ~3.11 GB EU + JP):
 
    **Standard EU game**
    ```sh
@@ -93,7 +93,7 @@ Back up `ux0:data/MikuPan/` if you want to be safe, then just accept the update 
 
 ## Languages & Optional Packs
 
-- **Simplified Chinese:** Open **Settings → Special → Simplified Chinese** (port menus switch immediately), leave Settings, and restart for in-game text (`ChineseText.bin`, based on **零zero[简][汉化测试版][非高汉化团]**). Voices and timed cutscene subtitles stay in your chosen language. The `v2.3.0` VPK installs `ChineseText.bin` automatically on first launch; you can also build it manually with `VitaDataKit` (`--chinese` or `make_chinese_text.py`).
+- **Simplified Chinese:** Open **Settings → Special → Simplified Chinese** (port menus switch immediately), leave Settings, and restart for in-game text (`ChineseText.bin`, based on **零zero[简][汉化测试版][非高汉化团]**). Voices and timed cutscene subtitles stay in your chosen language. Existing `ChineseText.bin` files are preserved across updates; fresh installs build it via `VitaDataKit` (`--chinese` or `make_chinese_text.py`).
 - **Japanese voices & movies (Undub):** Build with `--japanese` above, then open **Settings → Special → Japanese Disc → Search**, leave Settings, and restart.
 - **Japanese game text:** Enable **Settings → Special → Japanese Text**, leave Settings, and restart. Existing `JapaneseText.bin` files are preserved across updates; fresh installs get it via `VitaDataKit`.
 
@@ -154,7 +154,7 @@ Camera Hold/Toggle, Classic aiming, **D-Pad Film Swap**, and **Recalibrate Gyro*
 - **LXGW WenKai** — subsetted CJK UI font (SIL OFL 1.1)
 - **Anezium** — [PS Vita port](https://github.com/Anezium/MikuPan-PSVita)
 
-Licensed under [GNU AGPL-3.0](https://github.com/Anezium/MikuPan-PSVita/blob/main/LICENSE) ([Attribution notice](https://github.com/Anezium/MikuPan-PSVita/blob/main/NOTICE)). Matching source for `v2.3.0`: [Project-Zero-EU-v2.3.0-Source.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.3.0/Project-Zero-EU-v2.3.0-Source.zip) · [Rebuild guide](REBUILD.md). Game data must come from your own discs.
+Licensed under [GNU AGPL-3.0](https://github.com/Anezium/MikuPan-PSVita/blob/main/LICENSE) ([Attribution notice](https://github.com/Anezium/MikuPan-PSVita/blob/main/NOTICE)). Matching source for `v2.4.0`: [Project-Zero-EU-v2.4.0-Source.zip](https://github.com/Anezium/MikuPan-PSVita/releases/download/v2.4.0/Project-Zero-EU-v2.4.0-Source.zip) · [Rebuild guide](REBUILD.md). Game data must come from your own discs.
 
 ---
 
@@ -168,12 +168,12 @@ Licensed under [GNU AGPL-3.0](https://github.com/Anezium/MikuPan-PSVita/blob/mai
 ### Platform constraints & release invariants
 - **Single target:** EU only (`PZEROEU01` / `SLES-50821` / `MikuPanEU`). US build paths (`FFVSUS001` / `SLUS-20388`) are intentionally removed on Vita; `vita/CMakeLists.txt` rejects non-EU configs.
 - **Memory budgets:** 60 MiB CDRAM (unified 3D/2D LRU eviction), 256 MiB user RAM, `.bss` cap `<= 45.0 MiB` (currently `44.45 MiB`, `46,604,448 B`), `ELF RX` target `<= 10.0 MiB` (`9.40 MiB` seeded / `9.13 MiB` unseeded), `VELF RX->RW` post-import headroom `>= 128 KiB` (`MIKUPAN_RW_PIN=0x819C0000`, `349.7 KiB` seeded / `625.9 KiB` unseeded).
-- **102-file VPK OTA contract (`v1.1.0`+ compatibility):** Release VPK must stay named `Project-Zero-EU-25th.vpk` with a 3-part tag (`v2.3.0`) and exact 102-entry inventory checked by `tools/audit_vita_release.py`:
+- **102-file VPK OTA contract (`v1.1.0`+ compatibility):** Release VPK must stay named `Project-Zero-EU-25th.vpk` with a 3-part tag (`v2.4.0`) and exact 102-entry inventory checked by `tools/audit_vita_release.py`:
   - `60` packaged `.gxp` shaders + `11` embedded in `eboot.bin` (`71` total).
   - `resources/lang/zh-Hans.po` and `resources/fonts/LXGWWenKai-Medium-Subset.ttf` are zlib-9 embedded in `eboot.bin` (`vita/platform/vita_embedded_chinese.cpp`, `MIKUPAN_VITA_EMBEDDED_CHINESE_UI=1`) rather than added to the VPK zip; full SIL OFL 1.1 text lives in `resources/fonts/FONT-SOURCES.txt`.
 - **Transition text installers (out-of-tree only, never in Git):**
   - `JapaneseText.bin` (`MIKUPAN_VITA_JP_SEED`, `01.21`–`01.23`): retired (`>= 01.24` refused by CMake).
-  - `ChineseText.bin` (`MIKUPAN_VITA_CN_SEED`, `02.30` only): installed atomically on first launch via `MikuPan_VitaInstallChineseText()` (`Pack::LoadChinese()` readback + SHA-256 verification), automatically retired at `>= 02.31` by `vita/install_chinese_text.cmake`. Source/CI builds omit the seed.
+  - `ChineseText.bin` (`MIKUPAN_VITA_CN_SEED`, `02.30` only): retired (`>= 02.31` refused by CMake; `02.40` ships with zero embedded `ChineseText.bin`).
 - **SGX543 `SceShaccCg` guard:** CI checks compiled `.gxp` bytecode against float-to-int `VPCK` round-to-nearest-even misdispatch (`5.5 -> 6`).
 
 ### Renderer & SGX543 configuration
@@ -217,7 +217,9 @@ Measured on retail PS Vita (`444 / 222 / 222 / 166 MHz`, `0` crashes / `0` new `
 </details>
 
 <details>
-<summary><strong>Detailed engineering history (v1.00 → v2.3.0)</strong></summary>
+<summary><strong>Detailed engineering history (v1.00 → v2.4.0)</strong></summary>
+
+- **`v2.4.0`:** Optional lossless compact game data (`MPBDZSTD` 64 KiB Zstd chunks with lazy index/decoder init, `MPTX v5` P8+Zstd textures & base-referenced JP overlay `209 MB → 0.89 MB`, `MOVIES.MPV` + `undub/MOVIES.MPV` lossless shared PSS stream container, 60 Hz PAL fallback, full `VitaDataKit` `--compact` / `compact.py` integration) shrinking EU to `2.03 GB` and EU+JP to `3.11 GB` with 100 % `v2.3.0` backward compatibility; retired temporary `02.30` embedded `ChineseText.bin` installer.
 
 - **`v2.3.0`:** Fixed real-time cutscene slow motion (`MikuPan_FullSpeedEligible()` for `ev_wrk.movie_on == 4`, isolated `0x100` pacing key, disabled 30 FPS backoff during voiced cutscenes, `FOD_EFF_CROSS_FADE` capture prediction, hidden-tick cloth/MIME mirror preservation, duplicate EU `SceneIsEnd()` cleanup). Added full Simplified Chinese engine (`PZCNTX01`, Feigao 20×20 Hanzi `0xF0..0xF4`, `PutChineseChoiceMessageYW` cursor alignment across pause/item/camera/album/save-point menus), embedded zlib-9 `zh-Hans.po` + `LXGWWenKai-Medium-Subset.ttf` in `eboot.bin`, and one-time `02.30` atomic `ChineseText.bin` installer (`MIKUPAN_RW_PIN=0x819C0000`).
 - **`v2.2.0`:** Shared synchronous framebuffer scratch (`−560 KiB .bss`) + 2-way LRU preset cache (`−4 KiB`), single-read zero-uniform `heat_pair_f.gxp` (6 instructions), 8-rect batched partial copies, color snapshot reuse across depth-only clears, depthless resumed passes, independent baked-light dirty flags, NEON ghost-fire/water hotpaths (`R022_NAKASU`/`R023_IKESU`), Battle Mode Xbox costume menu, Screen Noise modes, multi-page `{PAGE}` Text Override, and first-person door/comment continuity.

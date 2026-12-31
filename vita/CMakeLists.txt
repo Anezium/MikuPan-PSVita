@@ -555,8 +555,8 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
     include("${VITASDK_DIR}/share/vita.cmake" REQUIRED)
     set(VITA_TITLEID "PZEROEU01")
     set(VITA_APP_NAME "Project Zero")
-    set(VITA_VERSION "02.30")
-    # APP_VER 02.30 is displayed as 2.3.0. Use the same version for comparisons.
+    set(VITA_VERSION "02.40")
+    # APP_VER 02.40 is displayed as 2.4.0. Use the same version for comparisons.
     string(REGEX REPLACE "^0?([0-9]+)\\.([0-9])([0-9])$" "\\1.\\2.\\3" _port_version "${VITA_VERSION}")
     if(MIKUPAN_GPU_BACKEND STREQUAL "gxm" AND NOT MIKUPAN_VITA_QA)
         target_sources(${HOST_EXEC_NAME} PRIVATE update/package.cpp update/github.cpp update/dialog.cpp)

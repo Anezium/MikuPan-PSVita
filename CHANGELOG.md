@@ -2,9 +2,22 @@
 
 All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) are documented here.
 
-## Unreleased
+## v2.4.0 (`APP_VER 02.40`)
 
-- **Optional compact game data.** VitaDataKit can now compress archives, textures and cutscenes losslessly, including Japanese add-ons. Existing v2.3.0 installations keep working without conversion. Use `--keep-pal` to retain the additional 50 Hz movies.
+### Player highlights
+
+- **Optional lossless compact game data (`−44 %` storage, zero visual or audio loss).** `VitaDataKit` now supports `--compact` (and `compact.py` for existing folders), shrinking the prepared EU installation from **3.95 GB to 2.03 GB** and EU + Japanese Undub from **5.55 GB to 3.11 GB** while keeping 100 % byte-exact image and audio quality on all 60 Hz assets. Existing uncompressed `v2.3.0` installations continue to work with zero migration.
+- **Retired temporary `02.30` embedded `ChineseText.bin` installer.** As scheduled (`02.31+`), `ChineseText.bin` is no longer embedded inside `eboot.bin` / `Project-Zero-EU-25th.vpk`. Existing `ux0:data/MikuPan/ChineseText.bin` files stay intact across updates, and fresh installations can generate it with `VitaDataKit` (`--chinese` or `make_chinese_text.py`).
+
+### Technical details
+
+- **Seekable compressed archives & textures (`MPBDZSTD` / `MPTX v5`).** `IMG_BD.BIN` and `undub/IMG_BD.BIN` support independent 64 KiB Zstd chunks with zero-sector omission, chunk deduplication, CRC32 verification, lazy index/decoder initialization, and bounded 8-slot caching (`mikupan_compact.{h,cpp}`). `IMG_TEX_EU.BIN` and `IMG_TEX_EU_UNDUB.BIN` support lossless P8 palette + Zstd encoding and a base-referenced Japanese overlay (`209 MB → 0.89 MB`), while retaining full legacy raw and MPTX v4 compatibility.
+- **Lossless shared PSS movie container (`MOVIES.MPV` + `undub/MOVIES.MPV`) & 60 Hz fallback.** Deduplicates identical EU/JP movies, shared MPEG-2 elementary video streams, and shared staff-roll PCM audio with seekable on-the-fly MPEG-PS reconstruction (`mikupan_movies.cpp`), plus automatic 60 Hz fallback when optional PAL 50 Hz movies are omitted (`--keep-pal` preserves all 90 EU movies).
+- **Hardware validation & release gates.** Verified on retail PS Vita hardware across legacy `v2.3.0` data, compact EU, Japanese Undub (`Search` + voices + Miku model + FMVs at `29.97 FPS`), `JapaneseText.bin`, `ChineseText.bin`, all 9 European Xbox costumes, Camera Obscura, Battle Mode, and room/door transitions (`0` crashes, `0` new dumps, exact 102-entry OTA VPK inventory, `embedded_chinese_text = false`).
+
+### Upgrade notes
+
+- **Updating from `v1.1.0`–`v2.3.0`:** Update directly from the title screen with the in-game auto-updater (or install `Project-Zero-EU-25th.vpk` with VitaShell). Your existing uncompressed game data, saves, photo albums, settings, Xbox costumes, `JapaneseText.bin`, and `ChineseText.bin` stay untouched. To reclaim ~2.4 GB on the memory card, convert your folder offline with `compact.py` or rebuild with `prepare_data.py --compact`.
 
 ## v2.3.0 (`APP_VER 02.30`)
 

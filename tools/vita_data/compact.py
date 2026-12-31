@@ -1,8 +1,9 @@
-"""Build seekable Vita archives and texture packs from prepared, read-only data."""
+"""Create a lossless compact Vita installation from a prepared v2.3.0 folder."""
 import argparse
 from contextlib import ExitStack
 from hashlib import sha256
 import mmap
+import shutil
 from pathlib import Path
 import struct
 import tempfile
@@ -10,8 +11,10 @@ from zlib import crc32
 
 if __package__:
     from .compact_zstd import compressor
+    from . import compact_movies as movies
 else:
     from compact_zstd import compressor
+    import compact_movies as movies
 
 CHUNK = 65536
 HEADER = struct.Struct("<8s10I")
@@ -187,20 +190,57 @@ def compact_file(source, output, *, hd=None, base=None, level=9):
             Path(tmp.name).unlink(missing_ok=True)
 
 
+def build(source, output, *, level=9, keep_pal=False):
+    """Stage a whole installation beside its destination. Never merge with stale files."""
+    if __package__:
+        from . import check_data as kit
+    else:
+        import check_data as kit
+    source = source.resolve(strict=True)
+    kit.require(not output.exists() and not output.is_symlink(), "Choose a new output directory.")
+    output = output.resolve()
+    kit.require(source not in output.parents, "Choose an output outside the original folder.")
+    jp = (source / "undub").exists() or (source / JP).exists()
+    kit.check_folder(source, japanese=jp)
+    names = [name for name in kit.movie_paths() if keep_pal or not name.endswith("P.PSS")]
+    jp_names = list(kit.movie_paths(japanese=True))
+    for folder, paths in [(source, names), (source / "undub", jp_names if jp else [])]:
+        for name in paths:
+            kit.require(kit.nonempty(folder / name), f"Missing movie {folder / name}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        stage = Path(tmp) / "MikuPan"
+        for name in (kit.BD, EU, "undub/" + kit.BD, JP) if jp else (kit.BD, EU):
+            src, dst = source / name, stage / name
+            hd = src.with_name(kit.HD) if src.name == kit.BD else None
+            compact_file(src, dst, level=level, hd=hd, base=source / EU if name == JP else None)
+            if hd:
+                shutil.copyfile(hd, dst.with_name(kit.HD))
+            print(f"{name}: {src.stat().st_size} -> {dst.stat().st_size}", flush=True)
+        for name in (kit.JP_TEXT, kit.CN_TEXT):
+            if (source / name).is_file():
+                shutil.copyfile(source / name, stage / name)
+        compress = compressor(level)
+        base = movies.write_movies(source, stage / movies.NAME, names, compress)
+        if jp:
+            movies.write_movies(source / "undub", stage / "undub" / movies.NAME, jp_names, compress, base)
+        lines, warnings = kit.check_folder(stage, japanese=jp, require_movies=True)
+        kit.require(not output.exists() and not output.is_symlink(), "Output appeared during conversion.")
+        stage.rename(output)
+        return [line.replace(str(stage), str(output)) for line in lines], warnings
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--level", type=int, default=9, choices=range(1, 20))
+    parser.add_argument("--keep-pal", action="store_true", help="Keep the 45 additional 50 Hz movies")
     args = parser.parse_args()
-    for name in ("IMG_BD.BIN", "undub/IMG_BD.BIN", EU, JP):
-        src, dst = args.source / name, args.output / name
-        if not src.exists() and name in (JP, "undub/IMG_BD.BIN"):
-            continue
-        compact_file(src, dst, level=args.level,
-                     hd=src.with_name("IMG_HD.BIN") if src.name == "IMG_BD.BIN" else None,
-                     base=args.source / EU if name == JP else None)
-        print(f"{name}: {src.stat().st_size} -> {dst.stat().st_size}", flush=True)
+    try:
+        build(args.source, args.output, level=args.level, keep_pal=args.keep_pal)
+    except (OSError, ValueError, RuntimeError, struct.error) as error:
+        parser.exit(1, f"ERROR  {error}\n")
 
 
 if __name__ == "__main__":

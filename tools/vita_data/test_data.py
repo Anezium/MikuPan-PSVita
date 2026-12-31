@@ -170,6 +170,44 @@ class KitTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return p.prepare(src, self.dest, baker=Path(__file__), **kwargs)
 
+    def test_compact_kit(self):
+        fixture(self.src, movies=True)
+        before = snapshot(self.src)
+
+        def separate_bake(command, *, cwd, check):
+            fake_bake(command, cwd=cwd, check=check)
+            # Give each differently sized synthetic extent its own storage.
+            path = cwd / "baked/IMG_TEX.BIN"
+            data = bytearray(path.read_bytes())
+            h = c.HEADER.unpack_from(data)
+            for at, n in [(h[6]+16, 100), (h[6]+32, 5), (h[13], 4)]:
+                struct.pack_into("<Q", data, at, len(data))
+                data.extend(bytes(n))
+            struct.pack_into("<Q", data, 64, len(data))
+            path.write_bytes(data)
+
+        with patch.object(p.subprocess, "run", side_effect=separate_bake):
+            self.prepare(self.src, compact=True)
+            result, warnings = c.check_folder(self.dest, require_movies=True)
+            self.assertFalse(warnings)
+            self.assertIn("45/45", result[-1])
+            archive = self.root / "Data-EU.zip"
+            self.assertEqual(pack_data.pack(self.dest, archive)[0], 4)
+            with zipfile.ZipFile(archive) as z:
+                self.assertIn("data/MikuPan/MOVIES.MPV", z.namelist())
+            original = self.dest
+            self.dest = self.root / "pal"
+            self.prepare(self.src, compact=True, keep_pal=True)
+            self.assertIn("90/90", c.check_folder(self.dest, require_movies=True)[0][-1])
+            self.assertEqual(snapshot(self.src), before)
+            for name in (c.BD, c.EU_PACK, "MOVIES.MPV"):
+                path = original / name
+                good = path.read_bytes()
+                path.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
+                with self.assertRaises(ValueError):
+                    c.check_folder(original)
+                path.write_bytes(good)
+
     def test_eu_read_only(self):
         fixture(self.src, movies=True)
         before = snapshot(self.src)

@@ -57,6 +57,21 @@ Copie `ChineseText.bin` à côté de `IMG_HD.BIN` dans `ux0:data/MikuPan/`, puis
 py -3 pack_data.py MikuPan --chinese-text-only --out Data-CN-Text.zip
 ```
 
+## Option compacte sans perte
+
+Installe d’abord un VPK compatible avec le format compact. Sans option, le kit conserve le format v2.3.0. Pour créer un dossier compact, choisis une seule des commandes suivantes. La seconde convertit une installation v2.3.0 déjà préparée. Les deux commandes exigent un nouveau dossier de sortie.
+
+```sh
+py -3 prepare_data.py "Project Zero (Europe).iso" --japanese "Zero (Japan).iso" --compact --out MikuPan
+py -3 compact.py MikuPan-v2.3.0 MikuPan
+```
+
+Pour l’Europe seule, retire `--japanese` et le chemin du disque japonais. La conversion reprend automatiquement les voix et les textes facultatifs présents. Python 3.14 inclut Zstandard. Avec une version antérieure, installe `zstandard`, libzstd ou la commande `zstd`. Prévois jusqu’à 5 Go de plus pendant la préparation.
+
+Le dossier contient les BIN et `MOVIES.MPV` avec 45 films EU à 60 Hz. Ajoute `--keep-pal` à la commande choisie pour conserver aussi les 45 versions à 50 Hz. Les 40 films JP de `undub/MOVIES.MPV` dépendent du fichier EU de la même conversion. Pour ajouter les voix JP, copie ensemble `undub/` et `IMG_TEX_EU_UNDUB.BIN` à côté de cette base. Les fichiers PSS séparés sont prioritaires. Conserve une sauvegarde des anciens dossiers de films en dehors de l’installation pour libérer leur place.
+
+Les commandes de vérification et de création des ZIP ci-dessous reconnaissent les deux formats. En mode compact, chaque fichier `MOVIES.MPV` remplace les dossiers de films correspondants. Les indications de taille et les nombres de fichiers indiqués pour les ZIP classiques concernent le format v2.3.0.
+
 ## Installation et mise à jour
 
 - Le dossier de sortie doit être neuf et en dehors des dossiers des disques. Si `MikuPan` existe déjà, choisis par exemple `--out MikuPan-neuf`. Le kit vérifie les fichiers avant de publier le résultat.
@@ -65,7 +80,7 @@ py -3 pack_data.py MikuPan --chinese-text-only --out Data-CN-Text.zip
 - Lance **Project Zero** et choisis le français. Pour les voix japonaises, ouvre **Options → Spécial → Disque japonais → Chercher**. Vérifie que **Undub japonais** est activé, quitte les options, ferme le jeu et relance-le. Pour revenir aux voix d'origine, désactive cette option puis relance.
 - Dans **Options → Affichage → Images/s**, **30 FPS** est le réglage conseillé. Le mode **60 FPS (expérimental)** vise plus de fluidité et peut ralentir dans les scènes chargées. Le changement de cadence conserve le rendu natif 960 × 544.
 
-Pour vérifier une copie sur l'ordinateur, utilise la commande suivante. Retire `--japanese` pour la version EU seule. Elle vérifie les index, les packs, des échantillons des archives ainsi que la présence des 90 cinématiques EU et, le cas échéant, des 40 japonaises. Elle ne teste pas la synchronisation à l'oreille.
+Pour vérifier une copie sur l'ordinateur, utilise la commande suivante. Retire `--japanese` pour la version EU seule. Elle vérifie les index, les packs, des échantillons des archives ainsi que la présence des 45 ou 90 cinématiques EU et, le cas échéant, des 40 japonaises. Elle ne teste pas la synchronisation à l'oreille.
 
 ```sh
 py -3 check_data.py MikuPan --japanese --require-movies
@@ -80,19 +95,19 @@ py -3 pack_data.py MikuPan --out Data-EU.zip
 py -3 pack_data.py MikuPan --japanese-only --out Data-JP.zip
 ```
 
-Extrais **Data-EU.zip à la racine de `ux0:`**, puis le complément japonais au même endroit si tu le souhaites. Les deux ZIP contiennent déjà `data/MikuPan/`. Le premier inclut les trois BIN européens et les 90 cinématiques de `MOVIE` à `MOVIE5`. Le second ajoute le pack `IMG_TEX_EU_UNDUB.BIN` et les 42 fichiers de `undub/`. Garde les deux packs.
+Extrais **Data-EU.zip à la racine de `ux0:`**, puis le complément japonais au même endroit si tu le souhaites. Les deux ZIP contiennent déjà `data/MikuPan/`. Au format v2.3.0, le premier inclut les trois BIN européens et les 90 cinématiques de `MOVIE` à `MOVIE5`. Le second ajoute le pack `IMG_TEX_EU_UNDUB.BIN` et les 42 fichiers de `undub/`. Garde les deux packs.
 
 Les ZIP sont sans compression et leur contenu est vérifié après écriture. Prévois environ 4 Go supplémentaires pour le premier ZIP et 1,6 Go pour le deuxième. Tu peux extraire sur ordinateur avant le transfert pour économiser de la place sur la Vita. Tes sauvegardes, albums, réglages et ISO sont exclus. Garde ces archives de jeu pour ton usage personnel.
 
 ### Archive unique EU + japonais
 
-Après avoir préparé tes deux disques, tu peux créer un seul ZIP compressé de 137 fichiers avec les textes japonais, ou de 136 sans eux.
+Après avoir préparé tes deux disques, tu peux créer un seul ZIP compressé. Le format v2.3.0 compte 137 fichiers avec les textes japonais ou 136 sans eux. Le format compact en compte 9 ou 8. Le texte chinois ajoute un fichier.
 
 ```sh
 py -3 pack_data.py MikuPan --combined --out data.zip
 ```
 
-Extrais **ce ZIP dans `ux0:data/MikuPan`**. Les trois BIN européens, les cinq dossiers de vidéos, `IMG_TEX_EU_UNDUB.BIN` et `undub/` sont directement à sa racine. Il dépasse 4 Gio et demande un extracteur ZIP64 et un support acceptant les fichiers de cette taille. Prévois environ 11 Go libres si le ZIP et le jeu décompressé coexistent sur la Vita. Sur FAT32, utilise les deux ZIP séparés ou copie le dossier décompressé depuis ton ordinateur.
+Extrais **ce ZIP dans `ux0:data/MikuPan`**. Au format v2.3.0, les trois BIN européens, les cinq dossiers de vidéos, `IMG_TEX_EU_UNDUB.BIN` et `undub/` sont directement à sa racine. Il dépasse 4 Gio et demande un extracteur ZIP64 et un support acceptant les fichiers de cette taille. Prévois environ 11 Go libres si le ZIP et le jeu décompressé coexistent sur la Vita. Sur FAT32, utilise les deux ZIP séparés ou copie le dossier décompressé depuis ton ordinateur.
 
 ---
 
@@ -152,6 +167,21 @@ Copy `ChineseText.bin` beside `IMG_HD.BIN` in `ux0:data/MikuPan/` and enable **S
 py -3 pack_data.py MikuPan --chinese-text-only --out Data-CN-Text.zip
 ```
 
+## Optional lossless compact installation
+
+Install a compact-aware VPK first. The default commands still produce the v2.3.0 layout. Choose one command below to prepare a new compact folder from disc or convert an existing v2.3.0 installation. Use a new destination outside the source.
+
+```sh
+py -3 prepare_data.py "Project Zero (Europe).iso" --japanese "Zero (Japan).iso" --compact --out MikuPan
+py -3 compact.py MikuPan-v2.3.0 MikuPan
+```
+
+For EU only, omit `--japanese` and the Japanese disc path. Conversion automatically includes existing voice and optional text packs. Python 3.14 includes Zstandard. Earlier versions need `zstandard`, libzstd or the `zstd` command. Allow up to 5 GB of additional staging space.
+
+The output includes the BIN files and `MOVIES.MPV` with 45 EU 60 Hz movies. Add `--keep-pal` to either compact command to retain all 45 PAL copies too. The 40 JP movies in `undub/MOVIES.MPV` depend on the matching EU file from the same conversion. Add `undub/` and `IMG_TEX_EU_UNDUB.BIN` together beside that base. Loose PSS files take priority. Back up old movie directories outside the installation to reclaim their space.
+
+The validation and ZIP commands below recognize both formats. Each compact `MOVIES.MPV` replaces its corresponding movie directories. The classic ZIP sizes and file counts below apply to the v2.3.0 layout.
+
 ## Install or upgrade
 
 - Install the EU VPK with VitaShell. Copy the **contents** of the output directory to `ux0:data/MikuPan/`. Check that `ux0:data/MikuPan/IMG_HD.BIN` exists at that level. Preserve your settings, saves and album.
@@ -159,7 +189,7 @@ py -3 pack_data.py MikuPan --chinese-text-only --out Data-CN-Text.zip
 - Start **Project Zero** and select your subtitle language. For Japanese voices choose **Settings → Special → Japanese Disc → Search**, check **Japanese Undub**, leave Settings, close the game and start again. Disable the toggle and restart to switch back. The VPK includes Japanese timings and the English text bank.
 - Under **Settings → Display → Frame Rate**, **30 FPS** is recommended. **60 FPS (Experimental)** can slow down in demanding scenes. Both use a native 960 × 544 scene.
 
-To verify a local folder again, run the command below. Omit `--japanese` for the base game. It checks pack metadata and archive samples, plus the presence of all 90 EU and optional 40 JP movies. It cannot assess audiovisual synchronization.
+To verify a local folder again, run the command below. Omit `--japanese` for the base game. It checks pack metadata and archive samples, plus the presence of 45 or 90 EU and optional 40 JP movies. It cannot assess audiovisual synchronization.
 
 ```sh
 py -3 check_data.py MikuPan --japanese --require-movies
@@ -174,18 +204,18 @@ py -3 pack_data.py MikuPan --out Data-EU.zip
 py -3 pack_data.py MikuPan --japanese-only --out Data-JP.zip
 ```
 
-Extract **Data-EU.zip at the root of `ux0:`**, then extract the optional add-on there. Both ZIPs already contain `data/MikuPan/`. The base includes the three EU BIN files and 90 movies in `MOVIE` through `MOVIE5`. The add-on includes `IMG_TEX_EU_UNDUB.BIN` and 42 files in `undub/`. Keep both texture packs.
+Extract **Data-EU.zip at the root of `ux0:`**, then extract the optional add-on there. Both ZIPs already contain `data/MikuPan/`. In the v2.3.0 layout, the base includes the three EU BIN files and 90 movies in `MOVIE` through `MOVIE5`. The add-on includes `IMG_TEX_EU_UNDUB.BIN` and 42 files in `undub/`. Keep both texture packs.
 
 The tool writes uncompressed ZIPs and checks each file's CRC. Allow about 4 GB of additional space for the base archive and 1.6 GB for the add-on. You can extract on your computer before copying to save space on the Vita. Saves, photos, settings and ISO images are excluded. Keep these game archives for personal use.
 
 ### Single EU + Japanese archive
 
-After preparing both discs, you can make a single compressed ZIP containing 137 files with Japanese text or 136 without it.
+After preparing both discs, you can make a single compressed ZIP. With Japanese text the v2.3.0 layout has 137 files and the compact layout has 9. Subtract one without Japanese text and add one with Chinese text.
 
 ```sh
 py -3 pack_data.py MikuPan --combined --out data.zip
 ```
 
-Extract **this ZIP into `ux0:data/MikuPan`**. Its root contains the three EU BIN files, five movie directories, `IMG_TEX_EU_UNDUB.BIN` and `undub/`. It exceeds 4 GiB and requires a ZIP64 extractor and storage supporting files of this size. Allow about 11 GB free if both the ZIP and the extracted files are on your Vita. For FAT32, use the two separate ZIPs or copy the extracted folder from your computer.
+Extract **this ZIP into `ux0:data/MikuPan`**. In the v2.3.0 layout its root contains the three EU BIN files, five movie directories, `IMG_TEX_EU_UNDUB.BIN` and `undub/`. It exceeds 4 GiB and requires a ZIP64 extractor and storage supporting files of this size. Allow about 11 GB free if both the ZIP and the extracted files are on your Vita. For FAT32, use the two separate ZIPs or copy the extracted folder from your computer.
 
 The texture baker is built from the included `source/tools/sgdstitch` and `source/src`. See `source/LICENSE` and the matching Vita source release. To rebuild with CMake, use `cmake -S source/tools/sgdstitch -B build -DCMAKE_BUILD_TYPE=Release` followed by `cmake --build build --config Release`. Pass the resulting executable with `--baker PATH`.

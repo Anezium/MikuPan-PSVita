@@ -160,7 +160,8 @@ def find_baker(work, requested):
     raise InvalidData("CMake finished without producing sgdstitch.")
 
 
-def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices_only=False, chinese=None):
+def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices_only=False, chinese=None,
+            compact=False, keep_pal=False):
     # Stage beside the final path. No source file, existing installation or save is updated.
     src = src.resolve(strict=True)
     require(not dest.is_symlink() and not dest.exists(), f"Output already exists at {dest}. Choose a new --out folder.")
@@ -168,6 +169,8 @@ def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices
     require(dest.parent.is_dir(), f"Create the parent folder {dest.parent} first.")
     require(src not in dest.parents, "Choose an output folder outside the source directory.")
     require(src.is_file() or src.is_dir(), "Select a regular ISO file or extracted directory.")
+    require(not keep_pal or compact, "--keep-pal requires --compact.")
+    require(not compact or not allow_missing, "--compact requires the complete selected movie set.")
     require(not voices_only or japanese is not None, "--voices-only requires --japanese.")
     if japanese is not None:
         japanese = japanese.resolve(strict=True)
@@ -191,6 +194,8 @@ def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices
         movies = {}
         missing = []
         for name in movie_paths():
+            if compact and not keep_pal and name.endswith("P.PSS"):
+                continue
             record = disc.record(name)
             if record and record[1]:
                 movies[name] = record
@@ -206,6 +211,8 @@ def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices
             # Slim archive, JP movies, merged bake input (allow a non-sparse
             # filesystem on Windows) and the additional texture pack.
             need += 4 * 1024**3
+        if compact:
+            need += copied + (2 * 1024**3 if japanese is not None else 0)
         require(shutil.disk_usage(dest.parent).free >= need, f"Allow at least {need / 2**30:.2f} GiB free at {dest.parent}.")
         work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="vita-data-", dir=str(dest.parent))))
         stage = work / "data"
@@ -241,7 +248,12 @@ def prepare(src, dest, *, baker=None, allow_missing=False, japanese=None, voices
             subprocess.run([sys.executable, "-B", str(UNDUB_TOOL), str(japanese), str(stage / "undub"),
                             "--bake", str(stage), "--sgdstitch", str(executable), "--pack-out", str(stage)],
                            check=True)
-        result, warnings = check_folder(stage, require_movies=not allow_missing, japanese=japanese is not None)
+        if compact:
+            from compact import build
+            result, warnings = build(stage, work / "compact", keep_pal=keep_pal)
+            stage = work / "compact"
+        else:
+            result, warnings = check_folder(stage, require_movies=not allow_missing, japanese=japanese is not None)
         require(not dest.exists() and not dest.is_symlink(), "Output folder appeared during preparation. Choose another path.")
         stage.rename(dest)
         for line in result:
@@ -268,11 +280,14 @@ def main():
     parser.add_argument("--chinese", type=Path, help="Also prepare Simplified Chinese text from the Feigao SLPS-25074 disc")
     parser.add_argument("--baker", type=Path, help="Use a locally built sgdstitch executable")
     parser.add_argument("--allow-missing-movies", action="store_true", help="Allow incomplete cutscene folders")
+    parser.add_argument("--compact", action="store_true", help="Write lossless compact archives and 60 Hz movies")
+    parser.add_argument("--keep-pal", action="store_true", help="With --compact, retain the PAL copies too")
     args = parser.parse_args()
     try:
         prepare(args.source, args.out, baker=args.baker, allow_missing=args.allow_missing_movies,
-                japanese=args.japanese, voices_only=args.voices_only, chinese=args.chinese)
-    except (OSError, InvalidData, subprocess.CalledProcessError, OverflowError) as error:
+                japanese=args.japanese, voices_only=args.voices_only, chinese=args.chinese,
+                compact=args.compact, keep_pal=args.keep_pal)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, OverflowError, struct.error) as error:
         print(f"ERROR  {error}", file=sys.stderr)
         return 1
     return 0

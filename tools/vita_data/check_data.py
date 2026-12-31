@@ -6,10 +6,15 @@ import configparser
 from contextlib import ExitStack
 import hashlib
 import importlib.util
-import mmap
 from pathlib import Path
 import struct
 import sys
+
+if __package__:
+    from .compact_reader import InvalidData, Logical, check_movies, require
+else:
+    from compact_reader import InvalidData, Logical, check_movies, require
+
 
 HD, BD = "IMG_HD.BIN", "IMG_BD.BIN"
 KIT = Path(__file__).resolve().parent
@@ -35,15 +40,6 @@ TEX2D = struct.Struct("<QQHHIII")
 DERIVED = struct.Struct("<QIIII")
 PATCH = struct.Struct("<II16s16s")
 UINT = struct.Struct("<I")
-
-
-class InvalidData(ValueError):
-    """The supplied data cannot be validated for a standard installation."""
-
-
-def require(condition, detail):
-    if not condition:
-        raise InvalidData(detail)
 
 
 def movie_paths(*, japanese=False):
@@ -76,17 +72,12 @@ def check_archives(folder):
     """Mirror CheckGameData in mikupan/host/asset_check.cpp."""
     hd, bd = folder / HD, folder / BD
     check_index_size(hd.stat().st_size)
-    size = bd.stat().st_size
-    require(size > 0, f"{BD} is empty.")
-    raw = hd.read_bytes()
-    require(len(raw) == ENTRY_COUNT * INDEX.size, f"{HD} changed during the check.")
-    entries = list(INDEX.iter_unpack(raw))
-    for i, (sector, length) in enumerate(entries):
-        require(sector * 2048 + length <= size, f"{HD} entry {i} extends beyond {BD}. Check the disc pair.")
-    sector, length = entries[MESSAGE_ENTRY]
-    with bd.open("rb") as stream:
-        stream.seek(sector * 2048)
-        table = stream.read(min(512, length))
+    with ExitStack() as stack:
+        archive = Logical(stack, bd, verify=True)
+        size = archive.size
+        raw, entries = read_index(hd, size)
+        sector, length = entries[MESSAGE_ENTRY]
+        table = archive[sector * 2048:sector * 2048 + min(512, length)]
     require(len(table) >= 4, "Missing message bank in IMG_BD.BIN.")
     first = UINT.unpack_from(table)[0]
     require(200 <= first <= len(table) and first % 4 == 0, "Invalid message bank. Check that the archives match.")
@@ -95,20 +86,32 @@ def check_archives(folder):
     return raw, entries
 
 
+def read_index(hd, size):
+    raw = hd.read_bytes()
+    require(len(raw) == ENTRY_COUNT * INDEX.size, f"{HD} changed during the check.")
+    entries = list(INDEX.iter_unpack(raw))
+    for i, (sector, length) in enumerate(entries):
+        require(sector * 2048 + length <= size, f"{HD} entry {i} extends beyond {BD}. Check the disc pair.")
+    return raw, entries
+
+
 def check_pack(pack, bd, raw, entries, japanese_bd=None, jp_offset=None):
     """Mirror the v4 OpenPack metadata and BD probes, without loading pixels."""
-    size = pack.stat().st_size
-    require(size >= HEADER.size, f"{pack.name} is incomplete.")
-    with pack.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data, ExitStack() as stack:
-        local = stack.enter_context(bd.open("rb"))
-        local_size = bd.stat().st_size
-        expected_size = local_size
+    with ExitStack() as stack:
+        data = Logical(stack, pack, texture=True, base=pack.with_name(EU_PACK) if japanese_bd else None, verify=True)
+        size = data.size
+        local = Logical(stack, bd)
+        expected_size = local.size
         if japanese_bd is not None:
-            require(jp_offset is not None and local_size <= jp_offset, "Invalid archive boundary.")
-            japanese = stack.enter_context(japanese_bd.open("rb"))
-            expected_size = jp_offset + japanese_bd.stat().st_size
+            require(jp_offset is not None and local.size <= jp_offset, "Invalid archive boundary.")
+            japanese = Logical(stack, japanese_bd)
+            expected_size = jp_offset + japanese.size
+
+        def unpack(record, at=0):
+            return record.unpack(data[at:at+record.size])
+
         (magic, version, _, textures, count, tex, overrides, index, hd_size, _, bd_size,
-         pack_size, probes, sprites, nsprites, nderived, derived, patches, ranges, npatches, _) = HEADER.unpack_from(data)
+         pack_size, probes, sprites, nsprites, nderived, derived, patches, ranges, npatches, _) = unpack(HEADER)
         require(magic == b"MPTX" and version == 4, f"{pack.name} is not MPTX v4. Bake it again.")
         require(pack_size == size, f"{pack.name} size mismatch. Check the transfer.")
         require(count == len(entries) and hd_size == len(raw) and bd_size == expected_size,
@@ -120,13 +123,13 @@ def check_pack(pack, bd, raw, entries, japanese_bd=None, jp_offset=None):
             require(start + n * stride <= size, f"Table outside {pack.name} at offset {start}.")
         require(data[index:index + hd_size] == raw, f"{pack.name} contains a different {HD}. Bake it again.")
         for i in range(textures):
-            off, w, h, owner = TEXTURE.unpack_from(data, tex + TEXTURE.size * i)
+            off, w, h, owner = unpack(TEXTURE, tex + TEXTURE.size * i)
             require(owner < textures and off + 4 * w * h <= size, f"Invalid texture {i}.")
-            root = TEXTURE.unpack_from(data, tex + TEXTURE.size * owner)
+            root = unpack(TEXTURE, tex + TEXTURE.size * owner)
             require((root[0], root[3]) == (off, owner), f"Invalid texture owner for {i}.")
         checked = 0
         for i, (sector, length) in enumerate(entries):
-            off, n, _ = OVERRIDE.unpack_from(data, overrides + i * OVERRIDE.size)
+            off, n, _ = unpack(OVERRIDE, overrides + i * OVERRIDE.size)
             if n:
                 require(n == length and off + n <= size, f"Invalid pack override {i}.")
                 middle = ((n // 2) & ~15) if n >= 32 else 0
@@ -135,30 +138,41 @@ def check_pack(pack, bd, raw, entries, japanese_bd=None, jp_offset=None):
                 if japanese_bd is not None and position >= jp_offset:
                     source = japanese
                     position -= jp_offset
-                source.seek(position + middle)
-                sample = source.read(min(16, n))
+                sample = source[position + middle:position + middle + min(16, n)]
                 pos = probes + 16 * i
                 require(len(sample) == min(16, n) and sample.ljust(16, b"\0") == data[pos:pos + 16],
                         f"{BD} probe {i} differs. Bake the pack from this exact disc pair.")
                 checked += 1
-            first, total = INDEX.unpack_from(data, ranges + INDEX.size * i)
+            first, total = unpack(INDEX, ranges + INDEX.size * i)
             require(first + total <= npatches, f"Invalid patch range {i}.")
             for j in range(first, first + total):
-                offset = UINT.unpack_from(data, patches + j * PATCH.size)[0]
+                offset = unpack(UINT, patches + j * PATCH.size)[0]
                 require(offset + 16 <= length, f"Patch {j} extends beyond archive entry {i}.")
         for i in range(nsprites):
-            off, _, w, h, first, n, _ = TEX2D.unpack_from(data, sprites + TEX2D.size * i)
+            off, _, w, h, first, n, _ = unpack(TEX2D, sprites + TEX2D.size * i)
             require(1 <= w <= 4096 and 1 <= h <= 4096 and (not off or off + 4 * w * h <= size)
                     and first + n <= nderived, f"Invalid 2D texture {i}.")
         for i in range(nderived):
-            ref = DERIVED.unpack_from(data, derived + i * DERIVED.size)[1]
-            require(ref < nsprites and TEX2D.unpack_from(data, sprites + ref * TEX2D.size)[0] != 0,
+            ref = unpack(DERIVED, derived + i * DERIVED.size)[1]
+            require(ref < nsprites and unpack(TEX2D, sprites + ref * TEX2D.size)[0] != 0,
                     f"Invalid derived texture {i}.")
     return checked
 
 
 def nonempty(path):
     return path.is_file() and path.stat().st_size > 0
+
+
+def movie_inventory(folder, *, japanese=False):
+    names = list(movie_paths(japanese=japanese))
+    path = folder / "MOVIES.MPV"
+    if not path.exists():
+        return names, [name for name in names if not nonempty(folder / name)]
+    found = check_movies(path, folder.parent / path.name if japanese else None)
+    if not japanese and len(found) == 45:
+        names = [name for name in names if not name.endswith("P.PSS")]
+    require(found == set(names), f"Invalid movie inventory in {path}")
+    return names, []
 
 
 def check_japanese(root, folder, raw, require_movies):
@@ -179,7 +193,8 @@ def check_japanese(root, folder, raw, require_movies):
     require(nonempty(pack), f"Missing {EU_UNDUB}. Prepare it from both discs.")
     require((jp / HD).stat().st_size == count * INDEX.size, "Wrong Japanese disc index. Expected SLPS-25074.")
     jp_hd = (jp / HD).read_bytes()
-    size = (jp / BD).stat().st_size
+    with ExitStack() as stack:
+        size = Logical(stack, jp / BD, verify=True).size
     require(undub.JP_OFFSET + size <= undub.MAX_ARCHIVE_SIZE, "Japanese archive is too large.")
     combined = bytearray(raw)
     for local_id, jp_id in pairs:
@@ -188,15 +203,15 @@ def check_japanese(root, folder, raw, require_movies):
         INDEX.pack_into(combined, local_id * INDEX.size, sector + undub.JP_SECTOR_BASE, length)
     probes = check_pack(pack, folder / BD, combined, list(INDEX.iter_unpack(combined)), jp / BD, undub.JP_OFFSET)
     # Japanese cutscenes use the original unsuffixed names in MOVIE and MOVIE2.
-    movies = list(movie_paths(japanese=True))
-    missing = [p for p in movies if not nonempty(jp / p)]
+    movies, missing = movie_inventory(jp, japanese=True)
     warnings = []
     if missing:
         message = f"{len(missing)} Japanese movies missing or empty, including " + ", ".join(missing[:3])
         require(not require_movies, message)
         warnings.append(message)
+    label = "undub/MOVIES.MPV / " if (jp / "MOVIES.MPV").is_file() else ""
     return [f"{pack} / {len(pairs)} Japanese mappings / {probes} BD probes",
-            f"{len(movies) - len(missing)}/{len(movies)} Japanese cutscenes present and nonempty"], warnings
+            f"{label}{len(movies) - len(missing)}/{len(movies)} Japanese cutscenes present and nonempty"], warnings
 
 
 def configuration_warnings(root, japanese=False):
@@ -244,6 +259,9 @@ def check_folder(root, *, archives_only=False, require_movies=False, japanese=Fa
     require(not japanese or not archives_only,
             "Japanese pack checks require the European game and both texture packs.")
     result = [f"EU / {DISC_ID} / {TITLE_ID} / {len(entries)} entries in {folder}"]
+    with (folder / BD).open("rb") as stream:
+        if stream.read(8) == b"MPBDZSTD":
+            result[0] += " / MPBDZSTD"
     text = folder / JP_TEXT
     if not archives_only and (text.exists() or text.is_symlink()):
         check_japanese_text(text)
@@ -258,10 +276,12 @@ def check_folder(root, *, archives_only=False, require_movies=False, japanese=Fa
         if len(packs) > 1:
             warnings.append(f"Two copies of {EU_PACK}. The root pack takes priority over game/.")
         probes = check_pack(packs[0], folder / BD, raw, entries)
-        result.append(f"{packs[0]} / MPTX v4 / {probes} BD probes")
-    movies = list(movie_paths())
-    missing = [p for p in movies if not nonempty(folder / p)]
-    result.append(f"{len(movies) - len(missing)}/{len(movies)} cutscene files present and nonempty")
+        with packs[0].open("rb") as stream:
+            version = HEADER.unpack(stream.read(HEADER.size))[1]
+        result.append(f"{packs[0]} / MPTX v{version} / {probes} BD probes")
+    movies, missing = movie_inventory(folder)
+    label = "MOVIES.MPV / " if (folder / "MOVIES.MPV").is_file() else ""
+    result.append(f"{label}{len(movies) - len(missing)}/{len(movies)} cutscene files present and nonempty")
     if missing:
         detail = f"{len(missing)} missing or empty cutscene files including " + ", ".join(missing[:3])
         require(not require_movies, detail)
@@ -284,7 +304,7 @@ def main():
     try:
         result, warnings = check_folder(args.folder, archives_only=args.archives_only,
                                         require_movies=args.require_movies, japanese=args.japanese)
-    except (OSError, InvalidData, OverflowError) as error:
+    except (OSError, ValueError, RuntimeError, OverflowError, struct.error) as error:
         print(f"ERROR  {error}", file=sys.stderr)
         return 1
     for line in result:

@@ -524,8 +524,8 @@ static SceUID AllocMappedBlock(const char *name, SceKernelMemBlockType type,
     if (uid < 0)
         return uid;
     void *ptr = nullptr;
-    sceKernelGetMemBlockBase(uid, &ptr);
-    if (sceGxmMapMemory(ptr, size, attrib) != 0)
+    if (sceKernelGetMemBlockBase(uid, &ptr) != 0 || !ptr ||
+        sceGxmMapMemory(ptr, size, attrib) != 0)
     {
         sceKernelFreeMemBlock(uid);
         return -1;
@@ -541,8 +541,8 @@ static SceUID AllocVertexUsseBlock(const char *name, size_t size, void **out_ptr
     if (uid < 0)
         return uid;
     void *ptr = nullptr;
-    sceKernelGetMemBlockBase(uid, &ptr);
-    if (sceGxmMapVertexUsseMemory(ptr, size, out_offset) != 0)
+    if (sceKernelGetMemBlockBase(uid, &ptr) != 0 || !ptr ||
+        sceGxmMapVertexUsseMemory(ptr, size, out_offset) != 0)
     {
         sceKernelFreeMemBlock(uid);
         return -1;
@@ -558,8 +558,8 @@ static SceUID AllocFragmentUsseBlock(const char *name, size_t size, void **out_p
     if (uid < 0)
         return uid;
     void *ptr = nullptr;
-    sceKernelGetMemBlockBase(uid, &ptr);
-    if (sceGxmMapFragmentUsseMemory(ptr, size, out_offset) != 0)
+    if (sceKernelGetMemBlockBase(uid, &ptr) != 0 || !ptr ||
+        sceGxmMapFragmentUsseMemory(ptr, size, out_offset) != 0)
     {
         sceKernelFreeMemBlock(uid);
         return -1;
@@ -5409,6 +5409,7 @@ static void Shutdown()
     }
     g_notif_addr = nullptr;
     g_armed = false;
+    g_arm_notif = {};
 }
 
 /* Frame start: retire the previous bank, harvest finished banks, and zero
@@ -5701,6 +5702,91 @@ static void Submit()
 }
 } /* namespace dq */
 
+template <typename T>
+static void ReleaseMappedBlock(SceUID &uid, T *&ptr, int (*unmap)(void *) = sceGxmUnmapMemory)
+{
+    if (ptr)
+        unmap(ptr);
+    if (uid >= 0)
+        sceKernelFreeMemBlock(uid);
+    ptr = nullptr;
+    uid = -1;
+}
+
+/* Paired with a successful sceGxmInitialize, even when no context exists yet.
+ * The normal shutdown path drains the GPU and releases runtime objects first. */
+static void ReleaseGxmResources()
+{
+    if (g_white_tex_id)
+        g_textures[g_white_tex_id] = TextureEntry{};
+    g_white_tex_id = 0;
+    g_live_textures = 0;
+    g_photo_notif_addr = nullptr;
+    g_photo_notif_serial = 0;
+    dq::Shutdown();
+
+    /* The heaps own the storage for the white texture and shared streams. */
+    g_clear_quad_idx = nullptr;
+    g_clear_quad_verts = nullptr;
+    g_zero_stream = nullptr;
+    g_seq_indices = nullptr;
+    ReleaseMappedBlock(g_uni_ring_uid, g_uni_ring_base);
+    g_uni_ring_offset = 0;
+    g_uni_ring_frame = 0xFFFFFFFFu;
+    g_lpddr_heap.Shutdown();
+    g_lpddr_heap = {};
+    g_cdram_heap.Shutdown();
+    g_cdram_heap = {};
+    ReleaseMappedBlock(g_ring_uid, g_ring_base);
+    g_ring_offset = 0;
+
+    for (int i = kDispBuffers - 1; i >= 0; --i)
+    {
+        if (g_disp_syncs[i])
+            sceGxmSyncObjectDestroy(g_disp_syncs[i]);
+        g_disp_syncs[i] = nullptr;
+        g_disp_surfaces[i] = {};
+        ReleaseMappedBlock(g_disp_uids[i], g_disp_ptrs[i]);
+    }
+    g_front_idx = 0;
+    g_back_idx = 1;
+    g_frame_index = 0;
+    g_frame_draw_start = 0;
+    g_window_sync_used_this_frame = false;
+    if (g_window_rt)
+        sceGxmDestroyRenderTarget(g_window_rt);
+    g_window_rt = nullptr;
+
+    if (g_patcher)
+        sceGxmShaderPatcherDestroy(g_patcher);
+    g_patcher = nullptr;
+    ReleaseMappedBlock(g_patcher_fusse_uid, g_patcher_fusse_ptr, sceGxmUnmapFragmentUsseMemory);
+    ReleaseMappedBlock(g_patcher_vusse_uid, g_patcher_vusse_ptr, sceGxmUnmapVertexUsseMemory);
+    ReleaseMappedBlock(g_patcher_buf_uid, g_patcher_buf_ptr);
+
+    if (g_ctx)
+        sceGxmDestroyContext(g_ctx);
+    g_ctx = nullptr;
+    ReleaseMappedBlock(g_frag_usse_uid, g_frag_usse_ptr, sceGxmUnmapFragmentUsseMemory);
+    ReleaseMappedBlock(g_frag_ring_uid, g_frag_ring_ptr);
+    ReleaseMappedBlock(g_vertex_ring_uid, g_vertex_ring_ptr);
+    ReleaseMappedBlock(g_vdm_uid, g_vdm_ptr);
+    free(g_ctx_host_mem);
+    g_ctx_host_mem = nullptr;
+    sceGxmTerminate();
+    g_gxm_inited = false;
+}
+
+static int FailGxmInit(const char *stage, int rc = -1, int display = -1)
+{
+    if (display >= 0)
+        MikuPan_DiagLog("GXM: %s[%d] failed: 0x%08x", stage, display, (unsigned)rc);
+    else
+        MikuPan_DiagLog("GXM: %s failed: 0x%08x", stage, (unsigned)rc);
+    ReleaseGxmResources();
+    return 0;
+}
+
 int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
                     const char *gpu_driver, int gpu_debug)
 {
@@ -5768,14 +5854,24 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     }
 
     g_ctx_host_mem = malloc(512 * 1024);
+    if (!g_ctx_host_mem)
+        return FailGxmInit("context host memory");
     g_vdm_uid = AllocMappedBlock("ffv_vdm", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                                  256 * 1024, SCE_GXM_MEMORY_ATTRIB_READ, &g_vdm_ptr);
+    if (g_vdm_uid < 0)
+        return FailGxmInit("ffv_vdm", g_vdm_uid);
     g_vertex_ring_uid = AllocMappedBlock("ffv_vring", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                                          4 * 1024 * 1024, SCE_GXM_MEMORY_ATTRIB_READ, &g_vertex_ring_ptr);
+    if (g_vertex_ring_uid < 0)
+        return FailGxmInit("ffv_vring", g_vertex_ring_uid);
     g_frag_ring_uid = AllocMappedBlock("ffv_fring", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                                        1 * 1024 * 1024, SCE_GXM_MEMORY_ATTRIB_READ, &g_frag_ring_ptr);
+    if (g_frag_ring_uid < 0)
+        return FailGxmInit("ffv_fring", g_frag_ring_uid);
     unsigned int fusse_off = 0;
     g_frag_usse_uid = AllocFragmentUsseBlock("ffv_fusse", 1 * 1024 * 1024, &g_frag_usse_ptr, &fusse_off);
+    if (g_frag_usse_uid < 0)
+        return FailGxmInit("ffv_fusse", g_frag_usse_uid);
 
     SceGxmContextParams cp;
     memset(&cp, 0, sizeof(cp));
@@ -5792,10 +5888,10 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     cp.fragmentUsseRingBufferOffset = fusse_off;
 
     rc = sceGxmCreateContext(&cp, &g_ctx);
-    if (rc != 0)
+    if (rc != 0 || !g_ctx)
     {
-        MikuPan_DiagLog("GXM: sceGxmCreateContext failed: 0x%08x", (unsigned)rc);
-        return 0;
+        g_ctx = nullptr;
+        return FailGxmInit("sceGxmCreateContext", rc);
     }
 
     /* Shader patcher */
@@ -5804,8 +5900,14 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
                                          2 * 1024 * 1024,
                                          (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE),
                                          &g_patcher_buf_ptr);
+    if (g_patcher_buf_uid < 0)
+        return FailGxmInit("ffv_pbuf", g_patcher_buf_uid);
     g_patcher_vusse_uid = AllocVertexUsseBlock("ffv_pvusse", 256 * 1024, &g_patcher_vusse_ptr, &p_vusse_off);
+    if (g_patcher_vusse_uid < 0)
+        return FailGxmInit("ffv_pvusse", g_patcher_vusse_uid);
     g_patcher_fusse_uid = AllocFragmentUsseBlock("ffv_pfusse", 256 * 1024, &g_patcher_fusse_ptr, &p_fusse_off);
+    if (g_patcher_fusse_uid < 0)
+        return FailGxmInit("ffv_pfusse", g_patcher_fusse_uid);
 
     SceGxmShaderPatcherParams pp;
     memset(&pp, 0, sizeof(pp));
@@ -5820,10 +5922,10 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     pp.fragmentUsseMemSize = 256 * 1024;
     pp.fragmentUsseOffset = p_fusse_off;
     rc = sceGxmShaderPatcherCreate(&pp, &g_patcher);
-    if (rc != 0)
+    if (rc != 0 || !g_patcher)
     {
-        MikuPan_DiagLog("GXM: sceGxmShaderPatcherCreate failed: 0x%08x", (unsigned)rc);
-        return 0;
+        g_patcher = nullptr;
+        return FailGxmInit("sceGxmShaderPatcherCreate", rc);
     }
 
     /* Window render target + 3 display buffers in CDRAM */
@@ -5835,10 +5937,10 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     wrt.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
     wrt.driverMemBlock = -1;
     rc = sceGxmCreateRenderTarget(&wrt, &g_window_rt);
-    if (rc != 0)
+    if (rc != 0 || !g_window_rt)
     {
-        MikuPan_DiagLog("GXM: CreateRenderTarget(window) failed: 0x%08x", (unsigned)rc);
-        return 0;
+        g_window_rt = nullptr;
+        return FailGxmInit("CreateRenderTarget(window)", rc);
     }
 
     const size_t disp_bytes = (size_t)kDispStride * kDispH * 4U;
@@ -5848,14 +5950,23 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
                                           disp_bytes,
                                           (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE),
                                           &g_disp_ptrs[i]);
+        if (g_disp_uids[i] < 0)
+            return FailGxmInit("ffv_disp", g_disp_uids[i], i);
         memset(g_disp_ptrs[i], 0, disp_bytes);
-        sceGxmColorSurfaceInit(&g_disp_surfaces[i],
-                               SCE_GXM_COLOR_FORMAT_A8B8G8R8,
-                               SCE_GXM_COLOR_SURFACE_LINEAR,
-                               SCE_GXM_COLOR_SURFACE_SCALE_NONE,
-                               SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
-                               kDispW, kDispH, kDispStride, g_disp_ptrs[i]);
-        sceGxmSyncObjectCreate(&g_disp_syncs[i]);
+        rc = sceGxmColorSurfaceInit(&g_disp_surfaces[i],
+                                    SCE_GXM_COLOR_FORMAT_A8B8G8R8,
+                                    SCE_GXM_COLOR_SURFACE_LINEAR,
+                                    SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
+                                    kDispW, kDispH, kDispStride, g_disp_ptrs[i]);
+        if (rc != 0)
+            return FailGxmInit("sceGxmColorSurfaceInit", rc, i);
+        rc = sceGxmSyncObjectCreate(&g_disp_syncs[i]);
+        if (rc != 0 || !g_disp_syncs[i])
+        {
+            g_disp_syncs[i] = nullptr;
+            return FailGxmInit("sceGxmSyncObjectCreate", rc, i);
+        }
     }
 
     /* Dynamic scratch ring (12 MiB uncached write-combining LPDDR so ARM writes are
@@ -5864,6 +5975,8 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     g_ring_uid = AllocMappedBlock("ffv_ring", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                                   kRingSlots * kRingSliceBytes,
                                   SCE_GXM_MEMORY_ATTRIB_READ, &ring_ptr);
+    if (g_ring_uid < 0)
+        return FailGxmInit("ffv_ring", g_ring_uid);
     g_ring_base = (uint8_t *)ring_ptr;
 
     if (!g_cdram_heap.Init("ffv_cdram_pool", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
@@ -5871,13 +5984,15 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
                            (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE)))
     {
         MikuPan_DiagLog("GXM: 60 MiB CDRAM pool failed, retrying 40 MiB");
-        g_cdram_heap.Init("ffv_cdram_pool", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                          40U * 1024U * 1024U,
-                          (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE));
+        if (!g_cdram_heap.Init("ffv_cdram_pool", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                               40U * 1024U * 1024U,
+                               (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE)))
+            return FailGxmInit("40 MiB CDRAM pool");
     }
-    g_lpddr_heap.Init("ffv_lpddr_pool", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                      28U * 1024U * 1024U,
-                      (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE));
+    if (!g_lpddr_heap.Init("ffv_lpddr_pool", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                           28U * 1024U * 1024U,
+                           (SceGxmMemoryAttribFlags)(SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE)))
+        return FailGxmInit("ffv_lpddr_pool");
 
     /* Per-frame ring for default uniform buffer copies (see UniCommit). Without
      * it every draw falls back to the libgxm uniform reserve. */
@@ -5900,16 +6015,23 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
 
     /* Sequential U16 index table + zero stream fallback + clear quad */
     g_seq_indices = (uint16_t *)g_lpddr_heap.Alloc(65536U * sizeof(uint16_t), 64U);
+    if (!g_seq_indices)
+        return FailGxmInit("sequential indices");
     for (uint32_t i = 0; i < 65536U; ++i)
         g_seq_indices[i] = (uint16_t)i;
     g_zero_stream = g_lpddr_heap.Alloc(512U * 1024U, 64U);
-    if (g_zero_stream)
-        memset(g_zero_stream, 0, 512U * 1024U);
+    if (!g_zero_stream)
+        return FailGxmInit("zero stream");
+    memset(g_zero_stream, 0, 512U * 1024U);
 
     g_clear_quad_verts = (float *)g_lpddr_heap.Alloc(4 * 2 * sizeof(float), 16U);
+    if (!g_clear_quad_verts)
+        return FailGxmInit("clear quad vertices");
     static const float kQuad[8] = {-1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f};
     memcpy(g_clear_quad_verts, kQuad, sizeof(kQuad));
     g_clear_quad_idx = (uint16_t *)g_lpddr_heap.Alloc(6 * sizeof(uint16_t), 16U);
+    if (!g_clear_quad_idx)
+        return FailGxmInit("clear quad indices");
     static const uint16_t kQIdx[6] = {0, 1, 2, 0, 2, 3};
     memcpy(g_clear_quad_idx, kQIdx, sizeof(kQIdx));
 
@@ -5921,7 +6043,6 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
         g_photo_notif_serial = 0;
     }
 
-    g_gxm_inited = true;
     g_live_textures = 0;
     g_next_proactive_evict_frame = 0;
     g_movie_yuv_ring = MovieYuvRing{};
@@ -5929,7 +6050,12 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     /* 1x1 white fallback texture */
     static const uint32_t kWhitePx = 0xFFFFFFFFu;
     g_white_tex_id = MikuPan_GPUCreateTextureRGBA8(1, 1, &kWhitePx, 4, 0, 0);
+    /* CreateTextureInternal can return a slot even if TextureInit failed.
+     * For this static upload static_rgba also confirms a valid descriptor. */
+    if (!g_white_tex_id || !g_textures[g_white_tex_id].static_rgba)
+        return FailGxmInit("white fallback texture");
 
+    g_gxm_inited = true;
     MikuPan_DiagLogMemoryAndClocks("gxm_after_init");
     MikuPan_GxmLogHeaps("gxm_after_init");
     return 1;
@@ -5947,7 +6073,6 @@ void MikuPan_GPUShutdown(void)
     sceGxmFinish(g_ctx);
     sceGxmDisplayQueueFinish();
     StopTraceGpu();
-    g_photo_notif_addr = nullptr;
     g_preview_readback = {};
     g_fade_readback = {};
     g_composition_serial = 0;
@@ -6013,43 +6138,7 @@ void MikuPan_GPUShutdown(void)
     }
     g_shaders_loaded = false;
 
-    dq::Shutdown();
-    g_cdram_heap.Shutdown();
-    g_lpddr_heap.Shutdown();
-
-    if (g_ring_base) { sceGxmUnmapMemory(g_ring_base); g_ring_base = nullptr; }
-    if (g_ring_uid >= 0) { sceKernelFreeMemBlock(g_ring_uid); g_ring_uid = -1; }
-    if (g_uni_ring_base) { sceGxmUnmapMemory(g_uni_ring_base); g_uni_ring_base = nullptr; }
-    if (g_uni_ring_uid >= 0) { sceKernelFreeMemBlock(g_uni_ring_uid); g_uni_ring_uid = -1; }
-
-    for (int i = 0; i < kDispBuffers; ++i)
-    {
-        if (g_disp_syncs[i]) { sceGxmSyncObjectDestroy(g_disp_syncs[i]); g_disp_syncs[i] = nullptr; }
-        if (g_disp_ptrs[i]) { sceGxmUnmapMemory(g_disp_ptrs[i]); g_disp_ptrs[i] = nullptr; }
-        if (g_disp_uids[i] >= 0) { sceKernelFreeMemBlock(g_disp_uids[i]); g_disp_uids[i] = -1; }
-    }
-    if (g_window_rt) { sceGxmDestroyRenderTarget(g_window_rt); g_window_rt = nullptr; }
-    if (g_patcher) { sceGxmShaderPatcherDestroy(g_patcher); g_patcher = nullptr; }
-    if (g_patcher_fusse_ptr) { sceGxmUnmapFragmentUsseMemory(g_patcher_fusse_ptr); g_patcher_fusse_ptr = nullptr; }
-    if (g_patcher_vusse_ptr) { sceGxmUnmapVertexUsseMemory(g_patcher_vusse_ptr); g_patcher_vusse_ptr = nullptr; }
-    if (g_patcher_buf_ptr) { sceGxmUnmapMemory(g_patcher_buf_ptr); g_patcher_buf_ptr = nullptr; }
-    if (g_patcher_fusse_uid >= 0) { sceKernelFreeMemBlock(g_patcher_fusse_uid); g_patcher_fusse_uid = -1; }
-    if (g_patcher_vusse_uid >= 0) { sceKernelFreeMemBlock(g_patcher_vusse_uid); g_patcher_vusse_uid = -1; }
-    if (g_patcher_buf_uid >= 0) { sceKernelFreeMemBlock(g_patcher_buf_uid); g_patcher_buf_uid = -1; }
-
-    if (g_ctx) { sceGxmDestroyContext(g_ctx); g_ctx = nullptr; }
-    free(g_ctx_host_mem); g_ctx_host_mem = nullptr;
-    if (g_frag_usse_ptr) { sceGxmUnmapFragmentUsseMemory(g_frag_usse_ptr); g_frag_usse_ptr = nullptr; }
-    if (g_frag_ring_ptr) { sceGxmUnmapMemory(g_frag_ring_ptr); g_frag_ring_ptr = nullptr; }
-    if (g_vertex_ring_ptr) { sceGxmUnmapMemory(g_vertex_ring_ptr); g_vertex_ring_ptr = nullptr; }
-    if (g_vdm_ptr) { sceGxmUnmapMemory(g_vdm_ptr); g_vdm_ptr = nullptr; }
-    if (g_frag_usse_uid >= 0) { sceKernelFreeMemBlock(g_frag_usse_uid); g_frag_usse_uid = -1; }
-    if (g_frag_ring_uid >= 0) { sceKernelFreeMemBlock(g_frag_ring_uid); g_frag_ring_uid = -1; }
-    if (g_vertex_ring_uid >= 0) { sceKernelFreeMemBlock(g_vertex_ring_uid); g_vertex_ring_uid = -1; }
-    if (g_vdm_uid >= 0) { sceKernelFreeMemBlock(g_vdm_uid); g_vdm_uid = -1; }
-
-    sceGxmTerminate();
-    g_gxm_inited = false;
+    ReleaseGxmResources();
 }
 
 /* sceGxmFinish on a runtime path: counted and timed for the perf line. */

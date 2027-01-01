@@ -716,6 +716,11 @@ static void SetSubtitlesFromSource(int type, int no, u_int mframe, int source)
 
             if (window.Contains(frame))
             {
+                // The Japanese opening shows this date as 1986年9月24日, which
+                // reads the same in Chinese and covers both caption lines.
+                if (chinese && stp->mesno == 16 && source == kJapaneseMovieSubtitleSource)
+                    continue;
+
                 if (stp->attr & 0xf0)
                 {
                     if (stp->attr & 0x20)

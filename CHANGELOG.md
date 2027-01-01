@@ -11,6 +11,7 @@ All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) 
 ### Technical details
 
 - The executable contains the Chinese subtitle text for all 252 message IDs used by the EU timelines. It uses the existing Feigao font and centers each line independently. If the pack or fonts fail to load, the game uses the selected European subtitle language.
+- The opening date appears below the English date in the European movie. The Japanese movie already shows it in readable characters, so no caption covers it there.
 - Voice captions are adapted from [kasumi-ko/MikuPan-SimplifiedChinese](https://github.com/kasumi-ko/MikuPan-SimplifiedChinese) (`voice_captions_zh_hans.inc`, AGPL-3.0). Cutscene subtitles were transcribed from the 非高汉化团 fan translation. Additional lines were written for this port.
 
 ### Upgrade notes

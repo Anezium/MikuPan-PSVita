@@ -194,6 +194,10 @@ int main(int argc, char **argv)
         assert(sends == 1 && !draws.empty());
         verify(1);
         reset(); SetMovieSubtitles(40, 26, true); verify(58);
+        // The opening date goes below the English one in the EU movie. The
+        // Japanese movie already shows it in characters Chinese players read.
+        reset(); SetMovieSubtitles(0, 1340, false); verify(16);
+        reset(); SetMovieSubtitles(0, 1340, true); assert(draws.empty());
         reset(); SetSubtitles(0, 18, 995); verify(36);
         reset(); SetSubtitlesFromSource(1, 63, 640 * 2, 1907); verify(179, 342, 80);
         reset(); SetSubtitlesFromSource(2, 0, 0, 1880); verify(199);

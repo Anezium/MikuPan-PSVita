@@ -85,6 +85,9 @@ public:
     int Width(int bank, int glyph) const;
     Message Ingame(int category, int number);
     Message Event(int map, int number);
+#ifdef BUILD_EU_VERSION
+    const uint8_t *ChineseSubtitle(int id) const;
+#endif
     uint8_t *Caption(int index) const;
     uint8_t *MechanismActivated() const;
     uint8_t *CopyScratch(const uint8_t *src, size_t len);

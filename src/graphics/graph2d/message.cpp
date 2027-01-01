@@ -1259,7 +1259,7 @@ void CopyStrDToStr(DISP_STR *s, STR_DAT *d)
 }
 
 // Font choice follows the actual message, including pointers into a second
-// page. The EU language still controls all fallback text and timed subtitles.
+// page. The EU language still controls all fallback text.
 struct MessageFont
 {
     explicit MessageFont(const u_char *text)
@@ -2751,7 +2751,7 @@ int GetStrWidthMain(u_char *str, int type)
         break;
         default:
             n = c[0];
-            w += font.Width(type != 0 ? 2 : 1, n);
+            w += font.Width(type != 0 && !font.chinese ? 2 : 1, n);
             c += 1;
         break;
         }
@@ -2899,9 +2899,6 @@ int SetMessageMov(int path, int type, DISP_STR *s)
     int ny;
     int nxw;
     int nyw;
-    int px[32];
-    int py[32];
-    int pw[32];
     u_char nr;
     u_char ng;
     u_char nb;
@@ -2909,7 +2906,7 @@ int SetMessageMov(int path, int type, DISP_STR *s)
     u_char nfn;
     u_char nfw;
     int nfh;
-    char cwo[256];
+    const MessageFont font(s->str);
 
     c = s->str;
     nxw = s->x_wide;
@@ -2933,7 +2930,7 @@ int SetMessageMov(int path, int type, DISP_STR *s)
         draw_mpri[nmdpri][1] = nmdpkt++;
     }
 
-    SetFontTex(path, 0, 1);
+    SetFontTex(path, 0, 1, font.japanese);
     SetFontEnv(path);
 
     loop = 1;
@@ -2942,38 +2939,6 @@ int SetMessageMov(int path, int type, DISP_STR *s)
     {
         switch(*c)
         {
-        case 0xf0:
-            c++;
-            nfn = *c++;
-            nfw = font_w_b1[nfn];
-            SetFontTex(path, 1, 2);
-            SetFontPat(path, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-            nx += nfw + nxw;
-        break;
-        case 0xf1:
-            c++;
-            nfn = *c++;
-            nfw = font_w_b2[nfn];
-            SetFontTex(path, 1, 3);
-            SetFontPat(path, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-            nx += nfw + nxw;
-        break;
-        case 0xf2:
-            c++;
-            nfn = *c++;
-            nfw = font_w_b3[nfn];
-            SetFontTex(path, 1, 4);
-            SetFontPat(path, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-            nx += nfw + nxw;
-        break;
-        case 0xf3:
-            c++;
-            nfn = *c++;
-            nfw = font_w_b4[nfn];
-            SetFontTex(path, 1, 5);
-            SetFontPat(path, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
-            nx += nfw + nxw;
-        break;
         case 0xfd:
             nr = *++c;
             ng = *++c;
@@ -2998,12 +2963,17 @@ int SetMessageMov(int path, int type, DISP_STR *s)
             s->st |= 0x40;
         break;
         default:
+        {
+            // Unprefixed EU subtitle bytes use bank 2, Feigao uses bank 1.
+            int bank = font.chinese ? 1 : 2;
+            if (*c >= 0xf0 && *c <= (font.chinese ? 0xf4 : 0xf3))
+                bank = 2 + *c++ - 0xf0;
             nfn = *c++;
-            nfw = font_w_b1[nfn];
-            SetFontTex(path, 1, 2);
-            SetFontPat(path, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
+            nfw = font.Width(bank, nfn);
+            font.Draw(path, bank, npri, nfn, nx, ny, nfw, nr, ng, nb, na);
             nx += nfw + nxw;
-        break;
+            break;
+        }
         }
     }
 

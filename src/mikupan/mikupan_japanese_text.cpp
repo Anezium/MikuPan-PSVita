@@ -2,6 +2,7 @@
 #include "mikupan/rendering/mikupan_font_identity.h"
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <utility>
 
 MIKUPAN_NAMESPACE_BEGIN
@@ -11,6 +12,10 @@ Pack pack;
 
 namespace
 {
+#ifdef BUILD_EU_VERSION
+#include "data_eu/subtitles_zh_hans.h"
+#endif
+
 // tools/make_japanese_text.py emits a deterministic pack for SLPS-25074.
 // tools/make_chinese_text.py emits a deterministic pack for Feigao SLPS-25074.
 // Only those exact packs have been verified against the EU bytecode interpreter.
@@ -119,11 +124,27 @@ bool Pack::IsChineseGlyph(int bank, int glyph) const
     return active && chinese && (bank > 1 || (bank == 1 && glyph >= ChineseLatinGlyphs));
 }
 
+#ifdef BUILD_EU_VERSION
+const uint8_t *Pack::ChineseSubtitle(int id) const
+{
+    if (!ActiveChinese() || id < 0 || static_cast<size_t>(id) >= std::size(ChineseSubtitleOffsets))
+        return nullptr;
+    const auto offset = ChineseSubtitleOffsets[id];
+    return offset == 0xffff ? nullptr : ChineseSubtitleBytes + offset;
+}
+#endif
+
 bool Pack::Owns(const uint8_t *p) const
 {
     if (!active || !p) return false;
     if (chinese)
     {
+#ifdef BUILD_EU_VERSION
+        // Like the menu captions, these bytes live in the executable. Include
+        // interior pointers so the width pass can center each line separately.
+        if (reinterpret_cast<uintptr_t>(p) - reinterpret_cast<uintptr_t>(ChineseSubtitleBytes) < sizeof(ChineseSubtitleBytes))
+            return true;
+#endif
         if (reinterpret_cast<uintptr_t>(p) - reinterpret_cast<uintptr_t>(chineseCaptions) < sizeof(chineseCaptions) ||
             reinterpret_cast<uintptr_t>(p) - reinterpret_cast<uintptr_t>(chineseMechanismActivated) < sizeof(chineseMechanismActivated) ||
             reinterpret_cast<uintptr_t>(p) - reinterpret_cast<uintptr_t>(chineseScratch) < sizeof(chineseScratch))

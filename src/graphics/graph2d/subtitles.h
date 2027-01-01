@@ -26,6 +26,7 @@ extern SUBTITLES_SYS subtitles_sys;
 void ContSubtitlesTime(int path, u_int frame);
 void DispNowFrame(int path, u_int frame);
 int GetIndexNums(int *tbl, int no);
+bool TimedSubtitlesReady();
 void MakeMovMes();
 void DrawMovMes(Q_WORDDATA *packet_buf);
 void InitSubtitlesSys();

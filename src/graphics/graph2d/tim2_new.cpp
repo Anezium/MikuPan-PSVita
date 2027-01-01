@@ -14,7 +14,7 @@
 #include "graphics/graph3d/sgdma.h"
 #include "main/glob.h"
 #include "mikupan/mikupan_memory.h"
-#include "mikupan/mikupan_textoverride.h"
+#include "graphics/graph2d/subtitles.h"
 #include "mikupan/rendering/mikupan_renderer.h"
 #include "mikupan/rendering/mikupan_profiler.h"
 #include "mikupan/rendering/mikupan_font_textures.h"
@@ -858,7 +858,7 @@ void DrawAll2DMes_P2()
 #ifdef BUILD_EU_VERSION
 void SendFontTex()
 {
-    if (sys_wrk.language != 0 || MikuPan_EnglishSubtitlesReady())
+    if (TimedSubtitlesReady() && tm2_end_pkt)
     {
         tm2_end_pkt[0] = DMAend;
         tm2_end_pkt[1] = 0;

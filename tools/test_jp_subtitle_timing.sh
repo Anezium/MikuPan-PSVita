@@ -24,5 +24,8 @@ fi
     -fpermissive -fms-extensions -Wno-narrowing -Wno-write-strings \
     -I "$tmp_dir" -I "$root/sdk" -I "$root/src" "${sdl_flags[@]}" \
     "$root/tools/test_jp_subtitle_timing.cpp" \
+    "$root/src/mikupan/mikupan_japanese_text.cpp" \
+    "$root/src/mikupan/rendering/mikupan_font_identity.cpp" \
+    "$root/src/mikupan/bake/mikupan_tim2.cpp" \
     "$root/src/graphics/graph2d/subtitles.cpp" -o "$tmp_dir/test"
 "$tmp_dir/test"

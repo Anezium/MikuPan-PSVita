@@ -8,6 +8,7 @@
 #include "subtitles_timing.h"
 #include "mikupan/io/mikupan_undub.h"
 #include "mikupan/mikupan_textoverride.h"
+#include "mikupan/mikupan_japanese_text.h"
 
 #include "sce/libdma.h"
 #include "sce/libgraph.h"
@@ -513,9 +514,14 @@ int GetIndexNums(int *tbl, int no)
     return -1;
 }
 
+bool TimedSubtitlesReady()
+{
+    return sys_wrk.language != 0 || JapaneseText::pack.ActiveChinese() || MikuPan_EnglishSubtitlesReady();
+}
+
 void MakeMovMes()
 {
-    if (sys_wrk.language != 0 || MikuPan_EnglishSubtitlesReady())
+    if (TimedSubtitlesReady())
     {
         nmdpri = 0;
         nmdpkt = 0;
@@ -528,7 +534,7 @@ void DrawMovMes(Q_WORDDATA *packet_buf)
 {
 	sceDmaChan *DmaGif;
 
-    if (sys_wrk.language != 0 || MikuPan_EnglishSubtitlesReady())
+    if (TimedSubtitlesReady())
     {
         DmaGif = sceDmaGetChan(2);
         sceDmaSend(DmaGif, (u_long128 *)((u_int)packet_buf & DMA_MEM));
@@ -648,7 +654,7 @@ static void SetSubtitlesFromSource(int type, int no, u_int mframe, int source)
 
     pass = 0;
 
-    if (sys_wrk.language == 0 && !MikuPan_EnglishSubtitlesReady())
+    if (!TimedSubtitlesReady())
     {
         subtitles_sys.flg = 0;
         return;
@@ -684,7 +690,8 @@ static void SetSubtitlesFromSource(int type, int no, u_int mframe, int source)
         // Spanish and Italian combine the first two phrases in message
         // 199. Their question is in 200 instead of 201. Keep three cues
         // for text packs that supply a separate line in the third slot.
-        const bool merged = stlp == subtitles_mafuyu_1 && japanese.size() == 3 &&
+        const bool chinese = JapaneseText::pack.ActiveChinese();
+        const bool merged = !chinese && stlp == subtitles_mafuyu_1 && japanese.size() == 3 &&
             (sys_wrk.language == LANG_SPANISH || sys_wrk.language == LANG_ITALIEN) &&
             IsSubtitleSpace((const u_char *)GetIngameMSGAddr(53, 201));
         u_int japanese_end = 0;
@@ -743,9 +750,13 @@ static void SetSubtitlesFromSource(int type, int no, u_int mframe, int source)
                 CopyStrDToStr(&ds, &sd);
 
                 ds.alpha = subtitles_sys.alp;
-                ds.str = (u_char *)GetIngameMSGAddr(53, stp->mesno);
+                // Match GetIngameMSGAddr: active translated text precedes
+                // mods/text. EU overrides use EU bytes and remain on the EU path.
+                // DISP_STR predates const strings. SetMessageMov only reads them.
+                ds.str = chinese ? const_cast<u_char *>(JapaneseText::pack.ChineseSubtitle(stp->mesno))
+                                 : (u_char *)GetIngameMSGAddr(53, stp->mesno);
                 if (ds.str == nullptr) continue;
-                if (sys_wrk.language == LANG_SPANISH && stp->mesno == 229 &&
+                if (!chinese && sys_wrk.language == LANG_SPANISH && stp->mesno == 229 &&
                     !japanese.empty() && IsSubtitleSpace(ds.str))
                 {
                     // The Spanish disc left this ghost's line empty.

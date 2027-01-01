@@ -4,6 +4,9 @@
 With frame tracing enabled, autotest checkpoints and on-demand dumps use
 frametrace.bin. Clean exits write frametrace-exit.bin separately.
 V2 (gpu_scene_markers=1) includes the individual GXM submissions and uploads.
+Both versions can mark title frames and timed interactive OTA waits. Only
+explicitly timed waits are removed from engine intervals. Legacy captures
+cannot distinguish a dialog from another stall after the display gate.
 
 Run with --from-frame/--to-frame to isolate a settled pose. By default all
 late callbacks are printed, including interval-one frames during backoff.
@@ -29,10 +32,11 @@ SCENE_TARGETS = ("scene", "window", "shadow", "copy", "mirror")
 FLAG_NAMES = (
     "backoff", "finder", "vsync", "setup", "fragment", "display-bound",
     "display", "delta", "perf", "state", "gate-timeout", "flag-poll", "sync-diag",
-    "adaptive",
+    "adaptive", "title", "ota-wait",
 )
 (BACKOFF, FINDER, VSYNC, SETUP, FRAGMENT, DISPLAY_BOUND, DISPLAY, DELTA,
- PERF, STATE, GATE_TIMEOUT, FLAG_POLL, SYNC_DIAG, ADAPTIVE) = (1 << bit for bit in range(len(FLAG_NAMES)))
+ PERF, STATE, GATE_TIMEOUT, FLAG_POLL, SYNC_DIAG, ADAPTIVE, TITLE, OTA_WAIT) = (
+    1 << bit for bit in range(len(FLAG_NAMES)))
 
 
 @dataclass(frozen=True)
@@ -94,6 +98,23 @@ class Frame:
     @property
     def late(self):
         return bool(self.flags & DELTA and self.vcount_delta > self.interval)
+
+    @property
+    def ota_wait_ms(self):
+        # The reserved V1/V2 word is in milliseconds, independent of SDL Hz.
+        if not self.flags & OTA_WAIT:
+            return 0
+        return None if self.reserved == 0xffff else self.reserved
+
+    @property
+    def window_ticks(self):
+        stats = self.gpu_scenes
+        if not stats or stats.first_stored:
+            return None
+        windows = [s for s in stats.scenes if s.target == SCENE_TARGETS.index("window")]
+        if not windows or any(not s.begin or s.submit < s.begin for s in windows):
+            return None
+        return sum(s.submit - s.begin for s in windows)
 
 
 def read_exact(stream, size):
@@ -195,6 +216,15 @@ def interval_samples(frames):
                 yield label, end - begin
 
 
+def complete_intervals(frames, following=None):
+    """The next consecutive begin closes the frame, even at a selection boundary."""
+    for i, current in enumerate(frames):
+        end = frames[i + 1] if i + 1 < len(frames) else following
+        if (end is not None and end.frame == current.frame + 1 and current.frame_begin
+                and end.frame_begin > current.frame_begin):
+            yield current, end.frame_begin - current.frame_begin
+
+
 def gameplay_rates(frames, frequency, following=None):
     """Measure entire frame intervals. A hidden tick advances gameplay too.
 
@@ -202,12 +232,10 @@ def gameplay_rates(frames, frequency, following=None):
     without its endpoint, bridge gaps, or assign setup frames to gameplay.
     """
     elapsed = count = ticks = 0
-    for i, current in enumerate(frames):
-        end = frames[i + 1] if i + 1 < len(frames) else following
-        if (end is None or end.frame != current.frame + 1 or current.flags & SETUP
-                or not current.frame_begin or end.frame_begin <= current.frame_begin):
+    for current, duration in complete_intervals(frames, following):
+        if current.flags & SETUP:
             continue
-        elapsed += end.frame_begin - current.frame_begin
+        elapsed += duration
         count += 1
         ticks += current.ticks
     if not elapsed:
@@ -216,16 +244,92 @@ def gameplay_rates(frames, frequency, following=None):
                 fps=count * frequency / elapsed, ticks_per_second=ticks * frequency / elapsed)
 
 
-def print_summary(frames, scale):
+def frame_times(frames, scale, following=None):
+    """Attribute a complete begin-to-begin interval to its starting frame."""
+    for frame, duration in complete_intervals(frames, following):
+        perceived = duration * scale
+        wait = frame.ota_wait_ms
+        # Poll runs after the gate. Allow half a millisecond of rounding.
+        gated = max(0, frame.gate_end - frame.frame_begin) * scale
+        engine = perceived
+        if frame.flags & OTA_WAIT:
+            engine = None if wait is None or wait > perceived - gated + 0.5 else max(gated, perceived - wait)
+        yield frame, perceived, engine
+
+
+def print_peaks(times, scale):
+    if not times:
+        return
+    # Show real engine spikes even when several longer prompts dominate wall time.
+    peaks = sorted(times, key=lambda row: row[1], reverse=True)[:5]
+    measured = [row for row in times if row[2] is not None]
+    peaks.extend(sorted(measured, key=lambda row: row[2], reverse=True)[:5])
+    peaks.extend(row for row in times if row[0].flags & OTA_WAIT)
+
+    def duration(begin, end):
+        return f"{(end - begin) * scale:.3f}" if begin and end >= begin else "--"
+
+    print("\nFrame peaks (ms, five longest perceived and engine intervals plus OTA waits)")
+    print("Prep to first scene and window spans can overlap ticks. Texture uploads are counts/bytes only.")
+    print("Tail is the time after the gate excluding measured OTA. -- means unavailable or unmarked.")
+    seen = set()
+    for f, perceived, engine in peaks:
+        if f.frame in seen:
+            continue
+        seen.add(f.frame)
+        stats = f.gpu_scenes
+        prep = uploads = tail = wait = "--"
+        if stats:
+            uploads = f"{stats.texture_uploads}/{stats.texture_bytes}"
+            if stats.scenes and not stats.first_stored:
+                prep = duration(f.frame_begin, stats.scenes[0].begin)
+        window_ticks = f.window_ticks
+        window = "--" if window_ticks is None else f"{window_ticks * scale:.3f}"
+        phase = " title" if f.flags & TITLE else ""
+        work = "--" if engine is None else f"{engine:.3f}"
+        if f.flags & OTA_WAIT:
+            wait = "overflow" if f.ota_wait_ms is None else str(f.ota_wait_ms)
+        if f.gate_end and engine is not None:
+            tail = f"{engine - (f.gate_end - f.frame_begin) * scale:.3f}"
+        print(f"  f{f.frame}{phase} perceived={perceived:.3f} engine={work} "
+              f"tick1={duration(f.tick1_begin, f.tick1_end)} tick2={duration(f.tick2_begin, f.tick2_end)} "
+              f"prep={prep} textures={uploads} window={window} "
+              f"scene-to-submit={duration(f.scene_submit, f.submit)} "
+              f"gate={duration(f.submit, f.gate_end)} OTA={wait} tail={tail}")
+
+
+def print_summary(frames, scale, following=None):
     groups = defaultdict(list)
     for label, sample in interval_samples(frames):
         groups[label].append(sample * scale)
-    print(f"{'Interval (ms)':44} {'n':>7} {'p50':>10} {'p99':>10} {'p99.9':>10} {'max':>10}")
-    for label in (*INTERVALS, *TAIL_INTERVALS):
+    times = list(frame_times(frames, scale, following))
+    engine = "engine frame (excl. measured OTA)"
+    perceived = "perceived frame (incl. OTA)"
+    title = "title engine frame"
+    window = "window pass (begin -> submit)"
+    ota = "interactive OTA wait"
+    for f, wall, work in times:
+        groups[perceived].append(wall)
+        if work is not None:
+            groups[engine].append(work)
+            if f.flags & TITLE:
+                groups[title].append(work)
+    groups[window] = [ticks * scale for f in frames if (ticks := f.window_ticks) is not None]
+    waits = [f.ota_wait_ms for f in frames if f.flags & OTA_WAIT]
+    groups[ota] = [ms for ms in waits if ms is not None]
+    if not waits:
+        print("No OTA wait marked. Uninstrumented waits remain in engine times.")
+    elif len(groups[engine]) != len(times) or None in waits:
+        print(f"OTA overflow or inconsistent timing: saturated waits={waits.count(None)}, "
+              f"{len(times) - len(groups[engine])} complete intervals omitted from engine stats.")
+    print(f"{'Interval (ms)':44} {'n':>7} {'p50':>10} {'p95':>10} {'p99':>10} {'p99.9':>10} {'max':>10}")
+    for label in (engine, perceived, title, window, ota, *INTERVALS, *TAIL_INTERVALS):
         samples = sorted(groups[label])
-        values = [percentile(samples, p) for p in (0.50, 0.99, 0.999, 1)] if samples else None
-        columns = " ".join(f"{n:10.3f}" for n in values) if values else f"{'--':>10}" * 4
+        values = [percentile(samples, p) for p in (0.50, 0.95, 0.99, 0.999, 1)] if samples else None
+        columns = " ".join(f"{n:10.3f}" for n in values) if values else f"{'--':>10}" * 5
         print(f"{label:44} {len(samples):7d} {columns}")
+
+    print_peaks(times, scale)
 
     hist = defaultdict(Counter)
     for frame in frames:
@@ -367,12 +471,13 @@ def main(argv=None):
     selected = frames[first:last]
     print(f"FFVTRACE v{version}: {len(selected)} selected / {len(frames)} recorded, capacity {capacity}, "
           f"clock {frequency} Hz, deferred lines lost {dropped}")
-    rates = gameplay_rates(selected, frequency, frames[last] if last < len(frames) else None)
+    following = frames[last] if last < len(frames) else None
+    rates = gameplay_rates(selected, frequency, following)
     if rates:
         print(f"Gameplay: {rates['fps']:.2f} frames/s, {rates['ticks_per_second']:.2f} ticks/s "
               f"({rates['intervals']} complete intervals, {rates['ticks']} ticks, "
               f"{rates['seconds']:.3f} s)")
-    print_summary(selected, scale)
+    print_summary(selected, scale, following)
     if version == 2:
         print_scene_summary(selected, scale)
     if not args.summary_only:

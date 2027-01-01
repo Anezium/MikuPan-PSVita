@@ -133,6 +133,10 @@ bool message(void* background, const std::string& text, bool question = false)
 {
     if (!openDialog(text, question, false))
         return false;
+    // Only the modal question/acknowledgement and button release block on
+    // user input. Keep the network check, progress and installation separate.
+    const bool tracing = MikuPan_TraceCurrent() != nullptr;
+    const uint64_t begin = tracing ? SDL_GetPerformanceCounter() : 0;
     bool first = question;
     while (sceMsgDialogGetStatus() == SCE_COMMON_DIALOG_STATUS_RUNNING) {
         if (!VitaDialogPresent(background, first)) {
@@ -150,6 +154,8 @@ bool message(void* background, const std::string& text, bool question = false)
     for (int i = 0; i < 120 && sceCtrlPeekBufferPositive(0, &pad, 1) > 0 &&
          (pad.buttons & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_START)); ++i)
         SDL_Delay(16);
+    if (tracing)
+        MikuPan_TraceOtaWait(begin, SDL_GetPerformanceCounter());
     SDL_PumpEvents();
     SDL_FlushEvents(SDL_EVENT_GAMEPAD_BUTTON_DOWN, SDL_EVENT_GAMEPAD_BUTTON_UP);
     return accepted;

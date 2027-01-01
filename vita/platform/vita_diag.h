@@ -74,6 +74,8 @@ enum {
     MIKUPAN_TRACE_FLAG_POLL = 1u << 11,
     MIKUPAN_TRACE_SYNC_DIAG = 1u << 12,
     MIKUPAN_TRACE_ADAPTIVE = 1u << 13,
+    MIKUPAN_TRACE_TITLE = 1u << 14,
+    MIKUPAN_TRACE_OTA_WAIT = 1u << 15,
 };
 
 /* Main-thread fields only. Other producers publish to separate tagged lanes. */
@@ -83,6 +85,7 @@ typedef struct MikuPan_TraceFrame {
     uint32_t tag;
     uint16_t flags, queue_depth;
     uint8_t ticks, interval, queued;
+    uint32_t ota_wait_us; /* Uses existing tail padding. Round once at dump. */
 } MikuPan_TraceFrame;
 
 enum {
@@ -105,6 +108,8 @@ void MikuPan_TraceUpload(int texture, uint32_t bytes);
 void MikuPan_TraceDisplay(uint32_t tag, uint64_t entry, uint64_t arm, uint64_t exit,
                           uint16_t vcount, uint16_t delta, int delta_valid);
 void MikuPan_TraceDiagnostics(uint64_t begin, uint64_t end);
+/* Frame thread, after presentation. Only interactive message dialogs count. */
+void MikuPan_TraceOtaWait(uint64_t begin, uint64_t end);
 int MikuPan_TraceDump(const char *path);
 int MikuPan_TraceDumpRequested(void);
 void MikuPan_TraceFinishDumpRequest(int dumped);

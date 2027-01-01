@@ -1,5 +1,8 @@
 #ifdef __vita__
 #include "graphics/graph3d/sg_lightpool.h"
+#include "mikupan/mikupan_basictypes.h"
+#include "enums.h"
+#include "main/glob.h"
 #include "vita_clocks.h"
 #endif
 #include "vita_diag.h"
@@ -540,7 +543,14 @@ static int RunGame(int argc, char **argv)
                     MikuPan_DiagMarker("frame");
 #if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
                 if (trace_ok)
+                {
+                    using namespace MIKUPAN_NAMESPACE;
                     MikuPan_TraceBegin((uint32_t)f, SDL_GetPerformanceCounter());
+                    // Include title loading, before the updater accepts prompts.
+                    if (sys_wrk.game_mode == GAME_MODE_OUTGAME &&
+                        (outgame_wrk.mode == OUTGAME_MODE_TITLE_TOP || outgame_wrk.mode == OUTGAME_MODE_TITLE))
+                        MikuPan_TraceCurrent()->flags |= MIKUPAN_TRACE_TITLE;
+                }
 #endif
                 if (f != 0 && cfg.perf_log_period > 0 && (f % cfg.perf_log_period) == 0)
                 {

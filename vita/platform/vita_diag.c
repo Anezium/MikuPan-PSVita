@@ -61,7 +61,9 @@ typedef struct {
     uint32_t frame;
     uint16_t flags, queue_depth, vcount, vcount_delta;
     uint8_t ticks, interval;
-    uint16_t reserved;
+    /* V1/V2 reserved word, meaningful only with MIKUPAN_TRACE_OTA_WAIT.
+     * UINT16_MAX denotes overflow. Never subtract a clipped wait. */
+    uint16_t ota_wait_ms;
 } TraceRecord;
 
 /* V2 appends this header and stored SceneRecords to each V1 record. The
@@ -90,6 +92,7 @@ typedef struct {
 } TraceFrameScenes;
 
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "trace publication must not lock");
+_Static_assert(sizeof(MikuPan_TraceFrame) == 96, "trace frame storage budget");
 _Static_assert(sizeof(TraceHeader) == 40 && sizeof(TraceRecord) == 144, "trace ABI");
 _Static_assert(sizeof(TraceSceneHeader) == 40 && sizeof(TraceSceneRecord) == 40, "scene trace ABI");
 
@@ -283,6 +286,22 @@ void MikuPan_TraceDiagnostics(uint64_t begin, uint64_t end)
         cpu->diag_end = end;
 }
 
+void MikuPan_TraceOtaWait(uint64_t begin, uint64_t end)
+{
+    MikuPan_TraceFrame *cpu = MikuPan_TraceCurrent();
+    if (!cpu || !g_trace_frequency || end <= begin)
+        return;
+    /* A prompt and a result message can share a frame. Saturate before
+     * conversion if the user left a dialog open for a long time. */
+    const uint32_t limit_us = UINT16_MAX * 1000u;
+    const uint64_t elapsed = end - begin;
+    const uint64_t us = elapsed / g_trace_frequency > UINT16_MAX / 1000u
+        ? limit_us : elapsed * 1000000u / g_trace_frequency;
+    cpu->flags |= MIKUPAN_TRACE_OTA_WAIT;
+    cpu->ota_wait_us = us >= limit_us - cpu->ota_wait_us
+        ? limit_us : cpu->ota_wait_us + (uint32_t)us;
+}
+
 static TraceRecord TraceRead(const TraceSlot *slot)
 {
     const MikuPan_TraceFrame *p = &slot->cpu;
@@ -293,6 +312,7 @@ static TraceRecord TraceRead(const TraceSlot *slot)
         .submit = p->submit, .gate_end = p->gate_end, .diag_begin = p->diag_begin, .diag_end = p->diag_end,
         .frame = tag - 1, .flags = p->flags, .queue_depth = p->queue_depth,
         .ticks = p->ticks, .interval = p->interval,
+        .ota_wait_ms = (uint16_t)((p->ota_wait_us + 500u) / 1000u),
     };
     if (g_scene_slots)
     {

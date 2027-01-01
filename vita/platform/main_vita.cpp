@@ -1,5 +1,6 @@
 #ifdef __vita__
 #include "graphics/graph3d/sg_lightpool.h"
+#include "vita_clocks.h"
 #endif
 #include "vita_diag.h"
 #include "vita_livearea.h"
@@ -35,6 +36,7 @@
 #include <memory>
 #include <psp2/io/devctl.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 
 /* Fixed 128 MiB newlib heap (tunable post-Spike 1) and 4 MiB main thread stack. */
@@ -379,16 +381,8 @@ static constexpr char kTracePath[] = "ux0:data/MikuPan/logs/frametrace.bin";
 static constexpr char kTraceExitPath[] = "ux0:data/MikuPan/logs/frametrace-exit.bin";
 #endif
 
-int main(int argc, char **argv)
+static int RunGame(int argc, char **argv)
 {
-#ifdef __vita__
-    scePowerSetArmClockFrequency(444);
-    scePowerSetBusClockFrequency(222);
-    scePowerSetGpuClockFrequency(222);
-    scePowerSetGpuXbarClockFrequency(166);
-#endif
-
-    MikuPan_DiagInit();
     MikuPan_DiagMarker("main_entry");
     VitaLiveArea::Refresh();
 
@@ -415,8 +409,6 @@ int main(int argc, char **argv)
         if (!MikuPan_RunIlp32ContractTests())
         {
             MikuPan_DiagLog("FATAL: ILP32 contract tests failed");
-            MikuPan_PowerShutdown();
-            MikuPan_DiagShutdown();
             return 2;
         }
     }
@@ -426,8 +418,6 @@ int main(int argc, char **argv)
         if (!MikuPan_RunFfmpegProbe())
         {
             MikuPan_DiagLog("FATAL: FFmpeg MPEG-2 probe failed");
-            MikuPan_PowerShutdown();
-            MikuPan_DiagShutdown();
             return 3;
         }
     }
@@ -849,10 +839,30 @@ int main(int argc, char **argv)
     MikuPanLightPool::Stop();
 #endif
     MikuPan_DiagMarker("exit");
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    MikuPan_DiagInit();
+#ifdef __vita__
+    const VitaClocks::Ports clocks{
+        {scePowerGetArmClockFrequency, scePowerSetArmClockFrequency},
+        {scePowerGetBusClockFrequency, scePowerSetBusClockFrequency},
+        {scePowerGetGpuClockFrequency, scePowerSetGpuClockFrequency},
+        {scePowerGetGpuXbarClockFrequency, scePowerSetGpuXbarClockFrequency},
+        sceKernelDelayThread};
+    const auto previous = clocks.Raise();
+#endif
+    const int result = RunGame(argc, argv);
     MikuPan_PowerShutdown();
+#ifdef __vita__
+    clocks.Restore(previous);
+#endif
     MikuPan_DiagShutdown();
 #ifdef __vita__
-    sceKernelExitProcess(0);
+    if (result == 0)
+        sceKernelExitProcess(0);
 #endif
-    return 0;
+    return result;
 }

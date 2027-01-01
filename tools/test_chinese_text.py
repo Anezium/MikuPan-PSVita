@@ -187,7 +187,7 @@ int main(int argc, char **argv)
         assert(JapaneseText::pack.Ingame(41, 4).data == nullptr);   // dropped 6-byte stub
         auto ev = JapaneseText::pack.Event(1, 1);
         assert(ev.data != nullptr && ev.size > 6 && JapaneseText::pack.Owns(ev.data));
-        assert(JapaneseText::pack.Ingame(53, 0).data == nullptr);   // EU timed subtitle track stays EU
+        assert(JapaneseText::pack.Ingame(53, 0).data == nullptr);   // Timed subtitles live outside the pack
     }
 
     return 0;

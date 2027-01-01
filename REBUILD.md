@@ -104,6 +104,24 @@ installer; from `02.31` CMake refuses the option. Run
 `ZERO_CN_PACK=/path/to/ChineseText.bin python3 -B tools/test_vita_chinese_seed.py`
 for the full host install/persistence test.
 
+## Simplified Chinese subtitles from v2.4.1
+
+The EU executable includes the timed subtitle text. The existing
+`ChineseText.bin` supplies the font after restart. To edit captions, update
+`tools/data/chinese_subtitles.tsv` and the character map in
+`tools/data/feigao_glyphs.tsv`, then run `python3 -B tools/gen_chinese_subtitles.py`.
+Commit the generated `src/data_eu/subtitles_zh_hans.h` with the TSV changes.
+Use a literal `\n` between lines. Keep the final tab on an intentionally
+empty row. No game files are required to regenerate the header.
+
+```sh
+python3 -B tools/gen_chinese_subtitles.py --check
+python3 -B tools/test_chinese_subtitles.py
+# With a Git checkout and a local pack, compare European draw calls to v2.4.0
+# and verify each Chinese glyph against the decoded font.
+python3 -B tools/test_chinese_subtitles.py --base b594572f --pack /path/to/ChineseText.bin
+```
+
 ## Check the Japanese audio and movie selection
 
 On a host with SDL3 development files, run the undub test to exercise the

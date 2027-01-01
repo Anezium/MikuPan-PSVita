@@ -7,6 +7,13 @@ https://github.com/Mikompilation/Himuro
 Original PS Vita port: Anezium
 https://github.com/Anezium/MikuPan-PSVita
 
+Simplified Chinese voice subtitles adapted from voice_captions_zh_hans.inc
+by kasumi-ko, MikuPan-SimplifiedChinese (AGPL-3.0)
+https://github.com/kasumi-ko/MikuPan-SimplifiedChinese
+
+Simplified Chinese cutscene subtitles transcribed from the 非高汉化团
+fan translation of Zero (SLPS-25074). Additional lines by the Vita port.
+
 Additional term under GNU AGPL version 3, section 7(b)
 
 For new PS Vita port material contributed by Anezium starting with the

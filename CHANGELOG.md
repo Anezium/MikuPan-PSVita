@@ -2,6 +2,21 @@
 
 All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) are documented here.
 
+## v2.4.1 (`APP_VER 02.41`)
+
+### Player highlights
+
+- **Simplified Chinese subtitles** now accompany movies, real-time cutscenes, tapes, Mafuyu events, ghost appearances and deaths, and priest dialogue. Both European voices and the Japanese Undub keep their existing timings.
+
+### Technical details
+
+- The executable contains the Chinese subtitle text for all 252 message IDs used by the EU timelines. It uses the existing Feigao font and centers each line independently. If the pack or fonts fail to load, the game uses the selected European subtitle language.
+- Voice captions are adapted from [kasumi-ko/MikuPan-SimplifiedChinese](https://github.com/kasumi-ko/MikuPan-SimplifiedChinese) (`voice_captions_zh_hans.inc`, AGPL-3.0). Cutscene subtitles were transcribed from the 非高汉化团 fan translation. Additional lines were written for this port.
+
+### Upgrade notes
+
+- Update from the title screen or install the VPK over your existing bubble. Keep `ux0:data/MikuPan/ChineseText.bin`. If Simplified Chinese is already enabled, the new subtitles appear on launch. Otherwise enable **Settings → Special → Simplified Chinese** and restart.
+
 ## v2.4.0 (`APP_VER 02.40`)
 
 ### Player highlights

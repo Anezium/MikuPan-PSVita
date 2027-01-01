@@ -1862,7 +1862,7 @@ Page SpecialPage(void)
         [] { return JapaneseText::pack.JapaneseAvailable() || mikupan_configuration.japanese_text_enabled != 0; }));
     rows.push_back(Toggle(
         "Simplified Chinese",
-        Fixed("Use Simplified Chinese menus immediately, and Chinese dialogue, notes and item text after restarting when ChineseText.bin is installed. Voices and timed subtitles stay unchanged."),
+        Fixed("Switch menus to Simplified Chinese now. With ChineseText.bin installed, restart for Chinese dialogue, notes, items and timed subtitles. Voices stay unchanged."),
         [] { return mikupan_configuration.chinese_text_enabled != 0; },
         [](bool on) {
             mikupan_configuration.chinese_text_enabled = on ? 1 : 0;

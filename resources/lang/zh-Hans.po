@@ -3799,8 +3799,8 @@ msgstr "无法加载日语字库，将继续使用当前所选的游戏语言。
 msgid "Simplified Chinese"
 msgstr "简体中文"
 
-msgid "Use Simplified Chinese menus immediately, and Chinese dialogue, notes and item text after restarting when ChineseText.bin is installed. Voices and timed subtitles stay unchanged."
-msgstr "立即将菜单切换为简体中文；安装 ChineseText.bin 并重启后，游戏内对话、笔记与道具文本也将显示为简体中文。语音和定时字幕保持不变。"
+msgid "Switch menus to Simplified Chinese now. With ChineseText.bin installed, restart for Chinese dialogue, notes, items and timed subtitles. Voices stay unchanged."
+msgstr "立即将菜单切换为简体中文。安装 ChineseText.bin 并重启后，游戏内对话、笔记、道具文本和定时字幕也将显示为简体中文。语音保持不变。"
 
 msgid "Menus are in Simplified Chinese. Install ChineseText.bin in the game data folder and restart for Chinese in-game text."
 msgstr "菜单已切换为简体中文。将 ChineseText.bin 放入游戏数据文件夹并重启，即可显示简体中文游戏文本。"

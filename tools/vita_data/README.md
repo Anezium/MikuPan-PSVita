@@ -51,7 +51,7 @@ Pour jouer avec la traduction chinoise simplifiée (**零zero[简][汉化测试�
 py -3 make_chinese_text.py "Zero (CN).iso" --out MikuPan
 ```
 
-Copie `ChineseText.bin` à côté de `IMG_HD.BIN` dans `ux0:data/MikuPan/`, puis active **Options → Spécial → Chinois simplifié** (les menus passent immédiatement en chinois simplifié ; redémarre le jeu pour les dialogues, notes, objets et menus PS2). Les voix et sous-titres synchronisés restent inchangés. Pour créer un ZIP autonome :
+Copie `ChineseText.bin` à côté de `IMG_HD.BIN` dans `ux0:data/MikuPan/`, puis active **Options → Spécial → Chinois simplifié** (les menus passent immédiatement en chinois simplifié ; redémarre le jeu pour les dialogues, notes, objets et menus PS2). Depuis la v2.4.1, les sous-titres des voix et des cinématiques passent aussi en chinois après redémarrage. Les voix restent inchangées. Pour créer un ZIP autonome :
 
 ```sh
 py -3 pack_data.py MikuPan --chinese-text-only --out Data-CN-Text.zip
@@ -161,7 +161,7 @@ To play with the Simplified Chinese translation (**零zero[简][汉化测试版]
 py -3 make_chinese_text.py "Zero (CN).iso" --out MikuPan
 ```
 
-Copy `ChineseText.bin` beside `IMG_HD.BIN` in `ux0:data/MikuPan/` and enable **Settings → Special → Simplified Chinese** (port menus switch immediately; restart the game for Chinese in-game dialogue, notes, items and compatible menu textures). Voices and timed subtitles stay unchanged. To create a standalone ZIP:
+Copy `ChineseText.bin` beside `IMG_HD.BIN` in `ux0:data/MikuPan/` and enable **Settings → Special → Simplified Chinese** (port menus switch immediately; restart the game for Chinese in-game dialogue, notes, items and compatible menu textures). From v2.4.1, voice and cutscene subtitles also switch to Chinese after restart. Voices stay unchanged. To create a standalone ZIP:
 
 ```sh
 py -3 pack_data.py MikuPan --chinese-text-only --out Data-CN-Text.zip

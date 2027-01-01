@@ -1990,8 +1990,8 @@ msgstr "Miku (nette)"
 msgid "Simplified Chinese"
 msgstr "Chinois simplifié"
 
-msgid "Use Simplified Chinese menus immediately, and Chinese dialogue, notes and item text after restarting when ChineseText.bin is installed. Voices and timed subtitles stay unchanged."
-msgstr "Passe immédiatement les menus en chinois simplifié ; les dialogues, notes et objets s’affichent en chinois après redémarrage si ChineseText.bin est installé. Les voix et les sous-titres synchronisés restent inchangés."
+msgid "Switch menus to Simplified Chinese now. With ChineseText.bin installed, restart for Chinese dialogue, notes, items and timed subtitles. Voices stay unchanged."
+msgstr "Les menus passent immédiatement en chinois simplifié. Avec ChineseText.bin installé, redémarrez pour traduire les dialogues, notes, objets et sous-titres synchronisés. Les voix restent inchangées."
 
 msgid "Menus are in Simplified Chinese. Install ChineseText.bin in the game data folder and restart for Chinese in-game text."
 msgstr "Menus en chinois simplifié. Installez ChineseText.bin dans le dossier du jeu et redémarrez pour les textes en jeu."

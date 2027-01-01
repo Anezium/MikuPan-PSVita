@@ -155,6 +155,7 @@ void MikuPan_DrawSourceGetCurrent(MikuPan_DrawSourceState *out)
     *out = g_draw_source_stack[g_draw_source_depth - 1];
 }
 
+#ifndef __vita__
 static void DrawSourceGetParent(MikuPan_DrawSourceState *out)
 {
     if (out == NULL)
@@ -214,6 +215,7 @@ static void DrawCapFillSource(MikuPan_DrawCapEntry *e)
     e->source_parent_detail0 = parent.detail0;
     e->source_parent_detail1 = parent.detail1;
 }
+#endif
 
 static int PerfDiagEnvInt(const char *name, int fallback)
 {
@@ -697,6 +699,17 @@ void MikuPan_PerfScopeEnd(MikuPan_PerfScope *s)
 }
 
 /* ── Per-draw-call capture ──────────────────────────────────────────── */
+#ifdef __vita__
+// GXM submits directly. Keep the draw-source frame boundary, but never
+// allocate inspector records or let an empty capture isolate a draw.
+void MikuPan_DrawCapEnable(int)                 {}
+int MikuPan_DrawCapEnabled(void)                { return 0; }
+int MikuPan_DrawCapLastCount(void)              { return 0; }
+const MikuPan_DrawCapEntry *MikuPan_DrawCapLastEntryAt(int) { return nullptr; }
+void MikuPan_DrawCapSetIsolate(int)             {}
+int MikuPan_DrawCapGetIsolate(void)             { return -1; }
+void MikuPan_DrawCapBeginFrame(void)            { g_draw_source_depth = 0; }
+#else
 /// Fixed-cap ring of draw records. Two slots so the UI can read the *last*
 /// frame's draws while the *current* frame is still being filled in — same
 /// double-buffer pattern used for section timings above.
@@ -758,6 +771,7 @@ static int FindShaderIndexForProgram(unsigned int program)
     }
     return -1;
 }
+#endif
 
 /* ── Timed glDraw wrappers ──────────────────────────────────────────── */
 
@@ -765,8 +779,7 @@ void MikuPan_TimedDrawElements(GLenum mode, GLsizei count, GLenum type, const vo
 {
 #ifdef __vita__
     MikuPan_GPUDrawElements(mode, count, type, indices);
-    return;
-#endif
+#else
     int draw_index = g_drawcap_curr_index++;
     int skip = (g_drawcap_isolate >= 0 && draw_index != g_drawcap_isolate);
 
@@ -798,14 +811,14 @@ void MikuPan_TimedDrawElements(GLenum mode, GLsizei count, GLenum type, const vo
         e->skipped     = skip;
         e->ms          = skip ? 0.0f : (float)ms;
     }
+#endif
 }
 
 void MikuPan_TimedDrawArrays(GLenum mode, GLint first, GLsizei count)
 {
 #ifdef __vita__
     MikuPan_GPUDrawArrays(mode, first, count);
-    return;
-#endif
+#else
     int draw_index = g_drawcap_curr_index++;
     int skip = (g_drawcap_isolate >= 0 && draw_index != g_drawcap_isolate);
 
@@ -837,6 +850,7 @@ void MikuPan_TimedDrawArrays(GLenum mode, GLint first, GLsizei count)
         e->skipped     = skip;
         e->ms          = skip ? 0.0f : (float)ms;
     }
+#endif
 }
 
 /* ── Frame timing ───────────────────────────────────────────────────── */

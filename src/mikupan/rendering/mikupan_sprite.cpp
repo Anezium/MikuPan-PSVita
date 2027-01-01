@@ -22,7 +22,12 @@
 #define MIKUPAN_COPY_BOUNDS_NEON 1
 #endif
 
+#ifdef __vita__
+// Full batches flush before the next quad. Keep both deferred queues intact.
+#define TEXTURED_SPRITE_BATCH_MAX 2048
+#else
 #define TEXTURED_SPRITE_BATCH_MAX 4096
+#endif
 #define MESSAGE_SPRITE_QUEUE_MAX 32768
 #define LATE_2D_OVERLAY_QUEUE_MAX 8192
 

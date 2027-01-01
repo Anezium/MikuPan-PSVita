@@ -61,7 +61,7 @@ LIVEAREA = {
 HOST_PATH = re.compile(rb"(?:/Users/|/home/|/private/var/|/Volumes/|/opt/homebrew/|/mnt/[a-z]/|[a-zA-Z]:[\\/]Users[\\/])[^\x00-\x1f]{1,384}", re.I)
 MAX_BYTES = 64 * 1024 * 1024
 EU_ASSET = "Project-Zero-EU-25th.vpk"
-EU_VERSION = "02.40"
+EU_VERSION = "02.41"
 TEXT_INSTALLER_VERSIONS = {"01.21", "01.22", "01.23"}
 CHINESE_TEXT_INSTALLER_VERSIONS = {"02.30"}
 

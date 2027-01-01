@@ -2,6 +2,7 @@
 # Sources: fansub = cutscene subtitles of the Feigao (非高汉化团) fan translation of SLPS-25074,
 #          kasumi-ko = MikuPan-SimplifiedChinese voice captions (AGPL-3.0), port = written for this port.
 # Lines may be split, merged or reworded to follow the EU cues, the in-game names and the glyphs of the Feigao font.
+# ID 16 starts with a blank line, as on the EU disc: the movie shows the date in English on the first line.
 # id	source	text (\n = line break)
 1	fansub	是从什么时候开始的呢……
 2	fansub	我和哥哥看到了\n“不存在的东西”。
@@ -18,7 +19,7 @@
 13	fansub	哥哥说他已经找到\n高峰先生的行踪时，
 14	fansub	我总感觉，
 15	fansub	他要去一个很远很远的地方了。
-16	fansub	一九八六年九月二十四日
+16	fansub	\n一九八六年九月二十四日
 17	kasumi-ko	这本笔记……是老师的。
 18	kasumi-ko	刚才那位是高峰老师……\n他果然来过这里。
 19	fansub	深红！

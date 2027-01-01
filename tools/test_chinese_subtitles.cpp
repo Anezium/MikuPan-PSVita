@@ -180,6 +180,8 @@ int main(int argc, char **argv)
     pack.SetFontsReady(true);
     assert(pack.ActiveChinese());
     assert(!pack.ChineseSubtitle(-1) && !pack.ChineseSubtitle(271));
+    // The movie already shows this date in English on the first subtitle line.
+    assert(pack.ChineseSubtitle(16)[0] == 0xfe);
     u_short pressed = 1, released = 0;
     key_now[8] = &pressed;
     key_now[9] = key_now[11] = &released;

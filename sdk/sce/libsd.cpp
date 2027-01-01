@@ -22,8 +22,32 @@ s32 mVolL[2];
 s32 mVolR[2];
 SDL_AudioDeviceID audio_dev;
 
-static u_short sd_param_regs[0x10000];
-static u_int sd_switch_regs[0x10000];
+// The high byte selects a register. The low byte is either a packed
+// (voice << 1) | core, a core, or 0x80 | core for master/effect volumes.
+static struct {
+    u_short voice[(SD_VP_VOLXR >> 8) + 1][VOICE_NUM];
+    u_short core[((SD_P_EVOLR - SD_P_MVOLL) >> 8) + 1][2];
+} sd_param_regs;
+static u_int sd_switch_regs[((SD_S_VMIXER - SD_S_PMON) >> 8) + 1][2];
+static constexpr unsigned kEndx = (SD_S_ENDX - SD_S_PMON) >> 8;
+
+template<typename T, size_t Rows, size_t Columns>
+static T* RegisterAt(T (&regs)[Rows][Columns], u_short entry, unsigned first)
+{
+    const unsigned offset = entry - first;
+    const unsigned row = offset >> 8;
+    const unsigned column = offset & 0xff;
+    // Reject holes and out-of-range selectors instead of aliasing another voice.
+    return row < Rows && column < Columns ? &regs[row][column] : nullptr;
+}
+
+static u_short* ParamRegister(u_short entry)
+{
+    if (entry < SD_P_MVOLL)
+        return RegisterAt(sd_param_regs.voice, entry, SD_VP_VOLL);
+    return RegisterAt(sd_param_regs.core, entry, SD_P_MVOLL);
+}
+
 static sceSdTransIntrHandler sd_trans_handlers[2];
 static void* sd_trans_common[2];
 static sceSdSpu2IntrHandler sd_spu2_handler;
@@ -59,12 +83,12 @@ static std::mutex param_mutex;
 
 void MikuPan_SdSetVoicePosition(u_short voice, u_short left, u_short right, u_short pitch)
 {
+    if (voice >= VOICE_NUM) return;
     const int index = VoiceIndexFromEntry(voice);
-    if (index >= VOICE_NUM) return;
     std::lock_guard<std::mutex> guard(param_mutex);
-    sd_param_regs[voice | SD_VP_VOLL] = left;
-    sd_param_regs[voice | SD_VP_VOLR] = right;
-    sd_param_regs[voice | SD_VP_PITCH] = pitch;
+    sd_param_regs.voice[SD_VP_VOLL >> 8][voice] = left;
+    sd_param_regs.voice[SD_VP_VOLR >> 8][voice] = right;
+    sd_param_regs.voice[SD_VP_PITCH >> 8][voice] = pitch;
     pending[index] = {left, right, pitch, DirtyLeft | DirtyRight | DirtyPitch};
 }
 
@@ -188,7 +212,7 @@ int sceSdVoiceTrans(short channel, u_short mode, void* m_addr, u_int s_addr, u_i
 
     if (s_addr < sizeof(spuRam)) {
         u_int copy_size = size;
-        if (s_addr + copy_size > sizeof(spuRam)) {
+        if (copy_size > sizeof(spuRam) - s_addr) {
             copy_size = sizeof(spuRam) - s_addr;
         }
         memcpy(((u_char*)spuRam) + s_addr, m_addr, copy_size);
@@ -210,20 +234,22 @@ int sceSdVoiceTransStatus(short channel, short flag)
 
 void sceSdSetSwitch(u_short entry, u_int value)
 {
+    u_int* slot = RegisterAt(sd_switch_regs, entry, SD_S_PMON);
+    if (!slot) return;
     u_int reg = entry & ~0x3f;
     int core = entry & SD_CORE_1;
 
     if (reg != SD_S_KON && reg != SD_S_KOFF && reg != SD_S_ENDX) {
-        sd_switch_regs[entry] = value;
+        *slot = value;
         return;
     }
 
     // A previous note can finish while waiting for the mixer. Clear its
     // end bit only after acquiring the lock, together with the restart.
     VoiceLock();
-    sd_switch_regs[entry] = value;
+    *slot = value;
     if (reg != SD_S_ENDX) {
-        sd_switch_regs[SD_S_ENDX | core] &= ~value;
+        sd_switch_regs[kEndx][core] &= ~value;
         VoiceSetKeySwitchLocked(core, value, reg == SD_S_KON);
     }
     VoiceUnlock();
@@ -231,11 +257,13 @@ void sceSdSetSwitch(u_short entry, u_int value)
 
 u_int sceSdGetSwitch(u_short entry)
 {
+    u_int* slot = RegisterAt(sd_switch_regs, entry, SD_S_PMON);
+    if (!slot) return 0;
     const u_int reg = entry & ~0x3f;
     if (reg != SD_S_KON && reg != SD_S_KOFF && reg != SD_S_ENDX)
-        return sd_switch_regs[entry];
+        return *slot;
     VoiceLock();
-    const u_int value = sd_switch_regs[entry];
+    const u_int value = *slot;
     VoiceUnlock();
     return value;
 }
@@ -283,13 +311,15 @@ static void SetMasterVolRight(int core, u_short val)
 
 void sceSdSetParam(u_short entry, u_short value)
 {
+    u_short* slot = ParamRegister(entry);
+    if (!slot) return;
     u_int reg = entry & ~0x3f;
     int voice_index = VoiceIndexFromEntry(entry);
 
 #ifdef MIKUPAN_LATCH_VOICE_CONTROLS
     {
         std::lock_guard<std::mutex> guard(param_mutex);
-        sd_param_regs[entry] = value;
+        *slot = value;
         if (reg == SD_VP_VOLL || reg == SD_VP_VOLR || reg == SD_VP_PITCH)
         {
             if (voice_index >= VOICE_NUM) return;
@@ -301,7 +331,7 @@ void sceSdSetParam(u_short entry, u_short value)
         }
     }
 #else
-    sd_param_regs[entry] = value;
+    *slot = value;
 #endif
 
     VoiceLock();
@@ -350,7 +380,8 @@ u_short sceSdGetParam(u_short entry)
 #ifdef MIKUPAN_LATCH_VOICE_CONTROLS
     std::lock_guard<std::mutex> guard(param_mutex);
 #endif
-    return sd_param_regs[entry];
+    const u_short* slot = ParamRegister(entry);
+    return slot ? *slot : 0;
 }
 
 void sceSdSetCoreAttr(u_short entry, u_short value)
@@ -384,7 +415,7 @@ void MikuPan_SdSetVoiceEnd(int voice_index)
 
     core = voice_index >= 24 ? SD_CORE_1 : SD_CORE_0;
     voice = voice_index % 24;
-    sd_switch_regs[SD_S_ENDX | core] |= 1u << voice;
+    sd_switch_regs[kEndx][core] |= 1u << voice;
 }
 
 void sceSdSetEffectAttr(int core, sceSdEffectAttr* attr)

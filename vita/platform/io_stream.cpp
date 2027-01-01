@@ -2,6 +2,7 @@
 #include "vita_diag.h"
 
 #include <SDL3/SDL_iostream.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,8 +11,6 @@
 #ifdef __vita__
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
-
-static constexpr int kVitaEnodev = (int)0x80010013; /* SCE_ERROR_ERRNO_ENODEV */
 
 struct VitaReadStream {
     char path[512];
@@ -66,7 +65,7 @@ static Sint64 SDLCALL VitaStreamSeek(void *userdata, Sint64 offset, SDL_IOWhence
         case SDL_IO_SEEK_END: start = s->size; break;
         default: return -1;
     }
-    if (offset < -start || offset > INT64_MAX - start)
+    if (start < 0 || offset < -start || offset > INT64_MAX - start)
         return -1;
     s->pos = start + offset;
     return (Sint64)s->pos;
@@ -77,41 +76,29 @@ static size_t SDLCALL VitaStreamRead(void *userdata, void *ptr, size_t size, SDL
     auto *s = static_cast<VitaReadStream *>(userdata);
     if (size == 0)
         return 0;
-    if (s->pos >= s->size)
+    for (int attempt = 0; attempt < 2; ++attempt)
     {
-        if (status) *status = SDL_IO_STATUS_EOF;
-        return 0;
-    }
+        if ((attempt || s->fd < 0 || s->epoch != MikuPan_PowerGetResumeEpoch()) && !ReopenStream(s))
+            break;
 
-    uint32_t cur_epoch = MikuPan_PowerGetResumeEpoch();
-    if ((s->fd < 0 || s->epoch != cur_epoch) && !ReopenStream(s))
-    {
-        if (status) *status = SDL_IO_STATUS_ERROR;
-        return 0;
+        // Bound each request by the remaining bytes and the signed return
+        // type of sceIoPread without adding a potentially huge size to pos.
+        if (s->pos >= s->size)
+        {
+            if (status) *status = SDL_IO_STATUS_EOF;
+            return 0;
+        }
+        const uint64_t remaining = s->size - s->pos;
+        size_t want = size > INT_MAX ? INT_MAX : size;
+        if (want > remaining) want = (size_t)remaining;
+        const int rc = sceIoPread(s->fd, ptr, (SceSize)want, s->pos);
+        if (rc < 0) continue;
+        if (rc == 0 && status) *status = SDL_IO_STATUS_EOF;
+        s->pos += rc;
+        return (size_t)rc;
     }
-
-    size_t want = size;
-    if ((uint64_t)s->pos + want > (uint64_t)s->size)
-        want = (size_t)(s->size - s->pos);
-
-    int rc = sceIoPread(s->fd, ptr, (SceSize)want, s->pos);
-    if (rc == kVitaEnodev || rc < 0)
-    {
-        if (ReopenStream(s))
-            rc = sceIoPread(s->fd, ptr, (SceSize)want, s->pos);
-    }
-    if (rc < 0)
-    {
-        if (status) *status = SDL_IO_STATUS_ERROR;
-        return 0;
-    }
-    if (rc == 0)
-    {
-        if (status) *status = SDL_IO_STATUS_EOF;
-        return 0;
-    }
-    s->pos += (SceOff)rc;
-    return (size_t)rc;
+    if (status) *status = SDL_IO_STATUS_ERROR;
+    return 0;
 }
 
 static bool SDLCALL VitaStreamClose(void *userdata)

@@ -507,6 +507,14 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
     endif()
     target_link_options(${HOST_EXEC_NAME} PRIVATE ${_vita_link_opts})
 
+    set(_bss_check "${PORT_ROOT}/tools/check_vita_bss.py")
+    set_property(TARGET ${HOST_EXEC_NAME} APPEND PROPERTY LINK_DEPENDS "${_bss_check}")
+    add_custom_command(TARGET ${HOST_EXEC_NAME} POST_BUILD
+        COMMAND "${Python3_EXECUTABLE}" "${_bss_check}"
+            --size "${VITASDK_DIR}/bin/arm-vita-eabi-size" "$<TARGET_FILE:${HOST_EXEC_NAME}>"
+        COMMENT "Checking Vita ELF .bss budget"
+        VERBATIM)
+
     if(MIKUPAN_GPU_BACKEND STREQUAL "gxm")
         target_compile_definitions(${HOST_EXEC_NAME} PRIVATE MIKUPAN_USE_GXM_BACKEND=1)
         target_compile_definitions(${ENGINE_LIB} PRIVATE MIKUPAN_USE_GXM_BACKEND=1)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Verifies PS Vita Spike 1 ELF / VELF / VPK gates (docs/01-architecture.md):
-  - BSS <= 45 MiB
+  - BSS <= 44.5 MiB
   - Loaded RX+RO <= 10 MiB (target) / 20 MiB (hard stop)
   - RX-to-RW import headroom >= 128 KiB (and zero PT_LOAD overlap in VELF)
   - Exactly one 0x02000000 ps2_virtual_ram arena
@@ -19,6 +19,7 @@ import zipfile
 from pathlib import Path
 
 from audit_vita_release import SFO, TITLE, TITLE_ID, parse_sfo
+from check_vita_bss import MAX_BSS_BYTES, parse_sections
 
 
 def run(cmd):
@@ -50,16 +51,6 @@ def parse_phdrs(readelf, path):
     return phdrs
 
 
-def parse_sections(size_bin, path):
-    out = run([size_bin, "-A", str(path)])
-    secs = {}
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) >= 3 and parts[1].isdigit():
-            secs[parts[0]] = int(parts[1])
-    return secs
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--elf", required=True)
@@ -67,7 +58,7 @@ def main():
     ap.add_argument("--velf", default="")
     ap.add_argument("--vpk", default="")
     ap.add_argument("--toolchain-prefix", default="arm-vita-eabi-")
-    ap.add_argument("--max-bss-mib", type=float, default=45.0)
+    ap.add_argument("--max-bss-mib", type=float, default=MAX_BSS_BYTES / (1024 * 1024))
     ap.add_argument("--max-rx-mib", type=float, default=20.0)
     ap.add_argument("--target-rx-mib", type=float, default=10.0)
     ap.add_argument("--min-headroom-kib", type=float, default=128.0)
@@ -103,7 +94,7 @@ def main():
             failures.append(f"RX->RW gap {gap/1024:.1f} KiB < {args.min_headroom_kib} KiB")
 
     secs = parse_sections(size_bin, args.elf)
-    bss = secs.get(".bss", 0)
+    bss = secs[".bss"]
     data = secs.get(".data", 0)
     text = secs.get(".text", 0)
     rodata = secs.get(".rodata", 0)

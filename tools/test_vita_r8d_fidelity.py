@@ -249,7 +249,7 @@ int pic_save_flag, furn_disp_flg, mikupan_game_initialized=1;
 int options, load, save, setup, throttled;
 bool mikupan_hidden_game_tick, pending;
 bool LoadUncoverPending() { return pending; }
-bool MikuPan_GPUFullSpeedInBackoff(bool,int) { return throttled; }
+bool MikuPan_GPUFullSpeedInBackoff(bool enabled,int) { return enabled && throttled; }
 bool MikuPan_RmlOptionsIsOpen() { return options; }
 bool MikuPan_RmlSaveLoadIsOpen() { return load; }
 bool MikuPan_RmlSavePointIsOpen() { return save; }
@@ -262,15 +262,53 @@ void test() {
     for (int mode : {MIKUPAN_FRAME_FULL_30, MIKUPAN_FRAME_ADAPTIVE_60}) {
         mikupan_configuration.renderer.frame_rate_mode = mode;
         for (int *gate : {&pic_save_flag, &photo_wrk.mode, &pause_wrk.mode, &sys_wrk.reset,
-                          &movie_wrk.play_event_sta, &options, &save, &load, &setup, &throttled}) {
+                          &movie_wrk.play_event_sta, &options, &save, &load, &setup}) {
             assert(MikuPan_FullSpeedEligible());
             *gate = 1;
             assert(!MikuPan_FullSpeedEligible());
             *gate = 0;
         }
+        throttled = 1;
+        assert(MikuPan_FullSpeedEligible() == (mode == MIKUPAN_FRAME_ADAPTIVE_60));
+        throttled = 0;
+        for (int event : {INGAME_MODE_EVENT, INGAME_MODE_SPECIAL_EVENT}) {
+            ingame_wrk.mode = event;
+            // EventSceneCtrl sets both bits when SceneDraw takes over from gra3dDraw.
+            ingame_wrk.stts = INGAME_STTS_DSP3D_OFF | 0x08;
+            ev_wrk.movie_on = 4;
+            assert(MikuPan_FullSpeedEligible() && "real-time cutscene lost full speed");
+            mikupan_configuration.renderer.frame_rate_mode = MIKUPAN_FRAME_VARIABLE;
+            assert(!MikuPan_FullSpeedEligible());
+            mikupan_configuration.renderer.frame_rate_mode = mode;
+            throttled = 1;
+            assert(MikuPan_FullSpeedEligible());
+            throttled = 0;
+            for (int *gate : {&movie_wrk.play_event_sta, &pause_wrk.mode, &sys_wrk.reset}) {
+                *gate = 1;
+                assert(!MikuPan_FullSpeedEligible());
+                *gate = 0;
+            }
+            for (int state : {0, 1, 2, 3, 4, 5}) {
+                ev_wrk.movie_on = state;
+                ingame_wrk.stts = INGAME_STTS_DSP3D_OFF;
+                assert(MikuPan_FullSpeedEligible() == (state == 4));
+                ingame_wrk.stts = 0;
+                assert(MikuPan_FullSpeedEligible() == (state <= 2 || state == 4));
+            }
+            ev_wrk.movie_on = 0;
+            ingame_wrk.stts = INGAME_STTS_DSP3D_OFF;
+            furn_disp_flg = 1;
+            assert(MikuPan_FullSpeedEligible());
+            furn_disp_flg = 0;
+            ingame_wrk.stts = 0;
+        }
         ingame_wrk.mode = INGAME_MODE_LOAD_START;
         assert(!MikuPan_FullSpeedEligible());
+        ev_wrk.movie_on = 4;
+        assert(!MikuPan_FullSpeedEligible());
         ingame_wrk.mode = INGAME_MODE_NOMAL;
+        assert(!MikuPan_FullSpeedEligible());
+        ev_wrk.movie_on = 0;
         for (bool h : {false,true}) for (bool p : {false,true}) {
             pending=p; mikupan_hidden_game_tick=h;
             assert(Gra3dHiddenVisualTick() == (h && !p));

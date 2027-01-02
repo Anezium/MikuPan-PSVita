@@ -1133,7 +1133,7 @@ enum GxmFsId
     FS_POSTPROCESS_GRADE,
     FS_MOVIE_YUV,
     FS_HEAT_GHOST,
-    FS_HALL_TEMPORAL_COMPOSITE,
+    FS_HALL_BLUR_PAIR,
     FS_MESH_OPAQUE_SPOT1DU,
     FS_MESH_CUTOUT_SPOT1DU,
     FS_COUNT
@@ -1295,7 +1295,7 @@ static const char *kFsNames[FS_COUNT] = {
     "mesh_cutout_spot3su_f",
     "postprocess_grade_f",
     "movie_yuv_f",
-    "heat_ghost_f", "hall_temporal_composite_f",
+    "heat_ghost_f", "hall_blur_pair_f",
     "mesh_opaque_spot1du_f", "mesh_cutout_spot1du_f"
 };
 
@@ -2176,7 +2176,7 @@ struct PipelineStorage
         SceGxmFragmentProgram *fp=nullptr;
         void *base=nullptr;
     } hall;
-    unsigned hfuse_hits=0;
+    unsigned hblur_hits=0;
     FinderDraw pending[3];
     unsigned count = 0;
     bool queue = false, copy = false;
@@ -2232,11 +2232,11 @@ extern "C" void MikuPan_VitaLogPipeline(unsigned frame)
     auto &p=g_pipeline;
     MikuPan_DiagLogDeferred("perf [DIAG] frame=%u spot_mask=00/01/10/11 draws=%u/%u/%u/%u "
         "triangles=%u/%u/%u/%u mblend_saved=%u mblend_refuse=%u/%u/%u/%u/%u (mat/mode/semi/cut/notex) "
-        "hud_px_saved=%llu tblur_direct/fb=%u/%u zro_hits/reopen=%u/%u fclip_hits=%u fclip3d_hits=%u hfuse_hits=%u",
+        "hud_px_saved=%llu tblur_direct/fb=%u/%u zro_hits/reopen=%u/%u fclip_hits=%u fclip3d_hits=%u hblur_hits=%u",
         frame,p.spots[0],p.spots[1],p.spots[2],p.spots[3],
         p.triangles[0],p.triangles[1],p.triangles[2],p.triangles[3],p.blend[Alpha::Saved],
         p.blend[0],p.blend[1],p.blend[2],p.blend[3],p.blend[4],
-        (unsigned long long)p.hud_px_saved,p.direct,p.fallback_blur,p.zro_hits,p.zro_reopen,p.fclip_hits,p.fclip3d_hits,p.hfuse_hits);
+        (unsigned long long)p.hud_px_saved,p.direct,p.fallback_blur,p.zro_hits,p.zro_reopen,p.fclip_hits,p.fclip3d_hits,p.hblur_hits);
     MikuPan_DiagLogDeferred("perf [DIAG] frame=%u uv_invalid=%u uv_repeat=%u uv_missing=%u "
         "grid_all=%u overlap_semi=%u overlap_cut=%u",frame,p.alpha[Alpha::Invalid],
         p.alpha[Alpha::Repeat],p.alpha[Alpha::Missing],p.alpha[Alpha::GridAll],
@@ -2245,7 +2245,7 @@ extern "C" void MikuPan_VitaLogPipeline(unsigned frame)
     memset(p.spots,0,sizeof(p.spots));
     memset(p.triangles,0,sizeof(p.triangles));
     memset(p.blend,0,sizeof(p.blend));
-    p.hud_px_saved=p.direct=p.fallback_blur=p.zro_hits=p.zro_reopen=p.fclip_hits=p.fclip3d_hits=p.hfuse_hits=0;
+    p.hud_px_saved=p.direct=p.fallback_blur=p.zro_hits=p.zro_reopen=p.fclip_hits=p.fclip3d_hits=p.hblur_hits=0;
 }
 
 static void ResolveFinder(const FinderClip::Rect *clip = nullptr);
@@ -6849,14 +6849,14 @@ void MikuPan_GPUFlushRenderPass(void)
 }
 
 // S2 is open, but has not consumed its first colour sample yet. Preserve
-// the prepared opaque copy until the exact effects sequence is known.
+// the prepared opaque copy until the next draw proves it is the mode-5 history blend.
 static bool DeferHallBase(unsigned history, SceGxmVertexProgram *vp, SceGxmFragmentProgram *fp, void *stream)
 {
     auto &p=g_pipeline;
-    const auto &params=g_fs_params[FS_HALL_TEMPORAL_COMPOSITE];
-    if ((MikuPan_VitaFinderSkipMask & MIKUPAN_HALL_SKIP_FUSE) || p.queue || p.count ||
-        !p.grain || !g_seq_indices || g_scene_w!=960 || g_scene_h!=544 ||
-        params.tex0_unit!=0 || params.tex1_unit!=1 || params.tex2_unit!=2) return false;
+    const auto &params=g_fs_params[FS_HALL_BLUR_PAIR];
+    if ((MikuPan_VitaFinderSkipMask & MIKUPAN_HALL_SKIP_BLURPAIR) || p.queue || p.count ||
+        !g_seq_indices || g_scene_w!=960 || g_scene_h!=544 ||
+        params.tex0_unit!=0 || params.tex1_unit!=1) return false;
     p.hall={history,vp,fp,stream};
     MarkTextureWritten(g_scene_color_id);
     InvalidateDrawCache();
@@ -10096,7 +10096,7 @@ extern "C" void MikuPan_VitaFinishFinderEffects(const FinderClip::Aperture *a, i
     FlushFinder();
 }
 
-static bool HallState(int pipeline, unsigned bytes)
+static bool HallState()
 {
     if (!g_bound_vao || g_bound_vao>=kMaxVaos || g_pipeline.copy || !g_in_scene ||
         g_target!=MIKUPAN_GPU_TARGET_SCENE || g_target_color_id!=g_scene_color_id ||
@@ -10107,51 +10107,32 @@ static bool HallState(int pipeline, unsigned bytes)
         (g_state.depth_test && g_state.depth_func!=GL_ALWAYS)) return false;
     const auto &v=g_vaos[g_bound_vao];
     const unsigned id=v.buffers[0];
-    return v.used && v.pipeline_type==pipeline && v.num_buffers==1 && id && id<kMaxBuffers &&
-           g_buffers[id].used && g_buffers[id].size==bytes && g_buffer_data[id] &&
-           (pipeline==COLOUR4_POSITION4 || g_buffers[id].is_streaming);
-}
-
-static bool QueueHallContrast(const float *rgba, int count)
-{
-    return g_pipeline.hall.current && g_pipeline.count==1 && count==6 && rgba &&
-           g_current_shader==UNTEXTURED_COLOURED_SPRITE_SHADER &&
-           g_state.blend_mode_low==MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD &&
-           HallState(COLOUR4_POSITION4,192) && QueueFinder(GL_TRIANGLES,6,rgba);
+    return v.used && v.pipeline_type==UV4_COLOUR4_POSITION4 && v.num_buffers==1 && id && id<kMaxBuffers &&
+           g_buffers[id].used && g_buffers[id].size==288 && g_buffer_data[id] &&
+           g_buffers[id].is_streaming;
 }
 
 static bool TryHall(unsigned mode, int first, int count)
 {
     auto &p=g_pipeline;
-    if (!p.hall.current || first) return false;
-    if (!p.count && count==6 && mode==GL_TRIANGLES && g_current_shader==HEAT_HAZE_SHADER &&
-        g_uniforms.uFlags2[3]==5 && !g_uniforms.uFlags2[0] &&
-        g_state.blend_mode_low==MIKUPAN_GPU_BLEND_NORMAL && !g_sampler_nearest_override &&
-        HallState(UV4_COLOUR4_POSITION4,288)) {
-        const auto id=g_bound_tex[0];
-        if (!id || id>=kMaxTextures || id==p.hall.current || id==g_scene_color_id) return false;
-        const auto &t=g_textures[id];
-        return t.used && t.is_render_target && t.is_tiled && !t.is_r8 &&
-               t.width==960 && t.height==544 && QueueFinder(mode,6,nullptr);
-    }
-    if (p.count!=2 || mode!=GL_TRIANGLE_STRIP || count!=4 || g_bound_tex[0]!=p.grain ||
-        g_current_shader!=SPRITE_SHADER || g_uniforms.uPadFlags[2] || g_uniforms.uParams1[1]>.001f ||
-        g_state.blend_mode_low!=MIKUPAN_GPU_BLEND_ADDITIVE || !g_sampler_nearest_override ||
-        !HallState(UV4_COLOUR4_POSITION4,192)) return false;
+    if (!p.hall.current || first || p.count || p.queue || count!=6 ||
+        mode!=GL_TRIANGLES || g_current_shader!=HEAT_HAZE_SHADER ||
+        g_uniforms.uFlags2[3]!=5 || g_uniforms.uFlags2[0] || g_sampler_nearest_override ||
+        g_state.blend_mode_low!=MIKUPAN_GPU_BLEND_NORMAL || !HallState()) return false;
+    const auto id=g_bound_tex[0];
+    if (!id || id>=kMaxTextures || id==p.hall.current || id==g_scene_color_id) return false;
+    const auto &t=g_textures[id];
+    if (!t.used || !t.is_render_target || !t.is_tiled || t.is_r8 || t.width!=960 || t.height!=544)
+        return false;
     float quad[4][12];
-    const auto &prev=p.pending[0];
-    if (!Hall::vertices(quad,static_cast<const float *>(prev.stream),
-            static_cast<const float *>(p.pending[1].stream),
-            static_cast<const float *>(g_buffer_data[g_vaos[g_bound_vao].buffers[0]]))) return false;
-    auto *fp=GetOrCreateFragmentProgram(FS_HALL_TEMPORAL_COMPOSITE,VS_SPRITE,0,0,SCE_GXM_COLOR_MASK_ALL,false);
+    const auto *prev=static_cast<const float *>(g_buffer_data[g_vaos[g_bound_vao].buffers[0]]);
+    if (!Hall::vertices(quad,prev)) return false;
+    auto *fp=GetOrCreateFragmentProgram(FS_HALL_BLUR_PAIR,VS_SPRITE,0,0,SCE_GXM_COLOR_MASK_ALL,false);
     void *stream=fp ? AllocRing(sizeof(quad),16) : nullptr;
     if (!stream) return false;
     CopyToGpuMemory(stream,quad,sizeof(quad));
-    const int nearest=g_sampler_nearest_override;
-    g_sampler_nearest_override=0;
-    const bool ready=BindSamplerSlot(0,p.hall.current,true) && BindSamplerSlot(1,prev.texture,false) &&
-                     BindSamplerSlot(2,p.grain,true) && !sceGxmSetVertexStream(g_ctx,0,stream);
-    g_sampler_nearest_override=nearest;
+    const bool ready=BindSamplerSlot(0,p.hall.current,true) && BindSamplerSlot(1,id,false) &&
+                     !sceGxmSetVertexStream(g_ctx,0,stream);
     bool ok=false;
     if (ready) {
         sceGxmSetVertexProgram(g_ctx,p.hall.vp);
@@ -10161,9 +10142,8 @@ static bool TryHall(unsigned mode, int first, int count)
     InvalidateDrawCache();
     if (!ok) return false;
     p.hall={};
-    p.count=0;
     MarkTextureWritten(g_scene_color_id);
-    if (PipelineMarkers()) ++p.hfuse_hits;
+    if (PipelineMarkers()) ++p.hblur_hits;
     return true;
 }
 
@@ -10185,7 +10165,6 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
 
 extern "C" void MikuPan_VitaGpuDrawSolidTriangles(const float *rgba, int count)
 {
-    if (QueueHallContrast(rgba,count)) return;
     if (count == 6 && g_current_shader == UNTEXTURED_COLOURED_SPRITE_SHADER &&
         g_state.blend_mode_low == MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD && rgba && CanQueueFinder(true) &&
         QueueFinder(GL_TRIANGLES, count, rgba)) return;

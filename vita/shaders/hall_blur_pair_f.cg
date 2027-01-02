@@ -1,0 +1,22 @@
+float3 blurRGB(float3 cur, float3 prev, float t)
+{
+    return lerp(cur, prev, t);
+}
+
+float blurAlpha(float cur, float t)
+{
+    return t + (1.0f - t) * cur;
+}
+
+// Fragment inputs from sprite_v. Previous alpha is ignored by mode 5.
+float4 main(
+    float2 currentUV : TEXCOORD0,
+    float2 historyUV : TEXCOORD1,
+    float4 color : TEXCOORD2,
+    uniform sampler2D uTexture,
+    uniform sampler2D uAuxTexture)
+{
+    float4 cur = tex2D(uTexture, currentUV);
+    float3 prev = tex2D(uAuxTexture, historyUV).rgb;
+    return float4(blurRGB(cur.rgb, prev, color.a), blurAlpha(cur.a, color.a));
+}

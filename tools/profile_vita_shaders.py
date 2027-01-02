@@ -157,6 +157,7 @@ def usage(name):
         "shadow_sil_v": "projection silhouette", "shadow_sil_f": "silhouette",
         "mesh_shadow_caster_f": "émetteur texturé", "finder_blur_f": "flou pleine taille",
         "finder_blur_prefilter_f": "préfiltre 3×3", "finder_blur_composite_f": "vignettage",
+        "hall_blur_pair_f": "flou temporel, deux images",
         "finder_dither_boost_f": "tramage du viseur",
     }.get(name, name[:-2].replace("_", " "))
 

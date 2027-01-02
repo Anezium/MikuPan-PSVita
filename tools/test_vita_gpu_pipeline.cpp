@@ -399,12 +399,12 @@ namespace HallTest {
 enum { UV4_COLOUR4_POSITION4, COLOUR4_POSITION4, GL_TRIANGLES, GL_TRIANGLE_STRIP,
        SPRITE_SHADER, HEAT_HAZE_SHADER, UNTEXTURED_COLOURED_SPRITE_SHADER, GL_ALWAYS,
        MIKUPAN_GPU_BLEND_NORMAL, MIKUPAN_GPU_BLEND_ADDITIVE, MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD,
-       SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, FS_HALL_TEMPORAL_COMPOSITE,
+       SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, FS_HALL_BLUR_PAIR,
        VS_SPRITE, SCE_GXM_COLOR_MASK_ALL };
 constexpr unsigned kMaxBuffers=2,kMaxVaos=2,kMaxTextures=5;
 unsigned g_bound_vao=1, g_bound_tex[1], g_target=1, MIKUPAN_GPU_TARGET_SCENE=1;
 unsigned g_target_color_id=1,g_scene_color_id=1;
-int g_ctx,g_seq_indices,g_current_shader,g_shader_override=-1,g_sampler_nearest_override;
+int g_ctx,g_seq_indices=1,g_current_shader,g_shader_override=-1,g_sampler_nearest_override;
 bool g_skip_draw,g_pass_failed,g_scissor_enabled,g_in_scene=true;
 int g_viewport[]={0,0,791,448},g_logical_scene_w=791,g_logical_scene_h=448;
 struct { bool used=true; int pipeline_type; unsigned num_buffers=1,buffers[1]={1}; } g_vaos[2];
@@ -415,20 +415,21 @@ struct {
     bool depth_write,blend_enabled=true,fill_line,depth_test;
     int fixed_alpha=-1,color_mask=SCE_GXM_COLOR_MASK_ALL,depth_func,blend_mode_low;
 } g_state;
+using SceGxmVertexProgram=int;
+using SceGxmFragmentProgram=int;
+constexpr unsigned MIKUPAN_HALL_SKIP_BLURPAIR=512;
+int g_scene_w=960, g_scene_h=544;
+unsigned MikuPan_VitaFinderSkipMask;
+struct { int tex0_unit=0,tex1_unit=1; } g_fs_params[FS_HALL_BLUR_PAIR+1];
 struct Pipeline {
-    struct { unsigned current=2; int vp; } hall;
-    struct { unsigned texture; void *stream; } pending[2];
-    unsigned count=0,grain=4,hfuse_hits=0;
-    bool copy=false;
+    struct { unsigned current; int *vp,*fp; void *base; } hall;
+    unsigned count=0,hblur_hits=0;
+    bool queue=false,copy=false;
 } g_pipeline;
+void ApplyViewportAndClip() {}
 void *g_buffer_data[2];
 float ring[48];
 int failure;
-bool QueueFinder(unsigned,int,const float *) {
-    assert(g_pipeline.count<2);
-    g_pipeline.pending[g_pipeline.count++]={g_bound_tex[0],g_buffer_data[1]};
-    return true;
-}
 void *AllocRing(unsigned,int) { return failure==4 ? nullptr : ring; }
 void CopyToGpuMemory(void *d,void *s,unsigned n) { memcpy(d,s,n); }
 int *GetOrCreateFragmentProgram(int,int,int blend,int,int,bool) { assert(!blend); return &g_ctx; }
@@ -437,7 +438,7 @@ bool BindSamplerSlot(unsigned slot,unsigned id,bool point) {
     return failure!=5;
 }
 int sceGxmSetVertexStream(int,int,void*) { return 0; }
-void sceGxmSetVertexProgram(int,int) {}
+void sceGxmSetVertexProgram(int,int*) {}
 void sceGxmSetFragmentProgram(int,int*) {}
 int DrawGxm(int,int,int,int count) { assert(count==4); return failure==6; }
 void InvalidateDrawCache() {}
@@ -445,46 +446,40 @@ void MarkTextureWritten(unsigned) {}
 bool PipelineMarkers() { return true; }
 #include "hall_draw.inc"
 void test() {
-    for (failure=0;failure<=8;++failure) {
+    for (failure=0;failure<=10;++failure) {
         g_pipeline=Pipeline{};
-        float prev[72]={},contrast[48]={},grain[48]={};
+        MikuPan_VitaFinderSkipMask=failure==1 ? MIKUPAN_HALL_SKIP_BLURPAIR : 0;
+        const bool deferred=DeferHallBase(2,&g_ctx,&g_ctx,ring);
+        assert(deferred==(failure!=1));
+        float prev[72]={};
         for (int j=0;j<6;j++) {
             const int c=std::array{0,1,2,2,1,3}[j];
-            auto *p=prev+12*j, *k=contrast+8*j;
+            auto *p=prev+12*j;
             p[0]=c&1; p[1]=c>>1;
             p[4]=p[5]=p[6]=p[11]=1;
             p[7]=57.f/128;
-            p[8]=c&1 ? 1 : -1; p[9]=c&2 ? -1 : 1;
-            k[0]=k[1]=k[2]=.392157f; k[3]=k[7]=1;
-            k[4]=(c&2 ? 1 : -1)-.00125f; k[5]=(c&1 ? -1 : 1)+.0022f;
+            p[8]=c&1 ? 1.003f : -1.001f; p[9]=c&2 ? -1.004f : 1.002f;
         }
-        for (int j=0;j<4;j++) {
-            auto *p=grain+12*j;
-            p[0]=j&1 ? 7.5f : 0; p[1]=j&2 ? 4.25f : 0;
-            p[4]=p[5]=p[6]=p[7]=p[11]=1;
-            p[8]=j&1 ? 1 : -1; p[9]=j&2 ? -1 : 1;
-        }
-        g_sampler_nearest_override=0;
-        g_bound_tex[0]=3; g_buffer_data[1]=prev;
+        g_bound_tex[0]=failure==8 ? 2 : 3; g_buffer_data[1]=prev;
         g_vaos[1].pipeline_type=UV4_COLOUR4_POSITION4; g_buffers[1].size=288;
         g_state.blend_mode_low=MIKUPAN_GPU_BLEND_NORMAL; g_current_shader=HEAT_HAZE_SHADER;
-        assert(TryHall(GL_TRIANGLES,0,6));
-        g_vaos[1].pipeline_type=COLOUR4_POSITION4; g_buffers[1].size=192;
-        g_state.blend_mode_low=MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD;
-        g_current_shader=UNTEXTURED_COLOURED_SPRITE_SHADER; g_buffer_data[1]=contrast;
-        if (failure==1) { assert(!TryHall(GL_TRIANGLES,0,3)); continue; }
-        assert(QueueHallContrast(contrast,6));
-        g_sampler_nearest_override=1;
-        g_bound_tex[0]=4; g_buffer_data[1]=grain;
-        g_vaos[1].pipeline_type=UV4_COLOUR4_POSITION4;
-        g_state.blend_mode_low=MIKUPAN_GPU_BLEND_ADDITIVE; g_current_shader=SPRITE_SHADER;
+        g_uniforms.uFlags2[3]=failure==3 ? 4 : 5;
         if (failure==2) prev[8]=0;
-        if (failure==3) contrast[0]=0;
         if (failure==7) g_pipeline.copy=true;
-        if (failure==8) for (int i=0;i<6;++i) contrast[i*8+3]=0;
-        assert(TryHall(GL_TRIANGLE_STRIP,0,4)==!failure);
-        assert(g_pipeline.count==(failure ? 2u : 0u) && g_pipeline.hfuse_hits==!failure);
-        assert(g_sampler_nearest_override==1);
+        if (failure==9) prev[7]=0;
+        if (failure==10) prev[12]=.99f;
+        assert(TryHall(GL_TRIANGLES,0,6)==!failure);
+        assert(!g_pipeline.count && g_pipeline.hblur_hits==!failure);
+        if (failure) {
+            assert(g_pipeline.hall.current==(deferred ? 2u : 0u));
+            continue;
+        }
+        assert(!g_pipeline.hall.current && "blur pair must complete before contrast/grain");
+        for (int j=0;j<4;++j) {
+            const float *p=prev+(j==3 ? 5 : j)*12, *d=ring+j*12;
+            assert(d[2]==p[0] && d[3]==p[1] && d[7]==p[7] && d[8]==p[8] && d[9]==p[9]);
+            assert(d[0]==(p[8]+1)*.5f && d[1]==(1-p[9])*.5f);
+        }
     }
 }
 }
@@ -717,28 +712,20 @@ static void spots()
 #include <random>
 
 // Compile the production Cg channel arithmetic as scalar C++.
-static float saturate(float x) { return x<0 ? 0 : x>1 ? 1 : x; }
 static float lerp(float a,float b,float t) { return a+(b-a)*t; }
 #include "hall.inc"
 static void hall()
 {
     int worst=0;
-    for (unsigned seed : {768u,512u,17u}) {
-        std::mt19937 rng(seed);
-        for (int i=0;i<20000;++i) {
-            const int a=i<256 ? i : rng()%256, b=i<256 ? 255-i : rng()%256;
-            const int noise=rng()%256, alpha=i%3 ? rng()%256 : 0;
-            const float k=i%4 ? .392157f : 0, t=(rng()%129)/128.f;
-            const int first=std::lround((1.-t)*a+t*b);
-            const int second=std::lround(first*(1.+k));
-            const int value=std::lround(second+noise*alpha/255.);
-            const int reference=value>255 ? 255 : value;
-            int pixel=std::lround(255*composite(a/255.f,b/255.f,t,k,noise/255.f,alpha/255.f));
-            int delta=std::abs(reference-pixel);
+    for (int i=0;i<=128;++i) for (int a=0;a<256;++a) for (int b=0;b<256;++b) {
+        const float t=i/128.f;
+        const int rgb=std::lround(255*blurRGB(a/255.f,b/255.f,t));
+        const int alpha=std::lround(255*blurAlpha(a/255.f,t));
+        for (int delta : {std::abs(rgb-((128-i)*a+i*b+64)/128),
+                          std::abs(alpha-((128-i)*a+i*255+64)/128)})
             if (delta>worst) worst=delta;
-        }
     }
-    std::printf("60000 RGBA8 Hall channels max delta %d/255\n",worst);
+    std::printf("65536 RGBA8 pairs x 129 weights, RGB and alpha max delta %d/255\n",worst);
     assert(worst<=1);
 }
 

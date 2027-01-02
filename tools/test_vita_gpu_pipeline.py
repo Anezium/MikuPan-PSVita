@@ -61,7 +61,7 @@ class Pipeline(unittest.TestCase):
                      "-I", ROOT / "vita/gpu_gxm", "-fno-sanitize-recover=all",
                      "-fsanitize=" + os.getenv("MIKUPAN_SANITIZE", "address,undefined")]
             gpu = (ROOT / "vita/gpu_gxm/mikupan_gpu_gxm.cpp").read_text(encoding="utf-8")
-            cg = (ROOT / "vita/shaders/hall_temporal_composite_f.cg").read_text(encoding="utf-8")
+            cg = (ROOT / "vita/shaders/hall_blur_pair_f.cg").read_text(encoding="utf-8")
             (Path(work) / "hall.inc").write_text(cg.split("// Fragment")[0].replace("float3", "float"), encoding="utf-8")
             (Path(work) / "tick.inc").write_text("\n".join(tick_definitions(gpu)), encoding="utf-8")
             finder = gpu[gpu.index("struct FinderDraw"):gpu.index("struct PipelineStorage")]
@@ -70,7 +70,7 @@ class Pipeline(unittest.TestCase):
                 "MikuPan_VitaFinishFinderEffects", "MikuPan_VitaGpuDrawSolidTriangles")]
             (Path(work) / "finder.inc").write_text(finder + MOCK + "\n".join(definitions), encoding="utf-8")
             (Path(work) / "hall_draw.inc").write_text("\n".join(function(gpu,n) for n in
-                ("HallState","QueueHallContrast","TryHall")), encoding="utf-8")
+                ("DeferHallBase","HallState","TryHall")), encoding="utf-8")
             (Path(work) / "hud.inc").write_text(hud_definitions(gpu), encoding="utf-8")
             subprocess.run(args + ["-I", work, Path(__file__).with_suffix(".cpp"), "-o", exe], check=True)
             subprocess.run([exe], check=True)
@@ -85,7 +85,6 @@ static struct {
     FinderClip::Scene finder;
 } g_pipeline{};
 [[maybe_unused]] static void FlushHallBase() { g_pipeline.hall.current=0; }
-static bool QueueHallContrast(const float *,int) { return false; }
 static void ResolveFinder(const FinderClip::Rect *clip = nullptr);
 static void FlushFinder() { if (g_pipeline.count) ResolveFinder(); }
 """

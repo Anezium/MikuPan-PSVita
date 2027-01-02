@@ -39,6 +39,16 @@ class ShaderProfileTests(unittest.TestCase):
                 for name in r.attributes:
                     self.assertIn(name, src)
 
+    def test_blur_pair(self):
+        pair = self.by_name["hall_blur_pair_f"]
+        self.assertLessEqual(pair.instructions, 16)
+        self.assertLessEqual(pair.temp, 4)
+        self.assertEqual((pair.fetches, pair.prefetch), (2, 2))
+        self.assertEqual(pair.samplers, ["uTexture", "uAuxTexture"])
+        self.assertNotRegex((SHADERS / "hall_blur_pair_f.cg").read_text(), r"WPOS|discard|floor")
+        self.assertEqual(hashlib.sha256((SHADERS / "heat_ghost_f.gxp").read_bytes()).hexdigest(),
+                         "2b6ea13da961193b177be3496f85cc4ce9d00cbcaf621d141d28020b2bcc3c4c")
+
     def test_reference_programs(self):
         # Independent gxptool dump/disasm anchors, including both texture paths.
         skin = self.by_name["mesh_0x2_skin_v"]

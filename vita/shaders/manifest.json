@@ -426,10 +426,10 @@
       "gxp_bytes": 2408,
       "discard": false
     },
-    "hall_temporal_composite_f": {
-      "cg_sha256": "8187dff77e3455a462fdfd1909f563c25ed974ff48eb7a63b1fdbb4f3886f09f",
-      "gxp_sha256": "ea125d9c3fa609dd30d22037465956787d39e3288e5cb13161deda0c4389e580",
-      "gxp_bytes": 736,
+    "hall_blur_pair_f": {
+      "cg_sha256": "41a65fa86cce671b7087d1e42e607929fa26818ae87d36ecac8c80992ff376a8",
+      "gxp_sha256": "59ecaae63e04b75c55a72d4aa6b26b5f1fa61d734f4fc93b0c8a3bac581da981",
+      "gxp_bytes": 372,
       "discard": false
     },
     "mesh_opaque_spot1du_f": {

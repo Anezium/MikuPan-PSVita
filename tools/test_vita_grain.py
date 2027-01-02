@@ -33,6 +33,8 @@ def run(code):
         args += ["-std=c++20", "-ffp-contract=off", "-no-pie", "-O2", "-UNDEBUG", "-Wall", "-Wextra", "-Werror"]
         if os.environ.get("MIKUPAN_SANITIZE"):
             args += ["-fsanitize=" + os.environ["MIKUPAN_SANITIZE"], "-fno-sanitize-recover=all"]
+        args += ["-I", str(ROOT / "src"), "-I", str(ROOT / "vita/gpu_gxm"), "-pthread",
+                 str(ROOT / "src/graphics/graph3d/sg_skinpool.cpp")]
         subprocess.run(args + [str(path / "test.cpp"), "-o", str(path / "test")], check=True)
         subprocess.run([path / "test"], check=True)
 
@@ -52,6 +54,9 @@ typedef unsigned long u_long;
 """
 
 GRAIN = r"""
+#include "graphics/graph3d/sg_skinpool.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
+unsigned MikuPan_VitaFinderSkipMask;
 constexpr float PI = 3.1415927f;
 constexpr int SCE_GS_PSMT8=19;
 struct sceGsTex0 {
@@ -101,6 +106,8 @@ void MikuPan_RenderScreenGrain(sceGsTex0 *, unsigned id, float *quad, int neares
 """
 
 GRAIN_MAIN = r"""
+#include "gxm_swizzle.h"
+#include <atomic>
 // One GS layer. The two approximations of the real path are 8-bit texels and
 // an alpha limited to 1.0.
 double Gs(u_long blend, double d, double c, double a) {
@@ -116,6 +123,38 @@ double Gs(u_long blend, double d, double c, double a) {
 
 int main() {
     std::mt19937 rng(20261223);
+    assert(MikuPanSkinPool::Start());
+    for (unsigned j=0;j<16384;++j) {
+        constexpr unsigned char edges[]={0,1,128,255};
+        grain_alpha[j]=edges[j%4]; grain_grey[j]=edges[(j/4)%4];
+    }
+    for (int s : {-1,0,1}) for (int w : {0,1,64,65,128,192,193,255}) {
+        int weights[]={w,255-w,w};
+        u_int ref[16384],actual[16384],sr[16384],sa[16384];
+        MikuPan_VitaFinderSkipMask=MIKUPAN_SKIP_GRAIN_WORKER | MIKUPAN_SKIP_GRAIN_SIMD;
+        EffectScrCombineGrain(ref,weights,s);
+        SwizzleRgba8Pot(sr,(u_char*)ref,512,128,128);
+        for (unsigned mask : {0u,unsigned(MIKUPAN_SKIP_GRAIN_WORKER),unsigned(MIKUPAN_SKIP_GRAIN_SIMD)}) {
+            MikuPan_VitaFinderSkipMask=mask;
+            memset(actual,0x55,sizeof actual);
+            EffectScrCombineGrain(actual,weights,s);
+            SwizzleRgba8Pot(sa,(u_char*)actual,512,128,128);
+            assert(!memcmp(ref,actual,sizeof ref) && !memcmp(sa,sr,sizeof sr));
+        }
+    }
+    MikuPan_VitaFinderSkipMask=0;
+    std::atomic<bool> release=false;
+    assert(MikuPanSkinPool::Submit([](void *p) {
+        while (!static_cast<std::atomic<bool>*>(p)->load()) {}
+    },&release));
+    unsigned busy[16384],stopped[16384];
+    int weights[]={255,193,128};
+    EffectScrCombineGrain(busy,weights,1);
+    release=true;
+    MikuPanSkinPool::Shutdown();
+    EffectScrCombineGrain(stopped,weights,1);
+    assert(!memcmp(busy,stopped,sizeof busy));
+    assert(MikuPanSkinPool::Start());
     // Independent scalar oracle for the original fixed-point GS fold.
     for (unsigned seed : {1u, 217u, 0x4011ab19u}) {
         std::mt19937 input(seed);
@@ -256,7 +295,8 @@ int main() {
             }
         }
     }
-    std::puts("grain layers, reuse and pixel grid OK");
+    MikuPanSkinPool::Shutdown();
+    std::puts("grain layers, two bands, busy/shutdown, linear and swizzled RGBA8 OK");
 }
 """
 
@@ -388,6 +428,8 @@ class Grain(unittest.TestCase):
                 + section(compat, "#define MIKUPAN_SCREEN_DITHER_TBP0", "int MikuPan_TryScreenNegativeOverlay(")
                 + "\n".join(function(screen, name) for name in (
                     "EffectScrCombineGrain", "EffectScrGrainQuad", "EffectScrDrawGrain")))
+        self.assertIn("MikuPanSkinPool::Submit", code)
+        self.assertLess(code.index("MikuPanSkinPool::Submit"), code.index("MikuPanSkinPool::Wait"))
         run(code + GRAIN_MAIN)
         run(code + TICKS + function(screen, "EffectScrUploadGrain") + "\n"
             + function(screen, "SubDither3") + TICK_MAIN)

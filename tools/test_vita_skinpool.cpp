@@ -220,6 +220,16 @@ int main()
         }
     }
 
+    // A band descriptor lives on the producer stack only until Wait.
+    struct Band { unsigned output[128]{}; } band;
+    CHECK(Submit([](void *ptr){
+        auto &b=*static_cast<Band *>(ptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        for (unsigned i=64;i<128;++i) b.output[i]=i+1;
+    }, &band));
+    for (unsigned i=0;i<64;++i) band.output[i]=i+1;
+    Wait();
+    for (unsigned i=0;i<128;++i) CHECK(band.output[i]==i+1);
     CHECK(Submit(SlowTask, &counter));
     Shutdown();
     CHECK(counter.count.load(std::memory_order_relaxed) == 5 + stress_count);

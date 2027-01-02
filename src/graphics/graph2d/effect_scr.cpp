@@ -36,6 +36,8 @@
 #include "mikupan/rendering/mikupan_renderer.h"
 #ifdef __vita__
 #include "ingame/event/ev_main.h"
+#include "graphics/graph3d/sg_skinpool.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "mikupan/mikupan_config.h"
 #include "mikupan/rendering/mikupan_shader.h"
 #if defined(__ARM_NEON__) || defined(__ARM_NEON)
@@ -3743,9 +3745,10 @@ static void EffectScrCombineGrain(u_int *out, const int weight[3], int sign)
 
     // Specialize outside the row loops. All products deliberately wrap at
     // 32 bits, including the first pair at extreme noise settings.
-    auto combine = [&](auto direction) {
+    const bool vectorize=!(MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_GRAIN_SIMD);
+    auto combine = [&](auto direction, int begin, int end) {
         constexpr int sign = decltype(direction)::value;
-        for (int y = 0; y < 128; ++y)
+        for (int y = begin; y < end; ++y)
         {
             for (int half = 0; half < 128; half += 64)
             {
@@ -3754,6 +3757,45 @@ static void EffectScrCombineGrain(u_int *out, const int weight[3], int sign)
                 const int below = ((y + 64) & 127) * 128 + half;
                 const u_char *a0 = &grain_alpha[here], *a1 = &grain_alpha[across], *a2 = &grain_alpha[below];
                 const u_char *g0 = &grain_grey[here], *g1 = &grain_grey[across], *g2 = &grain_grey[below];
+                if (vectorize)
+                {
+                    // Four independent u32 lanes. Never narrow One +/- l,
+                    // even for the nominally subtractive layer at weight 128.
+                    using Bytes = u_char __attribute__((vector_size(4)));
+                    using Words = u_int __attribute__((vector_size(16)));
+                    auto load=[](const u_char *p) {
+                        Bytes b;
+                        memcpy(&b,p,sizeof b);
+                        return __builtin_convertvector(b,Words);
+                    };
+                    for (int x=0;x<64;x+=4) {
+                        const Words l0=load(a0+x)*unsigned(weight[0]);
+                        const Words l1=load(a1+x)*unsigned(weight[1]);
+                        const Words l2=load(a2+x)*unsigned(weight[2]);
+                        const Words m0=16384u+unsigned(sign)*l0;
+                        const Words m1=16384u+unsigned(sign)*l1;
+                        const Words m2=16384u+unsigned(sign)*l2;
+                        const Words first=(m0*m1)>>14;
+                        const Words product=((first<32768u ? first : 32768u)*m2)>>14;
+                        const Words total=sign>0 ? product-16384u : sign<0 ? 16384u-product : l0+l1+l2;
+                        const Words scaled=(total*255u+8192u)>>14;
+                        const Words alpha=scaled<255u ? scaled : 255u;
+                        Words c=(l0*load(g0+x))>>8;
+                        c=((c*m1)>>14)+((l1*load(g1+x))>>8);
+                        c=c<65535u ? c : 65535u;
+                        c=((c*m2)>>14)+((l2*load(g2+x))>>8);
+                        // No NEON gather on Cortex-A9. Finish each lookup in
+                        // scalar registers instead of reloading a factor vector.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 4
+#endif
+                        for (int k=0;k<4;++k) {
+                            const unsigned a=alpha[k], grey=(c[k]*per_alpha[a])>>16;
+                            out[here+x+k]=(a<<24) | ((grey<255 ? grey : 255)*0x010101u);
+                        }
+                    }
+                    continue;
+                }
                 u_int alpha[64], colour[64];
 
 #if defined(__GNUC__) && !defined(__clang__)
@@ -3786,9 +3828,17 @@ static void EffectScrCombineGrain(u_int *out, const int weight[3], int sign)
             }
         }
     };
-    if (sign == 0) combine(std::integral_constant<int, 0>{});
-    else if (sign == 1) combine(std::integral_constant<int, 1>{});
-    else combine(std::integral_constant<int, -1>{});
+    auto band=[&](int first,int end) {
+        if (!sign) combine(std::integral_constant<int,0>{},first,end);
+        else if (sign==1) combine(std::integral_constant<int,1>{},first,end);
+        else combine(std::integral_constant<int,-1>{},first,end);
+    };
+    // Tables, palette and weights are frozen until Wait. A rejected
+    // submission belongs to another producer and must never be waited on.
+    const bool parallel=!(MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_GRAIN_WORKER) &&
+        MikuPanSkinPool::Submit([](void *ctx){ (*static_cast<decltype(band) *>(ctx))(64,128); },&band);
+    band(0,parallel ? 64 : 128);
+    if (parallel) MikuPanSkinPool::Wait();
 }
 
 static void EffectScrGrainQuad(float (&vertices)[4][12], const sceGsTex0 *tex,

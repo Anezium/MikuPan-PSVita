@@ -254,6 +254,12 @@ static void indexed()
         return groups.refine(3,identity,p,false);
     };
     assert(mask()==2);
+    // Between the nominal and widened cut, the guard must keep light zero.
+    const auto saved=vertices[1];
+    vertices[1].x=-680;
+    assert(mask()==3);
+    vertices[1]=saved;
+    assert(mask()==2);
     assert(groups.refine(3,identity,p,true)==3);
     ids[5]=4; // one triangle crosses the axis although all its vertices miss
     assert(mask()==3);
@@ -266,7 +272,7 @@ static void indexed()
     assert(!groups.build(vertices,sizeof(vertices),ids,sizeof(ids),range));
     vertices[1].x=-2400;
     range.stride=8;
-    assert(!groups.build(vertices,sizeof(vertices),ids,sizeof(ids),range));
+    assert(!groups.build(vertices,sizeof(vertices)-4,ids,sizeof(ids),range));
     range.stride=12;
     range.first=0;
     assert(!groups.build(vertices,sizeof(vertices),ids,sizeof(ids),range));

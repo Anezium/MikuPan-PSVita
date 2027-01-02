@@ -1600,7 +1600,7 @@ def check(root):
     assert worker.index(b"acsClothCtrl(ani_ctrl, ani_ctrl->mpk_p, item->mdl_no, 0);") < worker.index(b"Gra3dEnemyPrepWeightedSkin(ani_ctrl, item->model, cp, job->frame);")
     assert b"resolved[i] = sub_obj;" in gra3d_lf
     assert b"duplicate = sub_obj == resolved[k];" in gra3d_lf
-    submit = between(gra3d_lf, b"static void Gra3dEnemyPrepSubmit", b"\n#endif")
+    submit = between(gra3d_lf, b"static void Gra3dEnemyPrepSubmit", b"\n}")
     assert submit.index(b"MikuPan_SgResetAsyncEnemyWeightedSkin();") < submit.index(b"MikuPanSkinPool::Submit(Gra3dEnemyPrepWorker, &g_enemy_prep_job)")
 
     for removed in (b"stream_frame", b"MeshCacheFrameCounter", b"StreamVboPass", b"force_hashed"):

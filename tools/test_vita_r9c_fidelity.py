@@ -333,6 +333,13 @@ struct ANI_CTRL { unsigned *mpk_p; };
 struct SgCOORDUNIT {};
 unsigned hits[3]{};
 unsigned *GetFileInPak(unsigned*,unsigned i) { return (unsigned*)&model[i]; }
+enum { MIKUPAN_SKIP_MPK_CURSOR=32768, MikuPan_VitaFinderSkipMask=0 };
+// Synthetic file resolver returns aliases, unlike a contiguous byte pack.
+struct MpkCursor {
+    unsigned *pack, i=0;
+    explicit MpkCursor(unsigned *p):pack(p) {}
+    void *next() { return GetFileInPak(pack,++i); }
+};
 void MikuPan_SgPrepAsyncEnemyWeightedSkin(unsigned *m,SgCOORDUNIT*,int) {
     ++hits[(HeaderSection*)m-model];
 }

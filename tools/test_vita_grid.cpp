@@ -199,26 +199,38 @@ static void pixels()
         assert(copy(quad(corner,corner),grid,mode==6 ? MIKUPAN_SCREEN_COPY_SAMPLE_GHOST : both));
         assert(accepted==unsigned(mode) && g_last_copy.partial);
         int touched=0, poison=0;
-        auto world=[](int x,int y){ return unsigned((x*31+y*47)&255); };
+        constexpr unsigned n=960*544;
+        static std::array<unsigned,n> main, slot, previous, scratch_pixels, depth, full, expected;
+        for (unsigned j=0;j<n;++j) {
+            unsigned x=j%960,y=j/960;
+            main[j]=~0u;
+            slot[j]=full[j]=(x*31+y*47)&255;
+            previous[j]=(x*5+y)%256;
+            depth[j]=(x+7*y)%239;
+            scratch_pixels[j]=colours[scratch][y/32*30+x/32]==1 ? slot[j] : ~0u;
+        }
         for (int y=0;y<544;++y) for (int x=0;x<960;++x) {
             const unsigned z=(x+7*y)%239, c=(x*5+y)%256;
             const float u=(x+.5f)/960.f-corner, v=(y+.5f)/544.f-corner;
-            unsigned b=world(x,y), reference=b;
+            const unsigned j=y*960+x;
+            unsigned reference=full[j];
             poison+=colours[scratch][y/32*30+x/32]==~0u;
             if (u>=0 && v>=0 && u<.07f && v<.07f && z>10 && (x+y)%7) {
                 const int dx=x+(u+v<.07f ? 1 : -1);
                 const int sx=dx<0 ? 0 : dx>959 ? 959 : dx;
                 assert(colours[scratch][y/32*30+sx/32]==1);
-                reference=world(sx,y);
-                b=world(sx,y);
+                reference=full[y*960+sx];
+                if (depth[j]>10) slot[j]=scratch_pixels[y*960+sx];
                 ++touched;
             }
             const unsigned s5=std::lround(255*((reference/255.f)));
-            const unsigned a=(b*71+c*57+64)/128;
-            assert(s5==b && a==(s5*71+c*57+64)/128);
-            assert((z<117)==((x+7*y)%239<117));
+            expected[j]=(s5*71+c*57+64)/128;
+            main[j]=(slot[j]*71+previous[j]*57+64)/128;
+            assert(s5==slot[j] && previous[j]==c && depth[j]==z);
+            if (depth[j]<117) main[j]^=127;
+            if (z<117) expected[j]^=127;
         }
-        assert(touched && poison);
+        assert(touched && poison && main==expected);
     }
     puts("A/B/C, poisoned tiles, both diagonals, warped UV, transparent samples, Z/DQ OK");
 }

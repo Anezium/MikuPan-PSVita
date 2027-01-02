@@ -7222,6 +7222,15 @@ extern "C" bool MikuPan_VitaBlurCanPublish(bool eligible)
 {
     auto &p=g_pipeline;
     if (p.grid.mode && !eligible) p.grid={};
+    const auto &i=p.intent;
+    if (i.armed && (p.temporal.borrowed || p.grid.mode) &&
+        (BlurSurface(g_scene_color_id).address!=i.slot.address ||
+         BlurSurface(i.slot.id).address!=i.main.address ||
+         !i.depth.same(BlurSurface(g_scene_depth_id)))) {
+        p.temporal.cancel();
+        p.grid={};
+        p.history_failed=true;
+    }
     if (p.intent.armed && (!eligible || !BlurMain() ||
         !p.intent.previous.same(BlurSurface(p.intent.previous.id)) ||
         !p.intent.mirror.same(BlurSurface(p.intent.mirror.id)))) {
@@ -7316,6 +7325,7 @@ extern "C" bool MikuPan_VitaCaptureBlur(unsigned history)
     auto &p=g_pipeline;
     const auto receipt=p.grid;
     p.grid={};
+    if (p.history_failed) return false;
     const auto &i=p.intent;
     const bool grid=receipt.mode && history==i.slot.id && p.copy && BlurMain() &&
         receipt.ready(i,g_frame_index,BlurSurface(g_scene_color_id),BlurSurface(history),
@@ -7495,6 +7505,9 @@ void MikuPan_GPUDestroyInternalBuffer(void)
 {
     ResetDeferredSceneClear();
     MikuPan_GPUFlushRenderPass();
+    g_pipeline.intent={};
+    g_pipeline.pair={};
+    g_pipeline.grid={};
     if (g_finder_blur_id) { MikuPan_GPUReleaseTexture(g_finder_blur_id); g_finder_blur_id = 0; }
     if (g_scene_color_id) { MikuPan_GPUReleaseTexture(g_scene_color_id); g_scene_color_id = 0; }
     if (g_scene_depth_id) { MikuPan_GPUReleaseTexture(g_scene_depth_id); g_scene_depth_id = 0; }
@@ -9661,7 +9674,10 @@ extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst,
         return 0;
 
     const auto plan=PlanGrid(dst,mode,indices);
-    if (g_pipeline.history_failed && mode) return -1;
+    if (g_pipeline.history_failed && mode) {
+        g_copy_reason=0;
+        return -1;
+    }
     if (!BlitTexQuad(src, 0, 0, 1, 1, dst, w, h, false, FS_POSTPROCESS_FAST, nullptr, tiles))
     {
         GridCopied(plan,false);

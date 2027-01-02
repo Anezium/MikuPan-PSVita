@@ -748,6 +748,38 @@ static void spot_bounds() {
     mesh_draw(2, "diff", "spot2du");
     mv[14] = 0;
     MikuPan_GPUSetMatrix4("modelView", mv);
+    // Route the actual indexed draw through SelectPrograms, packed lights
+    // and the production uniform cache, including slot 1 after narrowing.
+    float split[][3]={{-1200,0,-1000},{-1201,1,-1000},{-1199,-1,-1000},
+                      {1200,0,-1000},{1201,1,-1000},{1199,-1,-1000}};
+    unsigned indices[]={0,1,2,3,4,5};
+    auto &cache=g_indexed_uv.spots;
+    g_vaos[1].ibo=5;
+    g_buffer_data[1]=split; g_buffer_data[5]=indices;
+    g_buffers[1].size=sizeof(split); g_buffers[5].size=sizeof(indices);
+    cache.immutable[1]=cache.immutable[5]=true;
+    cache.draw={0,6,0,4,0,false};
+    l.uSpotIntens[0][0]=.7f; l.uSpotIntens[1][0]=.4f;
+    l.uSpotIntens[0][1]=1.f/.3f; l.uSpotIntens[1][1]=1.f/.6f;
+    SpotClip::Build(b,split,sizeof(split),12);
+    lights(l);
+    for (bool cut : {false,true}) {
+        g_textures[1].has_cutout=cut;
+        active={1};
+        mesh_draw(2,"diff","spot1du",cut);
+        active={0,1};
+        g_buffers[5].is_cdram=true;
+        mesh_draw(2,"diff","spot2du",cut);
+        g_buffers[5].is_cdram=false;
+        g_buffers[1].is_streaming=true;
+        mesh_draw(2,"diff","spot2du",cut);
+        g_buffers[1].is_streaming=false;
+        MikuPan_VitaFinderSkipMask=MIKUPAN_SKIP_SPOT_GROUPS;
+        mesh_draw(2,"diff","spot2du",cut);
+        MikuPan_VitaFinderSkipMask=0;
+    }
+    cache.draw={};
+    g_textures[1].has_cutout=false;
     positions[2] = NAN;
     SpotClip::Build(b, positions, sizeof(positions), 12);
     mesh_draw(2, "diff", "spot2du");

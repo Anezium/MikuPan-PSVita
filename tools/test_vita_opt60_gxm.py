@@ -501,16 +501,19 @@ enum MikuPan_GPUTarget { MIKUPAN_GPU_TARGET_WINDOW, MIKUPAN_GPU_TARGET_SCENE,
     MIKUPAN_GPU_TARGET_MIRROR, MIKUPAN_GPU_TARGET_SHADOW, MIKUPAN_GPU_TARGET_SCREEN_COPY };
 #define MIKUPAN_VITA_GRID_READ_DEPTH_ONLY 1
 #include "gxm_temporal.h"
+#include "gxm_hall.h"
 ''' + retry + r'''
 static struct {
     bool copy, predicted, queue;
     unsigned count;
-    struct { unsigned current; } hall;
+    struct { unsigned current; int *vp,*fp; void *base; } hall;
+    unsigned hblur_hits;
     struct { bool cleared; } finder;
 ''' + temporal + r'''
 } g_pipeline;
 static bool PipelineMarkers() { return false; }
-static void FlushFinder() {}
+static void FlushHallBase();
+static void FlushFinder() { if (g_pipeline.hall.current) FlushHallBase(); }
 using TraceScene = int;
 using SceGxmNotification = int;
 using SceGxmRenderTarget = int;
@@ -524,7 +527,17 @@ static bool ClipFinderMesh() { return false; }
 static unsigned MikuPan_VitaFinderSkipMask;
 enum { MIKUPAN_SKIP_MIRROR_HISTORY=1024, MIKUPAN_SKIP_GRID_HISTORY=2048 };
 static int g_viewport[]={0,0,791,448},g_logical_scene_w=791,g_logical_scene_h=448;
-static bool DeferHallBase(unsigned,int*,int*,void*) { return false; }
+using SceGxmVertexProgram=int;
+using SceGxmFragmentProgram=int;
+enum { MIKUPAN_HALL_SKIP_BLURPAIR=512, FS_HALL_BLUR_PAIR=0, GL_TRIANGLES=4,
+       MIKUPAN_GPU_BLEND_NORMAL=1, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP=5, kMaxVaos=2, kMaxBuffers=2 };
+static int *g_seq_indices, g_sampler_nearest_override;
+static unsigned g_bound_vao=1;
+static struct { int uFlags2[4]={0,0,0,5}; } g_uniforms;
+static struct { int tex0_unit=0,tex1_unit=1; } g_fs_params[1];
+static float vertices[72];
+static void *g_buffer_data[]={nullptr,vertices};
+static struct { bool used=true,is_streaming=true; unsigned size=288; } g_buffers[2];
 static void RecordMeshDraw(int,unsigned) {}
 enum { kDispW = 960, kDispH = 544, kMaxTextures = 8,
     MIKUPAN_VITA_SECT_ROOM_3D, MIKUPAN_VITA_SECT_CHARA_3D,
@@ -549,7 +562,10 @@ static uint32_t g_frame_index;
 static unsigned g_bound_tex[1];
 enum { HEAT_HAZE_SHADER = 12, GL_ALWAYS = 1, GL_LEQUAL };
 static int g_current_shader;
-static struct { bool depth_test = true, depth_write = true; int depth_func = GL_LEQUAL; } g_state;
+static struct { bool depth_test = true, depth_write = true; int depth_func = GL_LEQUAL;
+    bool blend_enabled=true,fill_line=false;
+    int fixed_alpha=-1,color_mask=0,blend_mode_low=MIKUPAN_GPU_BLEND_NORMAL;
+} g_state;
 static struct { int skip_offscreen, target_switches, copy_tex_calls; } g_stats;
 static struct MikuPan_TraceFrame { int ticks; uint64_t tick1_begin, tick1_end, tick2_begin; } trace;
 static MikuPan_TraceFrame *MikuPan_TraceCurrent() { return &trace; }
@@ -605,7 +621,7 @@ static void sceGxmSetFrontDepthWriteEnable(int,int) {}
 static void sceGxmSetVertexProgram(int,int *) {}
 static void sceGxmSetFragmentProgram(int,int *) {}
 static bool BindSamplerSlot(int slot,unsigned id,bool nearest) {
-    assert(!slot && id == 7 && nearest);
+    assert((!slot && id == 7 && nearest) || (slot==1 && id==5 && !nearest));
     return fault != Texture;
 }
 static int sceGxmSetVertexStream(int,int,void *) { return fault == Stream ? -1 : 0; }
@@ -655,7 +671,10 @@ static bool BlitTexQuad(unsigned src_id, float, float, float, float, unsigned, i
     return true;
 }
 ''' + "\n".join((begin, flush, "static void MikuPan_GPUFlushRenderPass() { FlushRenderPassWithTrace(nullptr); }",
-                 passes, targets, copy, "static bool prepareDraw() {", prep, "return scene_ok; }")) + r'''
+                 section(code,"static bool DeferHallBase(","void MikuPan_GPUBeginRenderPass(void)"),
+                 passes, targets, copy, "static bool prepareDraw() {", prep, "return scene_ok; }",
+                 "static struct { bool used=true; int pipeline_type=UV4_COLOUR4_POSITION4; unsigned num_buffers=1,buffers[1]={1}; } g_vaos[2];",
+                 section(code,"static bool HallState()", "void MikuPan_GPUDrawArrays("))) + r'''
 static void start()
 {
     MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE, 1);
@@ -754,10 +773,36 @@ static void captureFailures()
     }
     puts("blur exchange, capture, target/ring/begin/end/texture/stream/draw failures OK");
 }
+static void consumePair(bool copied, int failure=0)
+{
+    assert(g_pipeline.hall.current==7 && g_pipeline.pair.copied==copied);
+    g_bound_tex[0]=5;
+    g_current_shader=HEAT_HAZE_SHADER;
+    g_state.depth_test=false;
+    g_state.depth_write=false;
+    g_state.color_mask=SCE_GXM_COLOR_MASK_ALL;
+    for (int j=0;j<6;++j) {
+        float *v=vertices+12*j;
+        v[0]=j==1 || j==4 || j==5;
+        v[1]=j==2 || j==3 || j==5;
+        v[4]=v[5]=v[6]=v[11]=1;
+        v[7]=failure==1 || failure==3 ? .5f : 1.f;
+        v[8]=2*v[0]-1; v[9]=1-2*v[1];
+    }
+    fault=failure==2 ? Draw : None;
+    assert(TryHall(GL_TRIANGLES,0,6)==!failure);
+    fault=failure==3 ? Stream : None;
+    FlushFinder();
+    fault=None;
+    assert(!g_pipeline.hall.current && !g_pipeline.pair.current.id);
+    assert(g_pipeline.copy==copied && g_pipeline.history_failed==(failure>=2));
+    assert(!TryHall(GL_TRIANGLES,0,6));
+    g_state.depth_test=true;
+}
 static void gridHistory()
 {
     static int surfaces[8];
-    for (int reason=0; reason<=22; ++reason) {
+    for (int reason=0; reason<=33; ++reason) {
         g_pipeline={};
         start();
         for (int j=1;j<8;++j) {
@@ -795,16 +840,34 @@ static void gridHistory()
         if (reason==16) MikuPan_VitaGridAbort(true);
         if (reason==17) MikuPan_VitaGridAbort(false);
         if (reason==18) g_textures[6].data=surfaces+7;
-        if (reason==19) g_texture_write_serial=UINT32_MAX;
+        if (reason==19) {
+            g_texture_write_serial=UINT32_MAX;
+            assert(!g_pipeline.grid.ready(g_pipeline.intent,g_frame_index,BlurSurface(1),BlurSurface(7),
+                BlurSurface(6),BlurSurface(5),BlurSurface(2),UINT32_MAX));
+        }
         if (reason==20) fault=End;
         if (reason==21) FinishGridDraw(0,mode,6,true);
+        if (reason==23) g_textures[7].data=surfaces+5;
+        if (reason==24) g_textures[1].data=surfaces+6;
+        if (reason==25) MarkTextureWritten(5);
+        if (reason==26) g_scissor_enabled=true;
+        if (reason==27) g_viewport[2]=517;
+        if (reason==28) g_skip_draw=true;
+        if (reason==29) MarkTextureWritten(2);
+        if (reason==30) g_pass_failed=true;
+        g_seq_indices=indices;
         const bool ok=MikuPan_VitaBlurCanPublish(reason!=22) && MikuPan_VitaCaptureBlur(7);
-        assert(ok==(reason<=1) && g_pipeline.copy && !g_pipeline.grid.mode);
+        assert(ok==(reason<=1 || reason>30) && g_pipeline.copy && !g_pipeline.grid.mode);
         if (ok) {
             assert(g_textures[7].data==surfaces+7 && g_textures[1].data==surfaces+1);
+            consumePair(true,reason>30 ? reason-30 : 0);
             dq::Submit(); assert(dq::observed==42);
         }
-        if (reason==8 || reason==11 || reason==16 || reason==20) assert(g_pipeline.history_failed);
+        if (reason==8 || reason==11 || reason==16 || reason==20 || reason==23 || reason==24 ||
+            reason==29 || reason==30) assert(g_pipeline.history_failed);
+        g_scissor_enabled=false;
+        g_skip_draw=false;
+        g_viewport[2]=791;
         fault=None;
         MikuPan_GPUFlushRenderPass();
     }
@@ -822,10 +885,12 @@ static void mirrorHistory()
             MarkTextureWritten(j);
         }
         const int before=invalidations[1];
+        const int beforeClear=clear_colors, beforeDepth=clear_depths, beforePasses=g_perf.scenes_begun;
         MikuPan_VitaFinderSkipMask=reason==13 ? 1024 : 0;
         MikuPan_VitaBlurIntent(7,5,&trace,2,9);
         if (reason==2) MikuPan_VitaPredictBlur(7,true,false,false,false,false);
         MikuPan_VitaBlurMirrorEnter();
+        if (reason==2) assert(!g_pipeline.intent.slot.id);
         if (reason!=1 && reason!=3) {
             MikuPan_GPUSetMirrorTarget(3,4,1);
             geometry();
@@ -839,7 +904,7 @@ static void mirrorHistory()
         if (reason==7) g_pipeline.copy=true;
         if (reason==8) g_pipeline.queue=true;
         if (reason==9) g_textures[3].data=surfaces+7;
-        if (reason==10) g_skip_draw=true;
+        if (reason==10) { g_skip_draw=true; assert(!BlurMain()); }
         if (reason==11) ++g_frame_index;
         if (reason==12) g_viewport[2]--;
         if (reason==14) g_shader_override=0;
@@ -858,9 +923,15 @@ static void mirrorHistory()
                 MikuPan_VitaBlurMirrorReturn(3,2);
             }
             assert(MikuPan_VitaBlurCanPublish(reason!=19));
+            g_seq_indices=indices;
             assert(MikuPan_VitaCaptureBlur(7)==(reason<=1));
             assert(g_textures[5].data==surfaces+5 && g_textures[reason<=1?7:1].data==surfaces+7);
-            if (reason<=1) { dq::Submit(); assert(dq::observed==73); }
+            if (reason<=1) {
+                consumePair(false);
+                dq::Submit(); assert(dq::observed==73);
+                assert(clear_colors==beforeClear+1 && clear_depths==beforeDepth+1);
+                assert(g_perf.scenes_begun-beforePasses==(reason==1 ? 2 : 3));
+            }
         }
         g_skip_draw=false; g_scissor_enabled=0; g_shader_override=-1; g_viewport[2]=791;
         MikuPan_GPUFlushRenderPass();
@@ -1095,7 +1166,7 @@ using SceGxmProgramParameter = int;
 enum { VS_SPRITE, FS_FINDER_BLUR_PREFILTER, SCE_GXM_COLOR_MASK_ALL, SCE_GXM_REGION_CLIP_OUTSIDE,
        SCE_GXM_CULL_NONE, SCE_GXM_DEPTH_FUNC_ALWAYS, SCE_GXM_DEPTH_WRITE_DISABLED,
        SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, MIKUPAN_GPU_TARGET_SCREEN_COPY };
-static int g_ctx, g_clear_quad_idx, begins, ends, draws, fail_draw, clip[4];
+static int g_ctx, g_clear_quad_idx, begins, ends, draws, fail_draw, clip[4], blit_fault;
 static bool g_trace_mark_scenes;
 static struct { struct { int *p; } uTextureSize; } g_fs_params[16];
 static bool EnsureRenderTargetCreated(Texture *) { return true; }
@@ -1106,8 +1177,8 @@ static void PerfAddTicks(...) {}
 static void MikuPan_DiagLog(...) {}
 static void TraceSceneBegin(...) {}
 static void InvalidateDrawCache() {}
-static int sceGxmBeginScene(...) { assert(begins == ends); ++begins; return 0; }
-static int sceGxmEndScene(...) { ++ends; return 0; }
+static int sceGxmBeginScene(...) { assert(begins == ends); if (blit_fault==1) return -1; ++begins; return 0; }
+static int sceGxmEndScene(...) { ++ends; return blit_fault==2 ? -1 : 0; }
 static int EndGxmScene(...) { assert(false); return -1; }
 static void *AllocRing(size_t n, unsigned) { assert(n <= sizeof(ring)); return ring; }
 static void CopyToGpuMemory(void *d, const void *s, size_t n) { memcpy(d,s,n); }
@@ -1125,8 +1196,8 @@ static void sceGxmSetVertexProgram(...) {}
 static void sceGxmSetFragmentProgram(...) {}
 static int sceGxmReserveFragmentDefaultUniformBuffer(...) { return -1; }
 static int sceGxmSetUniformDataF(...) { return -1; }
-static bool BindSamplerSlot(int slot, unsigned id, bool nearest) { return !slot && id == scene && !nearest; }
-static int sceGxmSetVertexStream(...) { return 0; }
+static bool BindSamplerSlot(int slot, unsigned id, bool nearest) { return blit_fault!=3 && !slot && id == scene && !nearest; }
+static int sceGxmSetVertexStream(...) { return blit_fault==4 ? -1 : 0; }
 static int DrawGxm(...) {
     assert(begins == ends + 1);
     if (++draws == fail_draw) return -1;
@@ -1139,6 +1210,12 @@ static int DrawGxm(...) {
 }
 ''' + blit + "\n" + section(driver, '#include "grid_gpu.inc"', 'static void bounds()') + r'''
 int main() {
+    for (blit_fault=1;blit_fault<=4;++blit_fault) {
+        reset();
+        assert(!copy(quad(.25f,.25f)));
+        assert(!accepted && begins==ends && !g_screen_copy_reuse.valid);
+    }
+    blit_fault=0;
     const auto warp = MIKUPAN_SCREEN_COPY_REASON_DEFORM;
     const auto screen = quad(0,0,1), left = quad(.02f,.02f), right = quad(.88f,.88f);
     auto prepare = [&] {

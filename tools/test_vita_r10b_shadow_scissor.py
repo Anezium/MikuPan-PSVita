@@ -36,6 +36,7 @@ enum { MIKUPAN_GPU_TARGET_SCENE=1, SCE_GXM_REGION_CLIP_OUTSIDE, SCE_GXM_REGION_C
        SHADOW_RECEIVER_SHADER, GL_TEXTURE1, GL_TEXTURE0 };
 int g_target=1, g_scene_color_id=1, g_ctx=1, g_in_scene=1;
 void FlushFinder() {}
+void MikuPan_VitaGridAbort(bool) {}
 int g_scene_w=960, g_scene_h=544, g_logical_scene_w=960, g_logical_scene_h=544;
 int g_target_w=960, g_target_h=544, g_viewport[4]={0,0,960,544};
 int g_scissor[4]={4,6,32,64}, g_scissor_enabled, physical[4], region_calls;

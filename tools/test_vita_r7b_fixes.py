@@ -123,6 +123,13 @@ unsigned *GetFileInPak(unsigned *, unsigned i) {
     ++resolves;
     return i%5 == 0 ? nullptr : models + i%4;
 }
+enum { MIKUPAN_SKIP_MPK_CURSOR=32768, MikuPan_VitaFinderSkipMask=0 };
+// Synthetic file resolver returns aliases, unlike a contiguous byte pack.
+struct MpkCursor {
+    unsigned *pack, i=0;
+    explicit MpkCursor(unsigned *p):pack(p) {}
+    void *next() { return GetFileInPak(pack,++i); }
+};
 void MikuPan_SgPrepAsyncEnemyWeightedSkin(unsigned *m, SgCOORDUNIT *, int) {
     ++preps[m-models];
 }
@@ -237,7 +244,12 @@ void PerfAddTicks(...) {}
 uint64_t SDL_GetPerformanceCounter() { return 0; }
 void MikuPan_GPUFlushRenderPass();
 void FlushFinder() {}
-struct { bool predicted; struct { void cancel() {} } temporal; } g_pipeline;
+struct {
+    bool predicted, history_failed;
+    struct { void cancel() {} } temporal;
+    struct { bool armed; } intent;
+    struct { unsigned mode; } grid;
+} g_pipeline;
 int begins, ends, error;
 """ + section(src, "/* Active GXM scene tracking */", "/* Wrap-around allocation cursors") + r"""
 bool BeginActiveScene() {

@@ -816,7 +816,11 @@ static void register_variants() {
             const auto *before=gpu.buf[1];
             draw_patch(kind ? MIKUPAN_SKIP_SPOT2DU_T1 : MIKUPAN_SKIP_FAST_T2, failure ? base : name);
             assert(before==gpu.buf[1]);
+            // A warm physical patch must bypass the shared MRU/hash lookup.
+            const auto *patched = gpu.fs;
+            g_fp_mru = nullptr;
             draw_patch(0,failure ? base : name);
+            if (!failure) assert(gpu.fs == patched && !g_fp_mru);
             draw_patch(original_patches,base);
         }
     }

@@ -1796,7 +1796,7 @@ static SceGxmFragmentProgram *FindOrCreateFragmentProgram(GxmFsId fs, GxmVsId vs
 /* The common RGBA/normal-blend variants can be indexed directly. Keep the
  * owning vector and its exact original key for creation and other variants.
  * Failed patch attempts leave an empty slot, so a later call can retry. */
-static SceGxmFragmentProgram *g_rgba_fp[kFsLayouts][VS_COUNT][2];
+static SceGxmFragmentProgram *g_rgba_fp[FS_COUNT][VS_COUNT][2];
 
 static inline SceGxmFragmentProgram *GetOrCreateFragmentProgram(
     GxmFsId fs, GxmVsId vs, int blend_enabled, int blend_mode_low, uint8_t color_mask, bool is_r8)
@@ -1804,7 +1804,7 @@ static inline SceGxmFragmentProgram *GetOrCreateFragmentProgram(
     if (fs < 0 || fs >= FS_COUNT || vs < 0 || vs >= VS_COUNT ||
         !g_fs_progs[fs].patcher_id || !g_vs_progs[vs].program)
         return nullptr;
-    if (fs < kFsLayouts && !is_r8 && color_mask == SCE_GXM_COLOR_MASK_ALL && blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL)
+    if (!is_r8 && color_mask == SCE_GXM_COLOR_MASK_ALL && blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL)
     {
         SceGxmFragmentProgram *&fp = g_rgba_fp[fs][vs][blend_enabled != 0];
         if (!fp)
@@ -4677,8 +4677,13 @@ static inline bool MeshUniformsBound(GxmVsId vs, GxmFsId fs,
 {
     if ((MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_BOUND_UNIFORMS) || g_pass_failed ||
         g_lights_exposed || g_dc.vp != vp || g_dc.fp != fp ||
-        g_dc.mesh_target != g_target_color_id || &spots != &g_cached_spots ||
-        !g_cached_spots_valid || g_cached_spots_gen != g_spots_gen)
+        g_dc.mesh_target != g_target_color_id)
+        return false;
+    // FAST also handles culled spots. Only a true zero count uses the
+    // immutable sentinel and generation zero recorded by UploadDrawUniforms.
+    const bool no_spots = g_lights.uSpotCount[0] == 0;
+    if (no_spots ? &spots != &g_no_spots
+                 : (&spots != &g_cached_spots || !g_cached_spots_valid || g_cached_spots_gen != g_spots_gen))
         return false;
     const auto bound = [](const UniformImage &img, const void *ptr) {
         return ptr && ptr == img.gpu_copy && img.gpu_frame == g_frame_index &&
@@ -4692,7 +4697,7 @@ static inline bool MeshUniformsBound(GxmVsId vs, GxmFsId fs,
            v.fog_gen == g_fog_gen && f.fog_gen == g_fog_gen && f.surface_gen == g_surface_gen &&
            v.mono_lights == mono.lights && f.mono_lights == mono.lights &&
            f.mono_texel == (mono.sampler != nullptr) && f.diffuse_slot == mono.diffuse_slot &&
-           f.spots == &spots && f.spots_gen == g_cached_spots_gen &&
+           f.spots == &spots && (no_spots ? f.spots_gen == 0 : f.spots_gen == g_cached_spots_gen) &&
            !memcmp(g_dc.mesh_flags[0], g_uniforms.uFlags0, 16) &&
            !memcmp(g_dc.mesh_flags[1], g_uniforms.uFlags1, 16) &&
            !memcmp(g_dc.mesh_flags[2], g_uniforms.uFlags2, 16) &&

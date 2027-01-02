@@ -363,6 +363,52 @@ static void transitions() {
 """
 
 TESTS += r"""
+static void fastSpots() {
+    for (bool cut : {false, true}) {
+        start();
+        upload(16, 8, cut ? 0 : 255);
+        const auto shader = cut ? FS_MESH_CUTOUT_FAST : FS_MESH_OPAQUE_FAST;
+        auto &f = g_fs_uni[shader];
+        auto l = lighting(2, 0);
+        // A disabled spot keeps the FAST shader and all non-spot state fixed.
+        l.uSpotPower[0][0] = 0;
+        lights(l);
+        mesh_hits = 0;
+        drawFs(shader);
+        assert(!mesh_hits && f.spots == &g_no_spots && !f.spots_gen);
+        drawFs(shader);
+        assert(mesh_hits == 1);
+        const auto hit = [&](const PackedSpots &spots) {
+            return MeshUniformsBound(last_vs, shader, gpu.vs, gpu.fs, spots, last_mono);
+        };
+        f.spots = &g_cached_spots;
+        assert(!hit(g_no_spots));
+        f.spots = &g_no_spots;
+        f.spots_gen = 1;
+        assert(!hit(g_no_spots));
+        f.spots_gen = 0;
+        assert(hit(g_no_spots));
+        l.uSpotCount[0] = 1;
+        lights(l);
+        assert(!hit(g_no_spots));
+        assert(ActiveSpots() == &g_cached_spots && !hit(g_cached_spots));
+        drawFs(shader);
+        assert(mesh_hits == 1 && hit(g_cached_spots));
+        l.uSpotPos[0][0] += 1;
+        lights(l);
+        assert(!hit(*ActiveSpots()));
+        drawFs(shader);
+        assert(mesh_hits == 1 && hit(g_cached_spots));
+        l.uSpotCount[0] = 0;
+        lights(l);
+        assert(ActiveSpots() == &g_no_spots && !hit(g_no_spots));
+        drawFs(shader);
+        assert(mesh_hits == 1 && hit(g_no_spots));
+        drawFs(shader);
+        assert(mesh_hits == 2);
+        finish();
+    }
+}
 static void lifetime() {
     start();
     upload(16, 8, 0);
@@ -604,6 +650,7 @@ static void grid_uploads() {
 }
 int main() {
     transitions();
+    fastSpots();
     lifetime();
     fallback();
     layouts();

@@ -207,6 +207,12 @@ static void verify(int failure)
             assert(source_loads == (MikuPan_VitaFinderSkipMask ? 36u : 18u));
 #endif
             assert(writes == stable + 1);
+            // Change only the second vertex of the next dirty pair. submit()
+            // compares the entire uploaded pose with the source strips.
+            ++generation;
+            vertex_buffer[16 * 3 + 15] ^= 0x40;
+            submit(e, false, true);
+            assert(writes == stable + 2);
             // Split one old pair on a new pose generation. The cached UVs must survive a later RAM edit.
             ++generation;
             ((unsigned *)nodes[1].v)[12 + 34 * 2] += 16;

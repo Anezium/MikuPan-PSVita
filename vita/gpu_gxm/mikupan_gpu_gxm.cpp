@@ -214,6 +214,7 @@ static inline void PerfAddTicks(uint64_t &acc, uint64_t t0, uint64_t t1)
 
 int MikuPan_IsMirrorReflectionPass(void);
 static GxmPerfCounters g_perf;
+static void TimedGxmFinish(const char *site, bool runtime=true);
 /* MikuPan_ScreenCopyReason of the next MikuPan_GPUCopyTexture. */
 static int g_copy_reason = 0;
 
@@ -701,7 +702,7 @@ extern "C" bool VitaDialogPresent(void* snapshot, bool capture)
     static_assert(kDispStride == 960 && kDispH == 544);
     constexpr size_t bytes = kDispStride * kDispH * 4;
     if (capture) {
-        sceGxmFinish(g_ctx);
+        TimedGxmFinish(__func__, false);
         sceGxmDisplayQueueFinish();
         memcpy(snapshot, g_disp_ptrs[g_front_idx], bytes);
     }
@@ -2191,6 +2192,8 @@ struct PipelineStorage
     uint32_t temporal_depth_miss = 0u - kGridDepthRetryFrames;
     unsigned direct = 0, fallback_blur = 0, zro_hits = 0, zro_reopen = 0;
     unsigned fclip_hits = 0, fclip3d_hits = 0;
+    unsigned refused[unsigned(FinderClip::Refusal::Count)] = {};
+    FinderClip::Refusal refusal = FinderClip::Refusal::Other;
     FinderClip::Scene finder;
     bool predicted = false;
     uint64_t hud_px_saved = 0;
@@ -2241,6 +2244,12 @@ extern "C" void MikuPan_VitaLogPipeline(unsigned frame)
         "grid_all=%u overlap_semi=%u overlap_cut=%u",frame,p.alpha[Alpha::Invalid],
         p.alpha[Alpha::Repeat],p.alpha[Alpha::Missing],p.alpha[Alpha::GridAll],
         p.alpha[Alpha::OverlapSemi],p.alpha[Alpha::OverlapCut]);
+    const auto &r=p.refused;
+    static_assert(unsigned(FinderClip::Refusal::Count)==10);
+    MikuPan_DiagLogDeferred("perf [DIAG] frame=%u f3d_ref=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u "
+        "(pad/state/eff/pdeform/blur/armed/clear/copy/dq/other)",frame,
+        r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],r[8],r[9]);
+    memset(p.refused,0,sizeof(p.refused));
     memset(p.alpha,0,sizeof(p.alpha));
     memset(p.spots,0,sizeof(p.spots));
     memset(p.triangles,0,sizeof(p.triangles));
@@ -2929,14 +2938,42 @@ extern "C" int MikuPan_VitaGpuBlackReviewDraw(unsigned int serial, int blend, in
            g_uniforms.uFlags2[3] == mode;
 }
 
+extern "C" void MikuPan_VitaFinderRefused(FinderClip::Refusal reason)
+{
+    if (PipelineMarkers()) g_pipeline.refusal=reason;
+}
+
+// Resolve late failures once, after all meshes. A transient invalid mesh
+// or a copy after a successful clip must never count as a refused frame.
+static void RecordFinderOutcome()
+{
+    using Reason=FinderClip::Refusal;
+    auto &p=g_pipeline;
+    if (p.finder.used) return;
+    auto reason=p.refusal;
+    if (reason==Reason::Other) {
+        if (p.copy) reason=Reason::Copy;
+        else if (p.finder.cooldown) reason=Reason::DQ;
+        else if (p.finder.armed && !p.finder.cleared) reason=Reason::Clear;
+    }
+    ++p.refused[unsigned(reason)];
+}
+
 extern "C" void MikuPan_VitaPredictFinder(FinderClip::Aperture a, int w, int h)
 {
     auto &p=g_pipeline;
-    p.finder.predict(!g_skip_draw && !p.copy && !g_in_scene && g_pending_clear_color &&
-        g_pending_clear_depth && w==g_logical_scene_w && h==g_logical_scene_h &&
-        g_scene_w==960 && g_scene_h==544 && !(MikuPan_VitaFinderSkipMask & MIKUPAN_FINDER_SKIP_3DCLIP),
-        FinderClip::Tiles(a,w,h,g_scene_w,g_scene_h));
+    const bool clear=!g_in_scene && g_pending_clear_color && g_pending_clear_depth;
+    const bool eligible=!g_skip_draw && w==g_logical_scene_w && h==g_logical_scene_h &&
+        g_scene_w==960 && g_scene_h==544 && !(MikuPan_VitaFinderSkipMask & MIKUPAN_FINDER_SKIP_3DCLIP);
+    p.finder.predict(eligible && clear && !p.copy,FinderClip::Tiles(a,w,h,g_scene_w,g_scene_h));
     p.predicted=p.finder.armed;
+    if (PipelineMarkers()) {
+        using Reason=FinderClip::Refusal;
+        if (p.copy) p.refusal=Reason::Copy;
+        else if (!clear) p.refusal=Reason::Clear;
+        else if (!eligible) p.refusal=Reason::Other;
+        else if (!p.predicted && p.refusal!=Reason::DQ) p.refusal=Reason::Armed;
+    }
 }
 
 extern "C" bool MikuPan_VitaFinder3dClippedThisFrame()
@@ -6425,7 +6462,7 @@ void MikuPan_GPUShutdown(void)
     if (!g_gxm_inited)
         return;
     MikuPan_GPUFlushRenderPass();
-    sceGxmFinish(g_ctx);
+    TimedGxmFinish(__func__, false);
     sceGxmDisplayQueueFinish();
     StopTraceGpu();
     g_preview_readback = {};
@@ -6497,19 +6534,32 @@ void MikuPan_GPUShutdown(void)
 }
 
 /* sceGxmFinish on a runtime path: counted and timed for the perf line. */
-static void TimedGxmFinish(void)
+static void TimedGxmFinish(const char *site, bool runtime)
 {
+    // Title dialog and shutdown waits stay outside gameplay perf totals.
+    if (!runtime && !PipelineMarkers()) {
+        sceGxmFinish(g_ctx);
+        return;
+    }
     const uint64_t t0 = SDL_GetPerformanceCounter();
     sceGxmFinish(g_ctx);
-    ++g_perf.gpu_finishes;
-    PerfAddTicks(g_perf.gpu_finish_ticks, t0, SDL_GetPerformanceCounter());
+    const uint64_t t1 = SDL_GetPerformanceCounter();
+    if (runtime) {
+        ++g_perf.gpu_finishes;
+        PerfAddTicks(g_perf.gpu_finish_ticks, t0, t1);
+    }
+    if (PipelineMarkers()) {
+        const auto freq=SDL_GetPerformanceFrequency();
+        MikuPan_DiagLogDeferred("perf [DIAG] frame=%u finish_site=%s finish_ms=%.3f",
+            (unsigned)g_frame_index,site,freq && t1>=t0 ? 1000.0*(t1-t0)/freq : 0.0);
+    }
 }
 
 void MikuPan_GPUWaitIdle(void)
 {
     MikuPan_GPUFlushRenderPass();
     if (g_ctx)
-        TimedGxmFinish();
+        TimedGxmFinish(__func__);
 }
 
 void MikuPan_GPUSetVsync(int vsync) { g_vsync = vsync ? 1 : 0; }
@@ -6535,6 +6585,8 @@ void MikuPan_GPUBeginFrame(void)
     }
     g_pipeline.temporal.cancel();
     if (g_pipeline.copy) g_pipeline.finder.confirmed=false;
+    if (PipelineMarkers())
+        g_pipeline.refusal=g_pipeline.finder.cooldown ? FinderClip::Refusal::DQ : FinderClip::Refusal::Other;
     g_pipeline.finder.next();
     g_pipeline.predicted = false;
     g_pipeline.copy = false;
@@ -6587,6 +6639,7 @@ void MikuPan_GPURecordGameTicks(int ticks, uint64_t tick1)
         else
             trace->tick1_end = now;
     }
+    if (PipelineMarkers()) RecordFinderOutcome();
     g_stats.game_ticks += ticks;
     g_stats.skipped_ticks += ticks == 2;
     g_stats.tick1_counter += tick1;
@@ -7430,7 +7483,7 @@ static void MaybeProactiveTextureEvict(void)
 static void ReclaimGpuMemory()
 {
     MikuPan_GPUFlushRenderPass();
-    TimedGxmFinish();
+    TimedGxmFinish(__func__);
     // Shed optional duplicates before evicting source textures or meshes.
     if (g_mono_pixels.used || g_mono_vertices.used)
         DropAllMonoCopies();
@@ -7534,7 +7587,7 @@ static void RestartStreamRing()
     g_opaque_grid = {};
     ++g_perf.ring_overflows;
     MikuPan_GPUFlushRenderPass();
-    TimedGxmFinish();
+    TimedGxmFinish(__func__);
     g_ring_offset = 0;
 }
 
@@ -8252,7 +8305,7 @@ void MikuPan_GPUReleaseTexture(unsigned int id)
     if (t.rt)
     {
         MikuPan_GPUFlushRenderPass();
-        TimedGxmFinish();
+        TimedGxmFinish(__func__);
         sceGxmDestroyRenderTarget(t.rt);
         t.rt = nullptr;
     }
@@ -8764,7 +8817,7 @@ int MikuPan_GPUReadTextureRGBA8(unsigned int texture_id, int width, int height,
     if (texture_id == g_scene_color_id && !EnsureSceneClear())
         return 0;
     MikuPan_GPUFlushRenderPass();
-    TimedGxmFinish();
+    TimedGxmFinish(__func__);
     const int cw = (width < t.width) ? width : t.width;
     const int ch = (height < t.height) ? height : t.height;
     const uint8_t *src = (const uint8_t *)t.data;

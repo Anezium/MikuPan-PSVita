@@ -720,6 +720,47 @@ void* CallPartsDeform5(int type, float sclx, float scly, void *pos, float *vol)
     return SetPartsDeformEffect(2, type, 0x80, sclx, scly, pos, 0, 0, 0, vol, nullptr, nullptr, nullptr);
 }
 
+// Both grid emitters return here before a screen copy, UV lookup or draw.
+// Preserve the unsigned upper bounds (negative projected integers reject).
+static bool PartsDeformRejected(sceVu0FMATRIX wlm, sceVu0FMATRIX slm, sceVu0FVECTOR vpos, float rot_y)
+{
+    sceVu0FVECTOR origin = {0, 0, 0, 1};
+    sceVu0IVECTOR p;
+    sceVu0UnitMatrix(wlm);
+    wlm[0][0] = wlm[1][1] = wlm[2][2] = 25.0f;
+    sceVu0RotMatrixY(wlm, wlm, rot_y);
+    sceVu0TransMatrix(wlm, wlm, vpos);
+    sceVu0MulMatrix(slm, SgWSMtx, wlm);
+    sceVu0RotTransPers(p, slm, origin, 0);
+    return unsigned(p[0]) < 0x300u || unsigned(p[0]) > 0xfd00u ||
+           unsigned(p[1]) < 0x300u || unsigned(p[1]) > 0xfd00u ||
+           !p[2] || unsigned(p[2]) > 0x0fffffffu;
+}
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+bool FinderRejectsEntireDeform(const EFFECT_CONT &ec)
+{
+    if (!ec.pnt[0]) return false;
+    sceVu0FVECTOR pos;
+    Vu0CopyVector(pos, static_cast<float *>(ec.pnt[0]));
+    for (float v : pos) if (!std::isfinite(v)) return false;
+    float pitch, yaw;
+    Get2PosRot(camera.p, camera.i, &pitch, &yaw);
+    if (!std::isfinite(yaw) || !std::isfinite(pitch)) return false;
+    sceVu0FMATRIX world, screen;
+    if (!PartsDeformRejected(world, screen, pos, yaw)) return false;
+    // A non-finite intermediate or a singular projection is never evidence
+    // of invisibility. An accepted centre vetoes even if outside the HUD.
+    for (const auto &row : screen)
+        for (float v : row) if (!std::isfinite(v)) return false;
+    const float w=screen[3][3];
+    if (w==0 || !std::isfinite(1.f/w)) return false;
+    for (int i=0;i<3;++i)
+        if (!std::isfinite(screen[3][i]*(1.f/w))) return false;
+    return true;
+}
+#endif
+
 void SetPartsDeform(EFFECT_CONT *ec)
 {
 #ifdef __vita__
@@ -1521,9 +1562,6 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     float f4;
     float xx;
     float yy;
-    u_int clpx2;
-    u_int clpy2;
-    u_int clpz2;
     sceVu0FVECTOR stqparam[3];
     u_long tex0;
     sceVu0FVECTOR vt[289];
@@ -1536,10 +1574,8 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     sceVu0FVECTOR stq[289];
     float src_uv[289][2];
 #endif
-    sceVu0IVECTOR ivec;
     sceVu0FVECTOR vpos;
     sceVu0FVECTOR pos = { 25000.0f, -800.0f, 6500.0f, 1.0f };
-    sceVu0FVECTOR fzero = { 0.0f, 0.0f, 0.0f, 1.0f };
     sceVu0FMATRIX slm;
     sceVu0FMATRIX wlm;
     float add;
@@ -1561,11 +1597,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     vnumw = 17;
     vnumh = 17;
     pnumw = 16;
-    clpz2 = 0x0fffffff;
     pnumh = 16;
-
-    clpx2 = 0xfd00;
-    clpy2 = 0xfd00;
 
     ml = 0.0f;
     add = 6.0f;
@@ -1660,33 +1692,7 @@ u_char SubPartsDeform1(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
         else aprate = ((l - 100.0f) * vol) / 100.0f;
     }
 
-    sceVu0UnitMatrix(wlm);
-
-    wlm[0][0] = wlm[1][1] = wlm[2][2] = 25.0f;
-
-    sceVu0RotMatrixY(wlm, wlm, rot_y);
-    sceVu0TransMatrix(wlm, wlm, vpos);
-    sceVu0MulMatrix(slm, SgWSMtx, wlm);
-    sceVu0RotTransPers(ivec, slm, fzero, 0);
-
-    n = 0;
-
-    if ((ivec[0] >= 0 && ivec[0] < 0x300) || ivec[0] > clpx2)
-    {
-        n = 1;
-    }
-
-    if ((ivec[1] >= 0 && ivec[1] < 0x300) || ivec[1] > clpy2)
-    {
-        n = 1;
-    }
-
-    if (ivec[2] == 0 || ivec[2] > clpz2)
-    {
-        n = 1;
-    }
-
-    if (n != 0)
+    if (PartsDeformRejected(wlm, slm, vpos, rot_y))
     {
         return (u_char)ret_num;
     }
@@ -2062,7 +2068,6 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     int i;
     int j;
     int k;
-    int n;
     int vnumw;
     int vnumh;
     int pnumw;
@@ -2090,9 +2095,6 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     float aprate;
     float xx;
     float yy;
-    u_int clpx2;
-    u_int clpy2;
-    u_int clpz2;
     sceVu0FVECTOR stqparam[3];
     sceVu0FVECTOR vt[289];
 #ifdef __vita__
@@ -2104,10 +2106,8 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
     sceVu0FVECTOR stq[289];
     float src_uv[289][2];
 #endif
-    sceVu0IVECTOR ivec;
     sceVu0FVECTOR vpos;
     sceVu0FVECTOR pos = { 25000.0f, -800.0f, 6500.0f, 1.0f };
-    sceVu0FVECTOR fzero = { 0.0f, 0.0f, 0.0f, 1.0f };
     sceVu0FMATRIX slm;
     sceVu0FMATRIX wlm;
     float sclx2;
@@ -2133,10 +2133,6 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
     cntw = ((pnumw / 2) % vnumw) * sclx2;
     cnth = ((pnumh / 2) % vnumw) * scly2;
-
-    clpx2 = 0xfd00;
-    clpy2 = 0xfd00;
-    clpz2 = 0x0fffffff;
 
     if (init_pdef2 != 0)
     {
@@ -2340,33 +2336,7 @@ u_char SubPartsDeform2(EFFECT_CONT *ec, u_char num, int page, int sbj, float scl
 
     aprate = l > 200.0f ? vol : (l < 100.0f ? 0 : ((l - 100.0f) * vol) / 100.0f);
 
-    sceVu0UnitMatrix(wlm);
-
-    wlm[0][0] = wlm[1][1] = wlm[2][2] = 25.0f;
-
-    sceVu0RotMatrixY(wlm, wlm, rot_y);
-    sceVu0TransMatrix(wlm, wlm, vpos);
-    sceVu0MulMatrix(slm, SgWSMtx, wlm);
-    sceVu0RotTransPers(ivec, slm, fzero, 0);
-
-    n = 0;
-
-    if ((ivec[0] >= 0 && ivec[0] < 0x300) || ivec[0] > clpx2)
-    {
-        n = 1;
-    }
-
-    if ((ivec[1] >= 0 && ivec[1] < 0x300) || ivec[1] > clpy2)
-    {
-        n = 1;
-    }
-
-    if (ivec[2] == 0 || ivec[2] > clpz2)
-    {
-        n = 1;
-    }
-
-    if (n)
+    if (PartsDeformRejected(wlm, slm, vpos, rot_y))
     {
         return retnum;
     }

@@ -36,6 +36,9 @@ MIKUPAN_NAMESPACE_BEGIN
 
 extern EFFINFO2 efi[8];
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+bool FinderRejectsEntireDeform(const EFFECT_CONT &ec);
+#endif
 void InitEffectObj();
 void InitEffectObjEF();
 void SetPartsBlurSW(int sw);

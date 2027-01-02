@@ -1,4 +1,6 @@
 #include <cassert>
+#include <climits>
+#include <cstdint>
 #include <cstring>
 #include <utility>
 #include <cmath>
@@ -129,7 +131,31 @@ bool MikuPan_KeyProfileUsesFinderShoulderToggle() { return shoulder; }
 bool MikuPan_VitaFinderDiagSkip(int) { return false; }
 int MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed() { return 0; }
 struct { int flow=3; } eff_blur, eff_focus;
-struct Effect { struct { int uc8[1]; } dat; };
+struct Effect { struct { int uc8[5]; } dat; void *pnt[6]; };
+using EFFECT_CONT=Effect;
+using sceVu0FVECTOR=float[4];
+using sceVu0IVECTOR=int[4];
+using sceVu0FMATRIX=float[4][4];
+using vec4=sceVu0FVECTOR;
+using std::isnan;
+struct { float p[4],i[4]; } camera;
+// Identity camera facing +Z, GS centre (2048,2048), perspective W=z.
+// Reverse depth is negative behind the camera (unsigned GS reject).
+sceVu0FMATRIX SgWSMtx={{320,0,0,0},{0,224,0,0},{2048,2048,0,1},{0,0,65536,0}};
+void Get2PosRot(float*,float*,float *x,float *y) { *x=*y=0; }
+void Vu0CopyVector(float *a,const void *b) { memcpy(a,b,16); }
+void sceVu0UnitMatrix(sceVu0FMATRIX m) {
+    memset(m,0,64);
+    for (int i=0;i<4;i++) m[i][i]=1;
+}
+void sceVu0RotMatrixY(sceVu0FMATRIX,sceVu0FMATRIX,float angle) { assert(angle==0); }
+void sceVu0TransMatrix(sceVu0FMATRIX a,sceVu0FMATRIX,float *p) { memcpy(a[3],p,12); }
+void sceVu0MulMatrix(sceVu0FMATRIX d,sceVu0FMATRIX a,sceVu0FMATRIX b) {
+    for (int j=0;j<4;j++) for (int i=0;i<4;i++) {
+        d[j][i]=0;
+        for (int k=0;k<4;k++) d[j][i]+=a[k][i]*b[j][k];
+    }
+}
 Effect efcnt[64], efcnt_cnt[64], efcntm[48], efcntm_cnt[48];
 int change_efbank;
 enum { EF_DEFORM=1, EF_BLUR_N, EF_BLUR_B, EF_BLUR_W, EF_FOCUS, EF_OVERLAP,
@@ -229,10 +255,100 @@ void test()
         errors+=!ok;
     }
     assert(!errors && !earlyPrediction);
+    // Exercise both banks with the same successful clear and mask history.
+    auto attempt=[] {
+        g_pipeline={};
+        auto &scene=g_pipeline.finder;
+        scene.rect={96,32,863,511};
+        scene.confirmed=true;
+        scene.next();
+        g_in_scene=false;
+        g_pending_clear_color=g_pending_clear_depth=true;
+        plyr_wrk={PMODE_FINDER,100,0,{}};
+        inf_dsp={0,1,100,10,10,0,0,0};
+        MikuPan_PredictFinderBeforeDraw();
+        g_pending_clear_color=g_pending_clear_depth=false;
+        g_in_scene=scene.cleared=true;
+        if (ClipFinderMesh()) ApplyViewportAndClip();
+        RecordFinderOutcome();
+        unsigned outcomes=g_pipeline.fclip3d_hits;
+        for (auto v : g_pipeline.refused) outcomes+=v;
+        assert(outcomes==1);
+        return g_pipeline.fclip3d_hits;
+    };
+    for (int bank : {0,1}) {
+        camera.i[2]=1;
+        change_efbank=bank;
+        auto *sorted=bank ? efcntm : efcntm_cnt;
+        float pos[]={0,0,-500,0}; // GetFurnHintPos stores w=0
+        sorted[47].pnt[0]=pos;
+        sorted[47].dat.uc8[0]=EF_PDEFORM;
+        sorted[47].dat.uc8[2]=23;
+        unsigned hits=attempt();
+        std::fprintf(stderr,"bank=%d behind EF_PDEFORM fclip3d=%u\n",bank,hits);
+        assert(hits==1 && "offscreen EF_PDEFORM must allow 3D clip");
+        for (int type : {3,13,23}) {
+            sorted[47].dat.uc8[2]=type;
+            pos[2]=500;
+            for (float x : {0.f,499.f,500.f,501.f,3000.f}) {
+                pos[0]=x;
+                assert(attempt()==0); // including a centre just beyond the viewport
+            }
+            pos[0]=0; pos[2]=0;
+            assert(attempt()==0);
+            pos[2]=NAN;
+            assert(attempt()==0);
+            pos[2]=-500;
+            assert(attempt()==1);
+        }
+        sorted[0]=sorted[47];
+        float visible[]={0,0,500,1};
+        sorted[47].pnt[0]=visible;
+        assert(attempt()==0);
+        assert(g_pipeline.refused[unsigned(FinderClip::Refusal::Deform)]==1);
+        sorted[47].pnt[0]=nullptr;
+        assert(attempt()==0);
+        for (int id : {EF_ENEIN,EF_PBLUR,EF_ENEFIRE,EF_ENEOUT}) {
+            sorted[47].dat.uc8[0]=id;
+            sorted[47].pnt[0]=pos;
+            assert(attempt()==0);
+            assert(g_pipeline.refused[unsigned(FinderClip::Refusal::Effect)]==1);
+        }
+        sorted[0]=sorted[47]={};
+        assert(attempt()==1);
+    }
+    using Reason=FinderClip::Refusal;
+    for (auto reason : {Reason::Pad,Reason::State,Reason::Effect,Reason::Blur,Reason::Armed,
+                        Reason::Clear,Reason::Copy,Reason::DQ,Reason::Other}) {
+        g_pipeline={};
+        auto &scene=g_pipeline.finder;
+        scene.rect={96,32,863,511};
+        scene.confirmed=reason!=Reason::Armed;
+        scene.next();
+        g_in_scene=false;
+        g_pending_clear_color=g_pending_clear_depth=reason!=Reason::Clear;
+        g_pipeline.copy=reason==Reason::Copy;
+        g_mirror_texture_valid=reason==Reason::Other;
+        now[5]=reason==Reason::Pad;
+        photo_wrk.mode=reason==Reason::State;
+        eff_blur.flow=reason==Reason::Blur ? 2 : 3;
+        efcnt[63].dat.uc8[0]=reason==Reason::Effect ? EF_DEFORM : 0;
+        MikuPan_PredictFinderBeforeDraw();
+        g_pending_clear_color=g_pending_clear_depth=false;
+        if (reason==Reason::DQ) assert(scene.probe(0,0) && scene.cooldown==60);
+        g_in_scene=scene.cleared=true;
+        assert(!ClipFinderMesh());
+        RecordFinderOutcome();
+        assert(g_pipeline.refused[unsigned(reason)]==1);
+    }
+    g_mirror_texture_valid=false;
+    std::puts("3D clip: all ten refusal reasons, both effect banks and mixed visibility OK");
     for (int blur=0;blur<=3;++blur) for (int focus=0;focus<=3;++focus) {
         eff_blur.flow=blur;
         eff_focus.flow=focus;
-        assert(FinderHasSceneEffects()==(blur!=3 || focus!=3));
+        FinderClip::Refusal reason;
+        assert(FinderHasSceneEffects(reason)==(blur!=3 || focus!=3));
+        if (blur!=3 || focus!=3) assert(reason==FinderClip::Refusal::Blur);
     }
 }
 }
@@ -522,7 +638,7 @@ void InvalidateGxmTextureCacheId(unsigned) {}
 void MikuPan_TraceUpload(int,size_t) {}
 void MarkTextureWritten(unsigned) {}
 void MikuPan_GPUFlushRenderPass() {}
-void TimedGxmFinish() {}
+void TimedGxmFinish(const char *) {}
 void sceGxmDestroyRenderTarget(int *) {}
 void DeferFreeGpuMem(void *,bool) {}
 void CopyToGpuMemory(void *dst,const void *src,size_t bytes) { memcpy(dst,src,bytes); }
@@ -729,8 +845,36 @@ static void hall()
     assert(worst<=1);
 }
 
+namespace FinishTest
+{
+struct { unsigned gpu_finishes; uint64_t gpu_finish_ticks; } g_perf;
+unsigned g_frame_index=312, g_ctx, finishes, logs, reads;
+bool markers;
+bool PipelineMarkers() { return markers; }
+uint64_t SDL_GetPerformanceCounter() { return ++reads*1500; }
+uint64_t SDL_GetPerformanceFrequency() { assert(markers); return 1000000; }
+void sceGxmFinish(unsigned) { ++finishes; }
+void PerfAddTicks(uint64_t &total,uint64_t t0,uint64_t t1) { total+=t1-t0; }
+void MikuPan_DiagLogDeferred(const char *, unsigned frame, const char *site, double ms) {
+    assert(markers && frame==312 && !strcmp(site,"photo") && ms==1.5);
+    ++logs;
+}
+#include "finish.inc"
+void test() {
+    TimedGxmFinish("title",false);
+    assert(!reads);
+    TimedGxmFinish("idle",true);
+    assert(!logs && finishes==2 && g_perf.gpu_finishes==1);
+    markers=true;
+    TimedGxmFinish("photo",true);
+    TimedGxmFinish("photo",true);
+    assert(logs==2 && finishes==4 && g_perf.gpu_finishes==3 && g_perf.gpu_finish_ticks==4500);
+}
+}
+
 int main()
 {
+    FinishTest::test();
     hall();
     finder();
     Deferred::Tick::test();

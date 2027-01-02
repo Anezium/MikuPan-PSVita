@@ -325,6 +325,7 @@ float SgSinfd(float x){return SgSinf(x*.01745329f);}
 float SgCosfd(float x){return SgSinfd(x+90.f);}
 float SgCosf(float x){return SgSinf(x+3.1415925f/2.f);}
 """ + section(r9.read(graph / "effect_obj.h"), "typedef struct {\n\tfloat r;", "MIKUPAN_NAMESPACE_END")
+        code += section(obj, "static bool PartsDeformRejected(", "#ifdef MIKUPAN_USE_GXM_BACKEND")
         code += section(obj, "static inline bool PartsDeformNeedsProjection", "#if defined(__vita__) && defined(MIKUPAN_VITA_QA)")
         code += section(obj, "struct PartsGridSource", "static PartsGridSource s_parts_source;")
         sim = section(obj, "u_char SubPartsDeform1(", "int GetCornHitCheck(")

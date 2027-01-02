@@ -1,4 +1,7 @@
 #include "mikupan/mikupan_region.h"
+#ifdef MIKUPAN_USE_GXM_BACKEND
+#include "mikupan/finder_clip.h"
+#endif
 #include "common.h"
 #include "enums.h"
 #include "typedefs.h"
@@ -2187,9 +2190,11 @@ static Ig2Timers ig2;
 #endif
 
 #ifdef MIKUPAN_USE_GXM_BACKEND
-bool FinderHasSceneEffects()
+bool FinderHasSceneEffects(FinderClip::Refusal &reason)
 {
+    reason=FinderClip::Refusal::Blur;
     if (HasActiveBlurOrFocus()) return true;
+    reason=FinderClip::Refusal::Effect;
     const auto *fixed = change_efbank ? efcnt : efcnt_cnt;
     const auto *sorted = change_efbank ? efcntm : efcntm_cnt;
     for (int j=0; j<64; ++j)
@@ -2201,7 +2206,12 @@ bool FinderHasSceneEffects()
     for (int j=0; j<48; ++j)
     {
         const int id = sorted[j].dat.uc8[0];
-        if (id == EF_PDEFORM || id == EF_ENEIN || id == EF_PBLUR ||
+        if (id == EF_PDEFORM && !FinderRejectsEntireDeform(sorted[j]))
+        {
+            reason=FinderClip::Refusal::Deform;
+            return true;
+        }
+        if (id == EF_ENEIN || id == EF_PBLUR ||
             id == EF_ENEFIRE || id == EF_ENEOUT) return true;
     }
     return false;

@@ -3188,6 +3188,10 @@ void gra3dDraw()
 
     MakeDebugValue();
     SgSetRefCamera(&camera);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // Current pad sample after EiMain, current SgWSMtx before any mesh.
+    if (!mikupan_hidden_game_tick) MikuPan_PredictFinderBeforeDraw();
+#endif
 
     if (disp3d_all == 0)
     {

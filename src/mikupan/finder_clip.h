@@ -4,6 +4,8 @@
 
 namespace FinderClip
 {
+// One outcome per rendered tick. Keep this order in the 300-frame log.
+enum class Refusal : unsigned { Pad, State, Effect, Deform, Blur, Armed, Clear, Copy, DQ, Other, Count };
 struct Size { int w, h; };
 struct Aperture { float left, top, right, bottom; };
 struct Rect { int left, top, right, bottom; };

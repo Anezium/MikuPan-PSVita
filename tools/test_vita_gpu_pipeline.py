@@ -33,11 +33,19 @@ def tick_definitions(gpu):
     # Follow the actual call site, including the old pre-input prediction.
     early = "InformationPredictFinder();" in function(renderer, "MikuPan_BeginRenderedTick")
     if not early:
-        assert game.index("MikuPan_PredictFinderBeforeDraw();") < game.index("gra3dDraw();")
+        draw = function(source("graphics/graph3d/gra3d.cpp"), "gra3dDraw")
+        assert "MikuPan_PredictFinderBeforeDraw();" not in game
+        assert draw.index("SgSetRefCamera(&camera);") < draw.index("MikuPan_PredictFinderBeforeDraw();") < draw.index("MikuPan_DrawSourcePush(")
         yield function(renderer, "MikuPan_PredictFinderBeforeDraw")
     yield f"constexpr bool earlyPrediction = {int(early)};"
     yield "\n".join(line for line in source("main/glob.h").splitlines() if "_PRESSED()" in line)
-    for name in ("MikuPan_VitaPredictFinder", "ClipFinderMesh", "MikuPan_VitaFinder3dClippedThisFrame"):
+    vu = (ROOT / "sdk/sce/libvu0.cpp").read_text(encoding="utf-8")
+    obj = source("graphics/graph2d/effect_obj.cpp")
+    for name in ("StoreProjected", "sceVu0RotTransPers"):
+        yield function(vu, name)
+    for name in ("PartsDeformRejected", "FinderRejectsEntireDeform"):
+        yield function(obj, name)
+    for name in ("MikuPan_VitaFinderRefused", "RecordFinderOutcome", "MikuPan_VitaPredictFinder", "ClipFinderMesh", "MikuPan_VitaFinder3dClippedThisFrame"):
         if name in gpu:
             yield function(gpu, name)
     screen = source("graphics/graph2d/effect_scr.cpp")
@@ -64,6 +72,7 @@ class Pipeline(unittest.TestCase):
             cg = (ROOT / "vita/shaders/hall_blur_pair_f.cg").read_text(encoding="utf-8")
             (Path(work) / "hall.inc").write_text(cg.split("// Fragment")[0].replace("float3", "float"), encoding="utf-8")
             (Path(work) / "tick.inc").write_text("\n".join(tick_definitions(gpu)), encoding="utf-8")
+            (Path(work) / "finish.inc").write_text(function(gpu, "TimedGxmFinish"), encoding="utf-8")
             finder = gpu[gpu.index("struct FinderDraw"):gpu.index("struct PipelineStorage")]
             definitions = [function(gpu, name) for name in (
                 "MikuPan_VitaQueueFinderEffects", "CanQueueFinder", "QueueFinder", "ResolveFinder",
@@ -81,6 +90,8 @@ static struct {
     FinderDraw pending[3];
     struct { unsigned current; } hall;
     unsigned count, fclip_hits, fclip3d_hits;
+    unsigned refused[unsigned(FinderClip::Refusal::Count)] = {};
+    FinderClip::Refusal refusal = FinderClip::Refusal::Other;
     bool queue, copy, predicted;
     FinderClip::Scene finder;
 } g_pipeline{};

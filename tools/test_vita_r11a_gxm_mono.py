@@ -90,7 +90,7 @@ static void MikuPan_TraceUpload(int kind, size_t bytes) {
     if (!kind && bytes == 9216) ++traced_indices;
 }
 static void MikuPan_GPUFlushRenderPass() {}
-static void TimedGxmFinish() {}
+static void TimedGxmFinish(const char *, bool) {}
 static void ReclaimGpuMemory() { abort(); }
 static void FlushAllDeferredFreesNow() { abort(); }
 static void MikuPan_MeshCache_TrimIdle() { abort(); }

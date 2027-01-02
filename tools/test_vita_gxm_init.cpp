@@ -287,7 +287,7 @@ static unsigned MikuPan_GPUCreateTextureRGBA8(int, int, const void *, int, int, 
 }
 static void ResetDeferredSceneClear() {}
 static void MikuPan_GPUFlushRenderPass() {}
-static void sceGxmFinish(SceGxmContext *ctx) { check(ctx == &context, "invalid finish"); }
+static void TimedGxmFinish(const char *, bool);
 static void sceGxmDisplayQueueFinish() {}
 static void StopTraceGpu() {}
 static void DropAllMonoCopies() {}
@@ -325,6 +325,7 @@ static int sceGxmTextureSetVAddrMode(int*,int) { return refuse("grain.v"); }
 static int sceGxmTextureSetMinFilter(int*,int) { return refuse("grain.min"); }
 static int sceGxmTextureSetMagFilter(int*,int) { return refuse("grain.mag"); }
 #include "startup.inc"
+static void TimedGxmFinish(const char *, bool runtime) { check(g_ctx == &context && !runtime, "invalid finish"); }
 
 static void clean()
 {

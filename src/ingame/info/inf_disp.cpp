@@ -147,7 +147,8 @@ bool InformationDispMayDrawFinder(void)
 #ifdef MIKUPAN_USE_GXM_BACKEND
 extern "C" void MikuPan_VitaFinishFinderEffects(const FinderClip::Aperture *, int, int);
 extern "C" bool MikuPan_VitaFinder3dClippedThisFrame();
-bool FinderHasSceneEffects();
+bool FinderHasSceneEffects(FinderClip::Refusal &reason);
+extern "C" void MikuPan_VitaFinderRefused(FinderClip::Refusal reason);
 extern "C" void MikuPan_VitaPredictFinder(FinderClip::Aperture aperture, int w, int h);
 bool InformationDispCanClip(bool deform)
 {
@@ -165,12 +166,16 @@ bool InformationDispCanClip(bool deform)
 
 void InformationPredictFinder()
 {
-    if (!InformationDispCanClip(false) || FinderHasSceneEffects()) return;
+    using Reason = FinderClip::Refusal;
+    if (!InformationDispCanClip(false))
+        return MikuPan_VitaFinderRefused(Reason::State);
+    Reason reason;
+    if (FinderHasSceneEffects(reason)) return MikuPan_VitaFinderRefused(reason);
 
     // Logical (remapped) actions. PlyrPhotoChk accepts Cross and whichever
     // of R1/Circle isn't the finder toggle. PauseMain also handles pad loss.
     if (CROSS_PRESSED() == 1 || R1_PRESSED() == 1 || CIRCLE_PRESSED() == 1 ||
-        START_PRESSED() == 1 || !(pad[0].flags & 1)) return;
+        START_PRESSED() == 1 || !(pad[0].flags & 1)) return MikuPan_VitaFinderRefused(Reason::Pad);
 
     // PlyrFinderModeChk also exits on release after a long hold. In EU a
     // pressure below 7 counts as a release even with a nonzero key counter.
@@ -180,7 +185,7 @@ void InformationPredictFinder()
 #ifdef BUILD_EU_VERSION
     released = released || pad[0].push[shoulder ? 9 : 5] < 7;
 #endif
-    if (*key_bak[toggle] > 19 && released) return;
+    if (*key_bak[toggle] > 19 && released) return MikuPan_VitaFinderRefused(Reason::Pad);
 
     const int w=MikuPan_GetRenderResolutionWidth(), h=MikuPan_GetRenderResolutionHeight();
     if (w<=0 || h<=0) return;

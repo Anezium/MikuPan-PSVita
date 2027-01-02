@@ -27,6 +27,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND MIKUPAN_PLATFORM STREQUAL "vita"
     set(_default_render_lto ON)
 endif()
 option(MIKUPAN_VITA_GRID_READ_DEPTH_ONLY "Do not force a depth store for read-only screen-copy grids" ON)
+option(MIKUPAN_VITA_LOT4_DIAG "Aggregate native scene, temporal and CPU section counters" OFF)
 option(MIKUPAN_VITA_PERF_PROFILE "Per-draw, per-sprite and per-mesh timers" ${_default_perf_profile})
 # 3D Resolution is a runtime setting now: renderer.vita_render_res in
 # mikupan.ini, selectable in Options. These options only pick the preset a
@@ -425,6 +426,10 @@ add_executable(${HOST_EXEC_NAME}
     "${UPSTREAM_ROOT}/src/mikupan/io/mikupan_disc_image.cpp"
 )
 add_dependencies(${HOST_EXEC_NAME} mikupan_version engine_data_headers)
+if(MIKUPAN_VITA_LOT4_DIAG)
+    target_compile_definitions(${ENGINE_LIB} PRIVATE MIKUPAN_VITA_LOT4_DIAG=1)
+    target_compile_definitions(${HOST_EXEC_NAME} PRIVATE MIKUPAN_VITA_LOT4_DIAG=1)
+endif()
 if(MIKUPAN_VITA_QA)
     if(NOT MIKUPAN_PLATFORM STREQUAL "vita")
         message(FATAL_ERROR "The private test preset requires the EU Vita port")

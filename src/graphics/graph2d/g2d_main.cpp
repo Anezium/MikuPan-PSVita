@@ -1,3 +1,4 @@
+#include "mikupan/mikupan_lot4_diag.h"
 #include "mikupan/mikupan_region.h"
 #include "common.h"
 #include "typedefs.h"
@@ -121,6 +122,9 @@ static int gra2dNeedsSharedIg2ScreenCopy(void)
 
 static void gra2dSubG2(int fl)
 {
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    Lot4::Scope section4(Lot4::IG2);
+#endif
 #ifdef __vita__
     const int share_screen_copy = !mikupan_hidden_game_tick && gra2dNeedsSharedIg2ScreenCopy();
 
@@ -140,6 +144,9 @@ static void gra2dSubG2(int fl)
 
 static void gra2dSubG3(int fl)
 {
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    Lot4::Scope section4(Lot4::IG3);
+#endif
 #ifdef __vita__
     /* In normal combat PhotoMakeSave() is an immediate no-op. Once capture
      * or review is active it can copy/draw full-screen state before IG31;

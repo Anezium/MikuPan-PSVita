@@ -1,3 +1,4 @@
+#include "mikupan/mikupan_lot4_diag.h"
 #include "mikupan/mikupan_region.h"
 #include "typedefs.h"
 #include "common.h"
@@ -268,6 +269,9 @@ static void MikuPan_RunGameTick(void)
         {
             EiMain();
             GameMain();
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+            Lot4::Scope tail4(Lot4::Tail);
+#endif
             CheckDMATrans();
             sceGsSyncPath(0, 0);
             vfunc();

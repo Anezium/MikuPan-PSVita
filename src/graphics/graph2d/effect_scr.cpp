@@ -1,3 +1,4 @@
+#include "mikupan/mikupan_lot4_diag.h"
 #include "mikupan/mikupan_region.h"
 #include "common.h"
 #include <type_traits>
@@ -3735,6 +3736,9 @@ void MakeRDither3()
 // weight[] holds the three GS vertex alphas (128 = 1.0).
 static void EffectScrCombineGrain(u_int *out, const int weight[3], int sign)
 {
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    Lot4::Scope section4(Lot4::Grain);
+#endif
     constexpr int One = 128 * 128; // texel alpha times vertex alpha
 
     // Grey is the summed Cs * As over the combined alpha.
@@ -3839,6 +3843,9 @@ static void EffectScrCombineGrain(u_int *out, const int weight[3], int sign)
         MikuPanSkinPool::Submit([](void *ctx){ (*static_cast<decltype(band) *>(ctx))(64,128); },&band);
     band(0,parallel ? 64 : 128);
     if (parallel) MikuPanSkinPool::Wait();
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    Lot4::MikuPan_Lot4Band(parallel);
+#endif
 }
 
 static void EffectScrGrainQuad(float (&vertices)[4][12], const sceGsTex0 *tex,

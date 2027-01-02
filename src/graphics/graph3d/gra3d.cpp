@@ -1,3 +1,4 @@
+#include "mikupan/mikupan_lot4_diag.h"
 #include "mikupan/mikupan_region.h"
 #include "mikupan/mikupan_vita_finder_diag.h"
 #include "common.h"
@@ -3034,6 +3035,9 @@ static void Gra3dEnemyPrepWorker(void *ctx)
 
 static void Gra3dEnemyPrepFinish(void)
 {
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    Lot4::Scope section4(Lot4::EnemyPrep);
+#endif
     if (!g_enemy_prep_pending)
     {
         return;
@@ -3064,6 +3068,9 @@ static void Gra3dEnemyPublishMpos(int j)
 
 static void Gra3dEnemyPrepSubmit(void)
 {
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    Lot4::Scope section4(Lot4::EnemyPrep);
+#endif
     int j;
     int count = 0;
     ANI_CTRL *motion_ctrl[4] = {0};
@@ -3786,6 +3793,9 @@ static void DrawPlayerTofu(SgCOORDUNIT *cp)
 
 void DrawGirl(int in_mirror)
 {
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    Lot4::Scope section4(in_mirror ? Lot4::MirrorGirl : Lot4::MainGirl);
+#endif
     HeaderSection *hs;
     SgCOORDUNIT *cp;
     float grot;
@@ -3983,6 +3993,9 @@ void DrawGirl(int in_mirror)
 
 int DrawEnemy(int no)
 {
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    Lot4::Scope section4(Lot4::EnemyDraw);
+#endif
     int i;
     int j;
     u_int *tmpModelp;

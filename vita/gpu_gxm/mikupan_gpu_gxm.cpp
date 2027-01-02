@@ -7,6 +7,7 @@
 #include "mikupan/mikupan_config.h"
 #include "mikupan/gameplay/mikupan_point_depth.h"
 #include "mikupan/mikupan_vita_finder_diag.h"
+#include "mikupan/mikupan_lot4_diag.h"
 #include "mikupan/rendering/mikupan_baked_texture.h"
 #include "mikupan/rendering/mikupan_gpu.h"
 #include "mikupan/rendering/mikupan_meshcache.h"
@@ -2177,6 +2178,15 @@ struct PipelineStorage
         SceGxmFragmentProgram *fp=nullptr;
         void *base=nullptr;
     } hall;
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    struct Detail {
+        uint64_t ticks[Lot4::Sections]{}, nested=0;
+        unsigned bands[2]{}, mirror[3]{}, grid[4]{};
+        unsigned draws[6]{}, tris[6]{}, before[4]{}, after[4]{}, reason[4]{}, hits=0;
+        unsigned old=4, cause=0, shader=5;
+        bool in_ig2=false, main=false, first_pass=true, grid_attempt=false;
+    } detail;
+#endif
     unsigned hblur_hits=0;
     FinderDraw pending[3];
     unsigned count = 0;
@@ -2214,6 +2224,47 @@ extern "C" void MikuPan_VitaEnablePipelineLog(bool enabled)
 }
 
 static inline bool PipelineMarkers() { return g_pipeline.markers; }
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+extern "C" uint64_t MikuPan_Lot4Begin()
+{
+    return PipelineMarkers() && !g_skip_draw ? SDL_GetPerformanceCounter() : 0;
+}
+extern "C" void MikuPan_Lot4End(unsigned section,uint64_t start)
+{
+    auto &d=g_pipeline.detail;
+    const auto ticks=SDL_GetPerformanceCounter()-start;
+    d.ticks[section]+=ticks;
+    if (d.in_ig2 && (section==Lot4::Grain || section==Lot4::Swizzle)) d.nested+=ticks;
+    if (section==Lot4::IG2) d.in_ig2=false;
+}
+extern "C" void MikuPan_Lot4Band(bool parallel)
+{
+    if (PipelineMarkers() && !g_skip_draw) ++g_pipeline.detail.bands[parallel];
+}
+extern "C" void MikuPan_Lot4IG2() { g_pipeline.detail.in_ig2=true; }
+
+static void LogDetail(unsigned frame)
+{
+    auto &d=g_pipeline.detail;
+    const auto *a=d.draws,*b=d.tris;
+    MikuPan_DiagLogDeferred("lot4 frame=%u S1 fast/1du/2du/2su/2gen/other draws=%u/%u/%u/%u/%u/%u "
+        "tri=%u/%u/%u/%u/%u/%u",frame,a[0],a[1],a[2],a[3],a[4],a[5],b[0],b[1],b[2],b[3],b[4],b[5]);
+    MikuPan_DiagLogDeferred("lot4 frame=%u before=%u/%u/%u/%u after=%u/%u/%u/%u hits=%u "
+        "11(other/spec/range/overlap)=%u/%u/%u/%u",frame,d.before[0],d.before[1],d.before[2],d.before[3],
+        d.after[0],d.after[1],d.after[2],d.after[3],d.hits,d.reason[0],d.reason[1],d.reason[2],d.reason[3]);
+    MikuPan_DiagLogDeferred("lot4 frame=%u mirror(fresh/reused/refused)=%u/%u/%u "
+        "grid(arm/commit/refused/pair_hit)=%u/%u/%u/%u grain(par/seq)=%u/%u",frame,
+        d.mirror[1],d.mirror[2],d.mirror[0],d.grid[0],d.grid[1],d.grid[2],d.grid[3],d.bands[1],d.bands[0]);
+    const double us=1e6/SDL_GetPerformanceFrequency();
+    d.ticks[Lot4::IG2]-=d.nested;
+    MikuPan_DiagLogDeferred("lot4 frame=%u us grain_comb=%.0f grain_swiz=%.0f miku_mir=%.0f miku_main=%.0f "
+        "ene_prep=%.0f ene_drw=%.0f ig2_rest=%.0f ig3=%.0f tick_tail=%.0f",frame,
+        d.ticks[0]*us,d.ticks[1]*us,d.ticks[2]*us,d.ticks[3]*us,d.ticks[4]*us,
+        d.ticks[5]*us,d.ticks[6]*us,d.ticks[7]*us,d.ticks[8]*us);
+    d={};
+}
+#endif
+
 static inline Alpha::Decision *PendingMesh()
 {
     return PipelineMarkers() ? &g_pipeline.decision : nullptr;
@@ -2223,6 +2274,19 @@ static void RecordMeshDraw(SceGxmPrimitiveType prim, unsigned vertices)
 {
     auto &p=g_pipeline;
     const auto mask=p.decision.spot_mask;
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    auto &d=p.detail;
+    if (d.main && d.first_pass) {
+        ++d.draws[d.shader];
+        d.tris[d.shader]+=prim==SCE_GXM_PRIMITIVE_TRIANGLES ? vertices/3 :
+            prim==SCE_GXM_PRIMITIVE_TRIANGLE_STRIP && vertices>=3 ? vertices-2 : 0;
+        if (mask<4 && d.old<4) {
+            ++d.before[d.old]; ++d.after[mask];
+            d.hits+=d.old!=mask;
+            if (mask==3) ++d.reason[d.cause];
+        }
+    }
+#endif
     if (mask<4)
     {
         ++p.spots[mask];
@@ -2237,6 +2301,9 @@ extern "C" void MikuPan_VitaLogPipeline(unsigned frame)
 {
     if (!PipelineMarkers()) return;
     auto &p=g_pipeline;
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    LogDetail(frame);
+#endif
     MikuPan_DiagLogDeferred("perf [DIAG] frame=%u spot_mask=00/01/10/11 draws=%u/%u/%u/%u "
         "triangles=%u/%u/%u/%u mblend_saved=%u mblend_refuse=%u/%u/%u/%u/%u (mat/mode/semi/cut/notex) "
         "hud_px_saved=%llu tblur_direct/fb=%u/%u zro_hits/reopen=%u/%u fclip_hits=%u fclip3d_hits=%u hblur_hits=%u",
@@ -3874,6 +3941,9 @@ static unsigned IndexedSpotMask(const PackedSpots &spots)
     }
     const auto *groups=cache.lookup(g_bound_vao,vb,ib,g_buffer_data[vb],g_buffers[vb].size,
                                    g_buffer_data[ib],g_buffers[ib].size,r);
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    if (groups) g_pipeline.detail.cause=3;
+#endif
     return groups ? groups->refine(3,g_uniforms.modelView,spots,spots.has_specular) : 3;
 }
 
@@ -3996,6 +4066,10 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
 {
     if (certified) *certified=false;
     if (diag) *diag={};
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    g_pipeline.detail.old=4;
+    g_pipeline.detail.cause=0;
+#endif
     if (mono) *mono = {};
     *out_spots = &g_no_spots;
     const int sh = (g_shader_override >= 0 && g_shader_override < MAX_SHADER_PROGRAMS)
@@ -4091,6 +4165,12 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                 const bool outside=no_special && n_spots &&
                     OutsideAllSpots(**out_spots,n_spots==2 ? &mask : nullptr);
                 if (diag && n_spots==2) diag->spot_mask=mask;
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+                if (diag && n_spots==2) {
+                    g_pipeline.detail.old=mask;
+                    g_pipeline.detail.cause=(*out_spots)->has_specular ? 1 : 0;
+                }
+#endif
                 if (outside)
                     *out_fs = needs_cutout ? FS_MESH_CUTOUT_FAST : FS_MESH_OPAQUE_FAST;
                 else if (no_special && n_spots == 2 && g_spot2_ready &&
@@ -4099,6 +4179,9 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                     if (g_color_spots_ready && (*out_spots)->color_fast && bw_fast_ok())
                     {
                         if (mask==3 && !(*out_spots)->has_specular && g_spot1du_ready && mono) {
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+                            g_pipeline.detail.cause=2;
+#endif
                             mask=IndexedSpotMask(**out_spots);
                             if (diag) diag->spot_mask=mask;
                         }
@@ -5408,6 +5491,17 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
         else ++p.vertex;
     }
 #endif
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    if (PipelineMarkers()) {
+        auto &d=g_pipeline.detail;
+        d.main=g_target==MIKUPAN_GPU_TARGET_SCENE && g_target_color_id==g_scene_color_id;
+        d.shader=fs==FS_MESH_OPAQUE_FAST || fs==FS_MESH_CUTOUT_FAST ? 0 :
+            fs==FS_MESH_OPAQUE_SPOT1DU || fs==FS_MESH_CUTOUT_SPOT1DU ? 1 :
+            fs==FS_MESH_OPAQUE_SPOT2DU || fs==FS_MESH_CUTOUT_SPOT2DU ? 2 :
+            fs==FS_MESH_OPAQUE_SPOT2SU || fs==FS_MESH_CUTOUT_SPOT2SU ? 3 :
+            fs==FS_MESH_OPAQUE_SPOT2 || fs==FS_MESH_CUTOUT_SPOT2 ? 4 : 5;
+    }
+#endif
     *out_vs = vs;
     *out_fs = fs;
     *out_vao = vao;
@@ -6629,6 +6723,10 @@ void MikuPan_GPUBeginFrame(void)
     g_pipeline.pair={};
     g_pipeline.grid={};
     g_pipeline.history_failed=false;
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    g_pipeline.detail.first_pass=true;
+    g_pipeline.detail.grid_attempt=false;
+#endif
     if (g_pipeline.copy) g_pipeline.finder.confirmed=false;
     if (PipelineMarkers())
         g_pipeline.refusal=g_pipeline.finder.cooldown ? FinderClip::Refusal::DQ : FinderClip::Refusal::Other;
@@ -6927,6 +7025,9 @@ static int FlushRenderPassWithTrace(TraceScene *trace, const SceGxmNotification 
         g_pipeline.temporal_readonly = false;
         g_grid_readonly_depth = g_scene_depthless = false;
 #endif
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+        if (g_target==MIKUPAN_GPU_TARGET_SCENE) g_pipeline.detail.first_pass=false;
+#endif
         g_pass_failed |= rc != 0;
         if (g_pipeline.intent.armed && g_pass_failed) g_pipeline.history_failed=true;
         g_pass_completed = true;
@@ -7102,11 +7203,17 @@ extern "C" void MikuPan_VitaBlurMirrorReturn(unsigned mirror, int result)
         i.previous.same(BlurSurface(i.previous.id))) {
         MikuPan_VitaPredictBlur(i.slot.id,true,false,false,false,false);
         if (p.temporal.borrowed) {
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+            if (PipelineMarkers()) ++p.detail.mirror[result==1 ? 1 : 2];
+#endif
             i.mirror=m;
             i.armed=true;
             return;
         }
     }
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    if (PipelineMarkers()) ++p.detail.mirror[0];
+#endif
     i={};
     p.temporal.cancel();
 }
@@ -7138,6 +7245,12 @@ static Temporal::Grid PlanGrid(unsigned dst, unsigned mode, unsigned indices)
 {
     auto &p=g_pipeline;
     const auto &i=p.intent;
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    if (mode && PipelineMarkers() && !p.detail.grid_attempt) {
+        p.detail.grid_attempt=true;
+        ++p.detail.grid[2];
+    }
+#endif
     if ((MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_GRID_HISTORY) || !i.slot.id ||
         (mode!=2 && mode!=6) || !indices || indices>1536 || indices%3 ||
         i.frame!=g_frame_index || !BlurMain() || !g_in_scene || p.copy ||
@@ -7167,6 +7280,9 @@ static void GridCopied(Temporal::Grid plan, bool success)
         d.serial==g_texture_write_serial && d.serial<UINT32_MAX-4) {
         plan.scratch=d;
         p.grid=plan;
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+        if (PipelineMarkers()) ++p.detail.grid[0];
+#endif
     }
 }
 
@@ -7255,6 +7371,9 @@ extern "C" bool MikuPan_VitaCaptureBlur(unsigned history)
         if (!drawn) MikuPan_GPUFlushRenderPass();
         return drawn;
     });
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    if (ok && grid && p.detail.grid_attempt) { ++p.detail.grid[1]; --p.detail.grid[2]; }
+#endif
     if (!ok && intent.armed) g_pipeline.history_failed=true;
     if (ok && PipelineMarkers()) ++g_pipeline.direct;
     return ok;
@@ -8726,6 +8845,9 @@ extern "C" unsigned MikuPan_VitaGrainTexture(const unsigned *pixels)
 {
     auto &p = g_pipeline;
     if (!pixels) return p.current;
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    Lot4::Scope swiz4(Lot4::Swizzle);
+#endif
     if (p.grain)
     {
         auto &t = g_textures[p.grain];
@@ -10436,6 +10558,9 @@ static bool TryHall(unsigned mode, int first, int count)
         if (p.pair.current.id) p.history_failed=true;
         return false;
     }
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    if (p.pair.copied && PipelineMarkers()) ++p.detail.grid[3];
+#endif
     p.hall={};
     p.pair={};
     MarkTextureWritten(g_scene_color_id);

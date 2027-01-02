@@ -191,6 +191,14 @@ int main()
         Wait();
         CHECK(cycle.skin_output == (1000 + frame) * 2 + 1);
 
+        struct Grain { unsigned key, result; } grain{unsigned(frame), 0};
+        CHECK(Submit([](void *p) {
+            auto &job = *static_cast<Grain *>(p);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            job.result = job.key + 9;
+        }, &grain));
+        Wait();
+        CHECK(grain.result == unsigned(frame) + 9);
         cycle.enemy_input = 2000 + frame;
         CHECK(Submit(EnemyPrepTask, &cycle));
         cycle.core0_output = 3000 + frame;

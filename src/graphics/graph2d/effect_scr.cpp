@@ -3682,6 +3682,7 @@ void SetForcusDepth2(/* s0 16 */ EFFECT_CONT *ec)
 // pixel's index is its GS alpha.
 static u_char grain_alpha[128 * 128], grain_grey[128 * 128];
 static bool grain_changed = true;
+static void GrainInvalidatePattern();
 #endif
 
 // Keep the pattern and CLUT off the per-tick stack. The two uploads and
@@ -3691,6 +3692,9 @@ __attribute__((noinline))
 #endif
 static void EffectScrUploadGrain(u_char alpmx, u_char colmx)
 {
+#ifdef __vita__
+    GrainInvalidatePattern();
+#endif
     alignas(16) u_char pat[16384];
     alignas(16) u_int pal[512] = {}; // 16x32 upload includes an unused palette
     static sceGsLoadImage image, clut;
@@ -3734,22 +3738,68 @@ void MakeRDither3()
 //   sign  0: Cd +- Cs * As               GS ALPHA 0x48, 0x42
 //   sign -1: Cd * (1 - As) + Cs * As     GS ALPHA 0x44
 // weight[] holds the three GS vertex alphas (128 = 1.0).
-static void EffectScrCombineGrain(u_int *out, const int weight[3], int sign)
+struct GrainKey
 {
-#ifdef MIKUPAN_VITA_LOT4_DIAG
-    Lot4::Scope section4(Lot4::Grain);
-#endif
-    constexpr int One = 128 * 128; // texel alpha times vertex alpha
+    int weight[4]; // three alphas and the GS blend direction
+    unsigned pattern;
+};
 
-    // Grey is the summed Cs * As over the combined alpha.
-    static u_int per_alpha[256];
-    if (!per_alpha[1])
+// The texture and drawn[] describe the last successful upload. The linear
+// scratch has no such lifetime: only a joined job or a fresh fold can use it.
+alignas(16) static u_int grain_pixels[128 * 128];
+static struct GrainState
+{
+    unsigned pattern = 1; // zero denotes an unsupported blend
+    GrainKey next{}, job{};
+    bool attempted{}, inflight{}, ready{}, simd{};
+} grain;
+
+static GrainKey GrainWeights(u_long blend, float phase, float alp)
+{
+    int sign;
+    switch (blend & 0xff)
+    {
+    case 0x41: case 0x49: sign = 1; break;
+    case 0x42: case 0x48: sign = 0; break;
+    case 0x44: sign = -1; break;
+    default: return {};
+    }
+
+    GrainKey key{{0, 0, 0, sign}, grain.pattern};
+    auto &weight = key.weight;
+    for (int i = 0; i < 3; ++i)
+    {
+        const float a = (SgSinf(((phase + i * 120.0f) * PI) / 180.0f) + 1.0f) * alp;
+        weight[i] = !(a > 0.0f) ? 0 : a >= 255.0f ? 255 : (int)a;
+        if (sign < 0 && weight[i] > 128)
+            weight[i] = 128;
+    }
+    return key;
+}
+
+static void GrainPredict(u_long blend, float phase, float alp)
+{
+    grain.next = GrainWeights(blend, phase, alp);
+}
+
+// Constant initialization also makes first use on the worker safe.
+struct GrainFactors
+{
+    u_int value[256]{};
+    constexpr GrainFactors()
+    {
         for (u_int i = 1; i < 256; ++i)
-            per_alpha[i] = (255u << 16) / (64u * i);
+            value[i] = (255u << 16) / (64u * i);
+    }
+};
+static constexpr GrainFactors grain_factors;
 
+static void GrainFold(u_int *out, const int weight[3], int sign, bool vectorize, bool split)
+{
+    constexpr int One = 128 * 128;
+    const auto &per_alpha = grain_factors.value;
     // Specialize outside the row loops. All products deliberately wrap at
     // 32 bits, including the first pair at extreme noise settings.
-    const bool vectorize=!(MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_GRAIN_SIMD);
     auto combine = [&](auto direction, int begin, int end) {
         constexpr int sign = decltype(direction)::value;
         for (int y = begin; y < end; ++y)
@@ -3848,13 +3898,71 @@ static void EffectScrCombineGrain(u_int *out, const int weight[3], int sign)
     };
     // Tables, palette and weights are frozen until Wait. A rejected
     // submission belongs to another producer and must never be waited on.
-    const bool parallel=!(MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_GRAIN_WORKER) &&
+    const bool parallel=split &&
         MikuPanSkinPool::Submit([](void *ctx){ (*static_cast<decltype(band) *>(ctx))(64,128); },&band);
     band(0,parallel ? 64 : 128);
     if (parallel) MikuPanSkinPool::Wait();
 #ifdef MIKUPAN_VITA_LOT4_DIAG
-    Lot4::MikuPan_Lot4Band(parallel);
+    if (split) Lot4::MikuPan_Lot4Band(parallel);
 #endif
+}
+
+static void EffectScrCombineGrain(u_int *out, const int weight[3], int sign)
+{
+#ifdef MIKUPAN_VITA_LOT4_DIAG
+    Lot4::Scope section4(Lot4::Grain);
+#endif
+    const auto mask = MikuPan_VitaFinderSkipMask;
+    GrainFold(out, weight, sign, !(mask & MIKUPAN_SKIP_GRAIN_SIMD),
+              !(mask & MIKUPAN_SKIP_GRAIN_WORKER));
+}
+
+void GrainFinish()
+{
+    if (!grain.inflight) return;
+    MikuPanSkinPool::Wait();
+    grain.inflight = false;
+    grain.ready = true;
+}
+
+void GrainBeginFrame()
+{
+    GrainFinish();
+    grain.attempted = grain.ready = false;
+}
+
+void GrainTrySubmit()
+{
+    const auto mask = MikuPan_VitaFinderSkipMask;
+    if (grain.attempted || !grain.next.pattern ||
+        (mask & (MIKUPAN_SKIP_GRAIN_SPEC | MIKUPAN_SKIP_GRAIN_WORKER)) ||
+        mikupan_configuration.renderer.noise_mode == MIKUPAN_NOISE_OFF)
+        return;
+
+    grain.attempted = true;
+    grain.job = grain.next;
+    grain.simd = !(mask & MIKUPAN_SKIP_GRAIN_SIMD);
+    grain.inflight = MikuPanSkinPool::Submit([](void *) {
+        const auto &w = grain.job.weight;
+        GrainFold(grain_pixels, w, w[3], grain.simd, false);
+    }, &grain);
+}
+
+static bool GrainConsume(const GrainKey &key)
+{
+    GrainFinish();
+    const bool hit = grain.ready && grain.job.pattern == key.pattern &&
+                     !memcmp(grain.job.weight, key.weight, sizeof(key.weight));
+    grain.ready = false;
+    return hit;
+}
+
+static void GrainInvalidatePattern()
+{
+    GrainFinish();
+    grain.ready = false;
+    grain.next = {};
+    if (!++grain.pattern) ++grain.pattern;
 }
 
 static void EffectScrGrainQuad(float (&vertices)[4][12], const sceGsTex0 *tex,
@@ -3903,7 +4011,7 @@ static bool EffectScrDrawGrain(SPRITE_DATA &sd, u_long blend, float cx, float cy
     if (mikupan_configuration.renderer.noise_mode == MIKUPAN_NOISE_OFF)
         return true;
 
-    alignas(16) static u_int pixels[128 * 128];
+    auto *pixels = grain_pixels;
 #ifdef MIKUPAN_USE_GXM_BACKEND
     unsigned int texture = MikuPan_VitaGrainTexture(nullptr);
 #else
@@ -3911,29 +4019,16 @@ static bool EffectScrDrawGrain(SPRITE_DATA &sd, u_long blend, float cx, float cy
 #endif
     static int drawn[4];
 
-    int sign;
-    switch (blend & 0xff)
-    {
-    case 0x41: case 0x49: sign = 1; break;
-    case 0x42: case 0x48: sign = 0; break;
-    case 0x44: sign = -1; break;
-    default: return false;
-    }
-
-    int weight[4] = {0, 0, 0, sign};
-    for (int i = 0; i < 3; ++i)
-    {
-        const float a = (SgSinf(((phase + i * 120.0f) * PI) / 180.0f) + 1.0f) * alp;
-        weight[i] = !(a > 0.0f) ? 0 : a >= 255.0f ? 255 : (int)a;
-        if (sign < 0 && weight[i] > 128)
-            weight[i] = 128;
-    }
+    const GrainKey key = GrainWeights(blend, phase, alp);
+    if (!key.pattern) return false;
+    const auto &weight = key.weight;
+    const bool predicted = GrainConsume(key);
     if (!(weight[0] | weight[1] | weight[2]))
         return true;
 
     if (!texture || grain_changed || memcmp(weight, drawn, sizeof(drawn)) != 0)
     {
-        EffectScrCombineGrain(pixels, weight, sign);
+        if (!predicted) EffectScrCombineGrain(pixels, weight, weight[3]);
 #ifdef MIKUPAN_USE_GXM_BACKEND
         texture = MikuPan_VitaGrainTexture(pixels);
 #else
@@ -4122,6 +4217,7 @@ void SubDither3(/* s0 16 */ int type, /* f27 65 */ float alp, /* f28 66 */ float
     }
     
 #ifdef __vita__
+    GrainPredict(de2.alpha, stop_effects ? cnf : cnf + spd, alp);
     if (mikupan_hidden_game_tick)
     {
         if (stop_effects == 0)
@@ -4314,6 +4410,7 @@ void SubDither4(/* f27 65 */ float alp, /* f28 66 */ float spd)
     cy = ((cy + mvy) > 128.0f) ? (cy + mvy) - 128.0f : (((cy + mvy) < 0.0f) ? (cy + mvy) + 128.0f : (cy + mvy));
 
 #ifdef __vita__
+    GrainPredict(de.alpha, stop_effects ? cnf : cnf + spd, alp);
     if (mikupan_hidden_game_tick)
     {
         if (stop_effects == 0)

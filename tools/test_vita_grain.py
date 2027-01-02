@@ -150,6 +150,11 @@ int main() {
     assert(MikuPanSkinPool::Submit([](void *p) {
         while (!static_cast<std::atomic<bool>*>(p)->load()) {}
     },&release));
+    GrainInvalidatePattern();
+    GrainPredict(0x41,30,70);
+    GrainBeginFrame();
+    GrainTrySubmit();
+    assert(!grain.inflight && !grain.ready);
     unsigned busy[16384],stopped[16384];
     int weights[]={255,193,128};
     EffectScrCombineGrain(busy,weights,1);
@@ -157,6 +162,10 @@ int main() {
     MikuPanSkinPool::Shutdown();
     EffectScrCombineGrain(stopped,weights,1);
     assert(!memcmp(busy,stopped,sizeof busy));
+    GrainPredict(0x41,30,70);
+    GrainBeginFrame();
+    GrainTrySubmit();
+    assert(!grain.inflight && !grain.ready);
     assert(MikuPanSkinPool::Start());
     // Independent scalar oracle for the original fixed-point GS fold.
     for (unsigned seed : {1u, 217u, 0x4011ab19u}) {
@@ -344,6 +353,68 @@ int main(){
     SPRITE_DATA sd{};
     assert(EffectScrDrawGrain(sd,0x48,0,0,24,10));
     assert(draws==2 && !uploads); // same phase and weights after three silent ticks
+    assert(MikuPanSkinPool::Start());
+    MikuPan_VitaFinderSkipMask=MIKUPAN_SKIP_GRAIN_SPEC;
+    GrainBeginFrame();
+    GrainTrySubmit();
+    assert(!grain.inflight);
+    MikuPan_VitaFinderSkipMask=0;
+    for(int dim=-1;dim<5;dim++){
+        GrainPredict(0x41,45,77);
+        GrainBeginFrame();
+        GrainTrySubmit();
+        assert(grain.inflight && !grain.ready);
+        GrainTrySubmit();
+        GrainFinish();
+        assert(grain.ready && !grain.inflight);
+        GrainKey k=grain.job;
+        if(dim>=0 && dim<4) ++k.weight[dim];
+        if(dim==4) ++k.pattern;
+        assert(GrainConsume(k)==(dim<0));
+        assert(!GrainConsume(grain.job));
+    }
+    unsigned saved[16384],ref[16384],sa[16384],sr[16384];
+    for(int j=0;j<4;++j){
+        GrainPredict(0x41,45,77);
+        GrainBeginFrame();
+        GrainTrySubmit();
+        assert(grain.inflight);
+        if(j==3){
+            unsigned gen=grain.pattern;
+            EffectScrUploadGrain(64,128);
+            assert(grain.pattern!=gen && !grain.inflight && !grain.ready);
+        }
+        const int blend=j==1?0x44:0x41;
+        GrainKey actual=GrainWeights(blend,45,j==2?76:77);
+        grain_changed=true;
+        assert(EffectScrDrawGrain(sd,blend,0,0,45,j==2?76:77));
+        assert(!grain.inflight && !grain.ready);
+        memcpy(saved,texels,sizeof saved);
+        EffectScrCombineGrain(ref,actual.weight,actual.weight[3]);
+        SwizzleRgba8Pot(sr,(u_char*)ref,512,128,128);
+        SwizzleRgba8Pot(sa,(u_char*)saved,512,128,128);
+        assert(!memcmp(saved,ref,sizeof ref) && !memcmp(sa,sr,sizeof sr));
+    }
+    assert(rng==33280 && gs_uploads==4);
+    stop_effects=1;
+    SubDither3(2,10,8,64,128);
+    GrainBeginFrame();
+    GrainTrySubmit();
+    assert(grain.inflight);
+    int before=uploads;
+    SubDither3(2,10,8,64,128);
+    assert(!grain.inflight && before==uploads);
+    stop_effects=0;
+    mikupan_hidden_game_tick=true;
+    SubDither3(2,10,8,64,128);
+    mikupan_hidden_game_tick=false;
+    GrainBeginFrame();
+    GrainTrySubmit();
+    SubDither3(2,10,8,64,128);
+    before=uploads;
+    assert(EffectScrDrawGrain(sd,0x48,0,0,40,10));
+    assert(uploads==before && rng==33280 && waits==1);
+    MikuPanSkinPool::Shutdown();
 }
 """
 
@@ -424,13 +495,21 @@ int main() {
 
 
 class Grain(unittest.TestCase):
+    def test_worker_order(self):
+        src = (ROOT / "src/graphics/graph3d/gra3d.cpp").read_text(encoding="utf-8")
+        for name in ("SceneSortUnit", "gra3dDraw"):
+            body = function(src, name)
+            self.assertLess(body.index("MikuPan_SgFinishAsyncWeightedSkin();"), body.index("GrainTrySubmit();"))
+            self.assertLess(body.index("GrainTrySubmit();"), body.index("DrawFurniture("))
+        self.assertLess(body.index("GrainFinish();"), body.index("Gra3dEnemyPrepSubmit();"))
+
     def test_combined_layer(self):
         screen = SCREEN.read_text(encoding="utf-8")
         compat = (MIKU / "gameplay/mikupan_effect_compat.cpp").read_text(encoding="utf-8")
         code = (COMMON + "#define __vita__ 1\n" + MODES + GRAIN + OPTIONS
                 + section(compat, "#define MIKUPAN_SCREEN_DITHER_TBP0", "int MikuPan_TryScreenNegativeOverlay(")
-                + "\n".join(function(screen, name) for name in (
-                    "EffectScrCombineGrain", "EffectScrGrainQuad", "EffectScrDrawGrain")))
+                + section(screen, "struct GrainKey", "static void EffectScrGrainQuad")
+                + function(screen, "EffectScrGrainQuad") + function(screen, "EffectScrDrawGrain"))
         self.assertIn("MikuPanSkinPool::Submit", code)
         self.assertLess(code.index("MikuPanSkinPool::Submit"), code.index("MikuPanSkinPool::Wait"))
         # GCC 13 ARM32 lacks the paired loads used only by the unrelated
@@ -438,7 +517,7 @@ class Grain(unittest.TestCase):
         swizzle = (ROOT / "vita/gpu_gxm/gxm_swizzle.h").read_text(encoding="utf-8")
         swizzle = swizzle[:swizzle.rindex("#if defined", 0, swizzle.index("// GXM surfaces start"))] + "#endif\n"
         run(code + "\n" + swizzle + GRAIN_MAIN)
-        run(code + TICKS + function(screen, "EffectScrUploadGrain") + "\n"
+        run(code + "\n" + swizzle + TICKS + function(screen, "EffectScrUploadGrain") + "\n"
             + function(screen, "SubDither3") + TICK_MAIN)
 
     def test_noise_ini(self):

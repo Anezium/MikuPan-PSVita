@@ -19,6 +19,7 @@ enum {
     MIKUPAN_SKIP_GRAIN_SIMD = 1u << 13,
     MIKUPAN_SKIP_GRAIN_WORKER = 1u << 14,
     MIKUPAN_SKIP_MPK_CURSOR = 1u << 15,
+    MIKUPAN_SKIP_GRAIN_SPEC = 1u << 16,
 };
 
 #ifdef __cplusplus

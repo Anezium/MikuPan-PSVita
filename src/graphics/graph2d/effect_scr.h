@@ -79,6 +79,11 @@ bool NextOverlapNeedsCapture(const float *position);
 void SetForcusDepth(EFFECT_CONT *ec);
 void SetForcusDepth2(EFFECT_CONT *ec);
 void MakeRDither3();
+#ifdef __vita__
+void GrainBeginFrame();
+void GrainTrySubmit();
+void GrainFinish();
+#endif
 void SubDither3(int type, float alp, float spd, u_char alpmx, u_char colmx);
 void SetDither3(EFFECT_CONT *ec);
 void SubDither4(float alp, float spd);

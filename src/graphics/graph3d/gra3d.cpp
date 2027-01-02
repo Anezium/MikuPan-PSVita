@@ -33,6 +33,7 @@
 #include "graphics/graph3d/sgcam.h"
 #ifdef __vita__
 #include "graphics/graph3d/sg_skinpool.h"
+#include "graphics/graph2d/effect_scr.h"
 #endif
 #include "graphics/graph3d/sgdma.h"/// Normally not included for matching
 #include "graphics/graph3d/sglib.h"
@@ -1529,6 +1530,7 @@ void SceneSortUnit()
     DrawRoom(mir_room_workno);
 #ifdef __vita__
     MikuPan_SgFinishAsyncWeightedSkin();
+    if (!mikupan_hidden_game_tick) GrainTrySubmit();
 #endif
     DrawFurniture(room_wrk.disp_no[mir_room_workno]);
     DrawGirl(1);
@@ -3235,6 +3237,7 @@ void gra3dDraw()
     CalcGirlCoord();
 
 #ifdef __vita__
+    GrainBeginFrame();
     if (!Gra3dHiddenVisualTick() && disp3d_girl != 0 && pgirlbase != NULL &&
         !MikuPan_IsTofuModeEnabled())
     {
@@ -3289,6 +3292,7 @@ void gra3dDraw()
         DrawRoom(-1);
 #ifdef __vita__
         MikuPan_SgFinishAsyncWeightedSkin();
+        if (!mikupan_hidden_game_tick) GrainTrySubmit();
 #endif
         DrawFurniture(-1);
     }
@@ -3304,6 +3308,7 @@ void gra3dDraw()
     PlyrAcsAlphaCtrl();
     SetEnvironment();
 #ifdef __vita__
+    GrainFinish();
     Gra3dEnemyPrepSubmit();
 #endif
     {

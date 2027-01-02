@@ -507,6 +507,8 @@ void MikuPan_MarkMirrorTextureUpdated(int frame_counter, const void *mirror_sgd,
                                      int room_id, const float *cam_p, const float *cam_i,
                                      float cam_roll, int xmin, int ymin, int xmax, int ymax);
 #ifdef MIKUPAN_USE_GXM_BACKEND
+void MikuPan_BlurMirrorEnter();
+void MikuPan_BlurMirrorReturn(int result);
 int MikuPan_GPUFinishOffscreenPass(MikuPan_GPUTarget target, unsigned int texture_id);
 #endif
 int MikuPan_BeginMirrorTextureUpdate(int xmin, int ymin, int xmax, int ymax);

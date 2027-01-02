@@ -556,9 +556,12 @@ unsigned MikuPan_VitaFinderSkipMask;
 struct { int tex0_unit=0,tex1_unit=1; } g_fs_params[FS_HALL_BLUR_PAIR+1];
 struct Pipeline {
     struct { unsigned current; int *vp,*fp; void *base; } hall;
+    Temporal::Pair pair;
     unsigned count=0,hblur_hits=0;
     bool queue=false,copy=false;
 } g_pipeline;
+uint32_t g_frame_index=41;
+Temporal::Surface BlurSurface(unsigned id) { return {id,id*64u,64,id}; }
 void ApplyViewportAndClip() {}
 void *g_buffer_data[2];
 float ring[48];
@@ -850,6 +853,25 @@ static float lerp(float a,float b,float t) { return a+(b-a)*t; }
 static void hall()
 {
     int worst=0;
+    unsigned exact=0;
+    for (int i=1;i<=128;++i) {
+        const float t=i/128.f;
+        bool equal=true;
+        for (int a=0;a<256;++a) for (int b=0;b<256;++b) {
+            // Centre sample of the reference RGBA8 copy followed by blend.
+            const int copied=std::lround(255*(a/255.f));
+            assert(copied==a);
+            auto pack=[](float x){ return std::lround(255*float((_Float16)x)); };
+            if (pack(blurRGB(a/255.f,b/255.f,t))!=((128-i)*copied+i*b+64)/128 ||
+                pack(blurAlpha(a/255.f,t))!=((128-i)*copied+i*255+64)/128)
+                equal=false;
+        }
+        if (equal) ++exact;
+        else std::fprintf(stderr,"strict F16 pair rejected weight %d/128\n",i);
+        if (Hall::exactPair(t)) assert(equal);
+    }
+    assert(exact==1 && Hall::exactPair(1.f));
+    assert(!Hall::exactPair(.99999f) && !Hall::exactPair(NAN));
     for (int i=0;i<=128;++i) for (int a=0;a<256;++a) for (int b=0;b<256;++b) {
         const float t=i/128.f;
         const int rgb=std::lround(255*blurRGB(a/255.f,b/255.f,t));

@@ -453,6 +453,14 @@ int main()
 '''
         self.compile_and_run("test_opt60_outside_all_spots", harness)
 
+    def test_mirror_transaction(self):
+        mirror = (ROOT / "src/graphics/graph3d/mirror.cpp").read_text(encoding="utf-8")
+        draw = section(mirror, "if (MirrorSceneChanged(camera))", "MirrorPrim((u_int *)")
+        self.assertLess(draw.index("MikuPan_BlurMirrorEnter"), draw.index("MikuPan_ShouldUpdateMirrorTextureEx"))
+        self.assertLess(draw.index("MikuPan_EndMirrorTextureUpdate"), draw.index("fresh_ok ="))
+        self.assertLess(draw.index("CalcMirrorMatrix"), draw.index("reused_ok ="))
+        self.assertLess(draw.index("MikuPan_BlurMirrorReturn"), draw.index("MikuPan_BindMirrorTextureToAuxSlot"))
+
     def test_deferred_scene_clear(self):
         code = self.code
         state = section(code, "/* Active GXM scene tracking */", "/* Wrap-around allocation cursors")
@@ -487,7 +495,9 @@ enum MikuPan_GPUTarget { MIKUPAN_GPU_TARGET_WINDOW, MIKUPAN_GPU_TARGET_SCENE,
 #include "gxm_temporal.h"
 ''' + retry + r'''
 static struct {
-    bool copy, predicted;
+    bool copy, predicted, queue;
+    unsigned count;
+    struct { unsigned current; } hall;
     struct { bool cleared; } finder;
 ''' + temporal + r'''
 } g_pipeline;
@@ -503,6 +513,9 @@ using SceGxmPrimitiveType = int;
 using SceGxmIndexFormat = int;
 enum GxmVsId { VS_MESH, VS_COUNT };
 static bool ClipFinderMesh() { return false; }
+static unsigned MikuPan_VitaFinderSkipMask;
+enum { MIKUPAN_SKIP_MIRROR_HISTORY=1024 };
+static int g_viewport[]={0,0,791,448},g_logical_scene_w=791,g_logical_scene_h=448;
 static bool DeferHallBase(unsigned,int*,int*,void*) { return false; }
 static void RecordMeshDraw(int,unsigned) {}
 enum { kDispW = 960, kDispH = 544, kMaxTextures = 8,
@@ -519,7 +532,10 @@ static struct TextureEntry {
     bool used = true, is_depth = false, is_r8 = false, is_render_target = true, is_tiled = true;
     int width = 960, height = 544, color_surf, depth_surf, *rt;
     uint32_t write_serial;
+    void *data;
+    size_t alloc_bytes;
 } g_textures[kMaxTextures];
+''' + section(code, 'static Temporal::Surface BlurSurface(', 'static bool DeferHallBase(') + r'''
 static struct { int scenes_begun, begin_scene_ticks, end_scene_ticks, copies_skipped, copy_reasons[1]; } g_perf;
 static uint32_t g_frame_index;
 static unsigned g_bound_tex[1];
@@ -730,6 +746,63 @@ static void captureFailures()
     }
     puts("blur exchange, capture, target/ring/begin/end/texture/stream/draw failures OK");
 }
+static void mirrorHistory()
+{
+    static int surfaces[8];
+    for (int reason=0;reason<=19;++reason) {
+        g_pipeline={};
+        start();
+        for (int j=1;j<8;++j) {
+            g_textures[j].data=surfaces+j;
+            g_textures[j].alloc_bytes=sizeof(int);
+            MarkTextureWritten(j);
+        }
+        const int before=invalidations[1];
+        MikuPan_VitaFinderSkipMask=reason==13 ? 1024 : 0;
+        MikuPan_VitaBlurIntent(7,5,&trace,2,9);
+        if (reason==2) MikuPan_VitaPredictBlur(7,true,false,false,false,false);
+        MikuPan_VitaBlurMirrorEnter();
+        if (reason!=1 && reason!=3) {
+            MikuPan_GPUSetMirrorTarget(3,4,1);
+            geometry();
+            fault=reason==4 ? End : None;
+            MikuPan_GPUFlushRenderPass();
+            fault=None;
+            MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE,0);
+        }
+        if (reason==5) g_pending_clear_depth=false;
+        if (reason==6) g_scissor_enabled=true;
+        if (reason==7) g_pipeline.copy=true;
+        if (reason==8) g_pipeline.queue=true;
+        if (reason==9) g_textures[3].data=surfaces+7;
+        if (reason==10) g_skip_draw=true;
+        if (reason==11) ++g_frame_index;
+        if (reason==12) g_viewport[2]--;
+        if (reason==14) g_shader_override=0;
+        if (reason==15) MarkTextureWritten(5);
+        if (reason==16) g_pass_failed=true;
+        const bool same=MikuPan_VitaBlurMatches(7,5,&trace,2,reason==17 ? 10 : 9);
+        MikuPan_VitaBlurMirrorReturn(3,!same || reason==3 || reason==4 ? 0 : reason==1 ? 2 : 1);
+        assert(bool(g_pipeline.temporal.borrowed)==(reason<=1 || reason>=18));
+        assert(invalidations[1]-before==(reason<=2 || reason>=18));
+        if (reason<=1 || reason>=18) {
+            geometry();
+            assert(g_textures[1].data==surfaces+7);
+            tile_z=73;
+            if (reason==18) {
+                MikuPan_VitaBlurMirrorEnter();
+                MikuPan_VitaBlurMirrorReturn(3,2);
+            }
+            assert(MikuPan_VitaBlurCanPublish(reason!=19));
+            assert(MikuPan_VitaCaptureBlur(7)==(reason<=1));
+            assert(g_textures[5].data==surfaces+5 && g_textures[reason<=1?7:1].data==surfaces+7);
+            if (reason<=1) { dq::Submit(); assert(dq::observed==73); }
+        }
+        g_skip_draw=false; g_scissor_enabled=0; g_shader_override=-1; g_viewport[2]=791;
+        MikuPan_GPUFlushRenderPass();
+    }
+    puts("mirror fresh/reuse, early borrow, stale, skip, vetoes, second mirror, Z and DQ OK");
+}
 int main()
 {
     g_textures[2].is_depth = g_textures[4].is_depth = true;
@@ -928,6 +1001,7 @@ int main()
     MikuPan_GPUFlushRenderPass();
     assert(!g_pipeline.temporal_readonly);
     captureFailures();
+    mirrorHistory();
 }
 '''
         self.compile_and_run("test_opt60_deferred_scene", harness)

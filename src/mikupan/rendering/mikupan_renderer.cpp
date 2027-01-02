@@ -14,6 +14,7 @@
 #ifdef MIKUPAN_USE_GXM_BACKEND
 #include "enums.h"
 #include "ingame/menu/pause.h"
+#include "graphics/graph2d/effect_sub.h"
 #include "ingame/info/inf_disp.h"
 #include "ingame/photo/pht_make.h"
 #endif
@@ -1643,6 +1644,39 @@ extern "C" void MikuPan_VitaPredictBlur(unsigned texture, bool same_camera, bool
                                          bool paused, bool photo, bool mirror);
 extern "C" bool MikuPan_VitaCaptureBlur(unsigned texture);
 extern "C" void MikuPan_VitaResumeBlur(bool copied);
+extern "C" void MikuPan_VitaBlurIntent(unsigned,unsigned,const void *,int,int);
+extern "C" bool MikuPan_VitaBlurMatches(unsigned,unsigned,const void *,int,int);
+extern "C" void MikuPan_VitaBlurMirrorEnter();
+extern "C" void MikuPan_VitaBlurMirrorReturn(unsigned,int);
+extern "C" bool MikuPan_VitaBlurCanPublish(bool);
+
+static bool BlurEligible(bool record)
+{
+    const auto &slot=g_blur_frames[g_blur_capture_slot];
+    const auto &prev=g_blur_frames[g_blur_capture_slot ^ 1];
+    const auto view=CurrentBlurCamera();
+    const bool ok=nowcamera && !slot.valid && slot.texture && SameBlurCamera(prev,view) &&
+        !g_mirror_reflection_pass && !CamChangeCheck() && !g_ghost_frame_requested &&
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+        !InformationDispMayDrawFinder() &&
+#endif
+        plyr_wrk.mode==PMODE_NORMAL && ingame_wrk.mode==INGAME_MODE_NOMAL &&
+        !in_pause && pause_wrk.mode==PAUSE_MODE_NO_REQ && !(ingame_wrk.stts & 0x20) &&
+        photo_wrk.mode==PHOTO_MODE_NO_REQ && !pic_save_flag && !plyr_wrk.ap_timer &&
+        !MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed();
+    if (record)
+        MikuPan_VitaBlurIntent(slot.texture,prev.texture,ok ? view.camera : nullptr,
+                               view.camera_type,view.camera_number);
+    return ok && MikuPan_VitaBlurMatches(slot.texture,prev.texture,view.camera,
+                                        view.camera_type,view.camera_number);
+}
+
+void MikuPan_BlurMirrorEnter() { MikuPan_VitaBlurMirrorEnter(); }
+void MikuPan_BlurMirrorReturn(int result)
+{
+    MikuPan_VitaBlurMirrorReturn(g_mirror_texture_id,
+        result && MikuPan_HasMirrorTexture() && BlurEligible(false) ? result : 0);
+}
 #endif
 
 unsigned int MikuPan_RequestPreviousBlurFrame(void)
@@ -1666,9 +1700,11 @@ unsigned int MikuPan_RequestPreviousBlurFrame(void)
         // Capture before the first temporal blur so its result cannot accumulate.
         int copied = 0;
 #ifdef MIKUPAN_USE_GXM_BACKEND
-        if (SameBlurCamera(previous,view) && MikuPan_VitaCaptureBlur(current.texture))
+        if (!MikuPan_VitaBlurCanPublish(BlurEligible(false)))
+            current.valid=false;
+        else if (SameBlurCamera(previous,view) && MikuPan_VitaCaptureBlur(current.texture))
             copied = 1;
-        else
+        else if (MikuPan_VitaBlurCanPublish(false))
         {
             MikuPan_CopyCurrentSceneToTexture(current.texture, &copied);
             MikuPan_VitaResumeBlur(copied != 0);
@@ -2224,6 +2260,7 @@ void MikuPan_BeginRenderedTick(void)
 #ifdef MIKUPAN_USE_GXM_BACKEND
     const auto &current = g_blur_frames[g_blur_capture_slot];
     const auto &previous = g_blur_frames[g_blur_capture_slot ^ 1];
+    BlurEligible(true);
     if (!current.valid && current.texture && previous.valid && nowcamera
 #ifdef MIKUPAN_VITA_GRID_TILE_COPY
         && !InformationDispMayDrawFinder() // includes cooldown and pending shots

@@ -2,6 +2,10 @@
 
 namespace Hall
 {
+// The final pack.f16 in the pair can move fractional blends across a
+// UNORM8 midpoint. Only extend it to exact, full-weight centre samples.
+inline bool exactPair(float weight) { return weight == 1.f; }
+
 // Keep the original history vertices and diagonal. At every sample, the
 // current UV is the inverse viewport transform, independent of history.
 inline bool vertices(float (&out)[4][12], const float *v)

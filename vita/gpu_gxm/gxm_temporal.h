@@ -1,7 +1,57 @@
 #pragma once
 
+#include <cstdint>
+
 namespace Temporal
 {
+struct Surface
+{
+    unsigned id = 0;
+    uintptr_t address = 0, bytes = 0;
+    uint32_t serial = 0;
+
+    bool valid() const { return id && address && bytes && address <= UINTPTR_MAX-bytes; }
+    bool separate(const Surface &b) const
+    {
+        return valid() && b.valid() && id!=b.id &&
+               (address+bytes<=b.address || b.address+b.bytes<=address);
+    }
+    bool same(const Surface &b) const
+    {
+        return id==b.id && address==b.address && bytes==b.bytes && serial==b.serial;
+    }
+};
+
+struct Intent
+{
+    uint32_t frame = 0;
+    Surface main, slot, previous, depth, mirror;
+    const void *camera = nullptr;
+    int type = 0, number = 0;
+    bool entered = false, armed = false;
+    bool matches(uint32_t tick, unsigned current, unsigned prev, const void *cam, int t, int n) const
+    {
+        return tick==frame && current && slot.id==current && previous.id==prev &&
+               cam && camera==cam && type==t && number==n;
+    }
+    bool distinct(const Surface &s) const
+    {
+        return s.separate(main) && s.separate(slot) && s.separate(previous) && s.separate(depth);
+    }
+};
+
+struct Pair
+{
+    Surface current, previous;
+    uint32_t frame = 0;
+    bool copied = false;
+    bool accepts(uint32_t tick, bool copy, Surface a, Surface b) const
+    {
+        return frame==tick && copied==copy && current.same(a) && previous.same(b) &&
+               a.serial && b.serial && a.separate(b);
+    }
+};
+
 inline bool eligible(bool previous, bool same_camera, bool finder, bool paused,
                      bool photo, bool mirror, bool skipped)
 {

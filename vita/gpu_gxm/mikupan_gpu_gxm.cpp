@@ -2187,6 +2187,9 @@ struct PipelineStorage
     uint32_t sampled[kRingSlots] = {};
     bool busy[kRingSlots] = {};
     Temporal::State temporal;
+    Temporal::Intent intent;
+    Temporal::Pair pair;
+    bool history_failed = false;
     bool temporal_readonly = false;
     // Unsigned elapsed time is already one retry period at frame zero.
     uint32_t temporal_depth_miss = 0u - kGridDepthRetryFrames;
@@ -6584,6 +6587,9 @@ void MikuPan_GPUBeginFrame(void)
         ApplyGpuSkinningState(req);
     }
     g_pipeline.temporal.cancel();
+    g_pipeline.intent={};
+    g_pipeline.pair={};
+    g_pipeline.history_failed=false;
     if (g_pipeline.copy) g_pipeline.finder.confirmed=false;
     if (PipelineMarkers())
         g_pipeline.refusal=g_pipeline.finder.cooldown ? FinderClip::Refusal::DQ : FinderClip::Refusal::Other;
@@ -6903,6 +6909,13 @@ void MikuPan_GPUFlushRenderPass(void)
 
 // S2 is open, but has not consumed its first colour sample yet. Preserve
 // the prepared opaque copy until the next draw proves it is the mode-5 history blend.
+static Temporal::Surface BlurSurface(unsigned id)
+{
+    if (!id || id>=kMaxTextures || !g_textures[id].used) return {};
+    const auto &t=g_textures[id];
+    return {id,reinterpret_cast<uintptr_t>(t.data),t.alloc_bytes,t.write_serial};
+}
+
 static bool DeferHallBase(unsigned history, SceGxmVertexProgram *vp, SceGxmFragmentProgram *fp, void *stream)
 {
     auto &p=g_pipeline;
@@ -6921,6 +6934,7 @@ static void FlushHallBase()
 {
     const auto h=g_pipeline.hall;
     g_pipeline.hall={};
+    g_pipeline.pair={};
     sceGxmSetViewport(g_ctx,480,480,272,-272,0,1);
     sceGxmSetRegionClip(g_ctx,SCE_GXM_REGION_CLIP_OUTSIDE,0,0,959,543);
     sceGxmSetCullMode(g_ctx,SCE_GXM_CULL_NONE);
@@ -6984,6 +6998,85 @@ extern "C" void MikuPan_VitaPredictBlur(unsigned history, bool same_camera, bool
     g_pipeline.temporal.begin(history,true,[&]{ ExchangeHistory(history); });
 }
 
+static bool BlurMain()
+{
+    return !g_skip_draw && !g_pass_failed && !g_scissor_enabled && g_shader_override<0 &&
+        !g_pipeline.count && !g_pipeline.queue && !g_pipeline.hall.current &&
+        g_target==MIKUPAN_GPU_TARGET_SCENE && g_target_color_id==g_scene_color_id &&
+        g_target_depth_id==g_scene_depth_id && g_scene_w==960 && g_scene_h==544 &&
+        !g_viewport[0] && !g_viewport[1] && g_logical_scene_w>0 && g_logical_scene_h>0 &&
+        g_viewport[2]==g_logical_scene_w && g_viewport[3]==g_logical_scene_h;
+}
+
+static bool BlurColor(unsigned id)
+{
+    if (!BlurSurface(id).valid()) return false;
+    const auto &t=g_textures[id];
+    return t.is_render_target && t.is_tiled && !t.is_depth && !t.is_r8 &&
+           t.width==960 && t.height==544;
+}
+
+extern "C" void MikuPan_VitaBlurIntent(unsigned slot, unsigned prev, const void *camera, int type, int number)
+{
+    auto &i=g_pipeline.intent;
+    i={};
+    if (!camera || !BlurMain() || g_pipeline.copy || g_in_scene ||
+        !g_pending_clear_color || !g_pending_clear_depth || !BlurColor(slot) ||
+        !BlurColor(prev) || !BlurColor(g_scene_color_id)) return;
+    const auto main=BlurSurface(g_scene_color_id), a=BlurSurface(slot), b=BlurSurface(prev);
+    const auto z=BlurSurface(g_scene_depth_id);
+    if (!main.separate(a) || !main.separate(b) || !a.separate(b) || !b.serial ||
+        !z.separate(main) || !z.separate(a) || !z.separate(b)) return;
+    i={g_frame_index,main,a,b,z,{},camera,type,number};
+}
+
+extern "C" void MikuPan_VitaBlurMirrorEnter()
+{
+    auto &p=g_pipeline;
+    if (MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_MIRROR_HISTORY) return;
+    auto &i=p.intent;
+    // A previous borrow is never undone here. The scene may already own pixels.
+    if (i.entered || p.temporal.borrowed || !BlurMain() || g_in_scene ||
+        !g_pending_clear_color || !g_pending_clear_depth || p.copy) i={};
+    i.entered=true;
+    p.temporal.cancel();
+}
+
+extern "C" bool MikuPan_VitaBlurMatches(unsigned slot, unsigned prev, const void *cam, int type, int number)
+{
+    return g_pipeline.intent.matches(g_frame_index,slot,prev,cam,type,number);
+}
+
+extern "C" void MikuPan_VitaBlurMirrorReturn(unsigned mirror, int result)
+{
+    auto &p=g_pipeline;
+    auto &i=p.intent;
+    if (MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_MIRROR_HISTORY) return;
+    const auto m=BlurSurface(mirror);
+    if (i.entered && !i.armed && result && !p.temporal.borrowed && i.frame==g_frame_index &&
+        BlurMain() && i.distinct(m) && m.serial && i.main.same(BlurSurface(g_scene_color_id)) &&
+        i.depth.same(BlurSurface(g_scene_depth_id)) && i.slot.same(BlurSurface(i.slot.id)) &&
+        i.previous.same(BlurSurface(i.previous.id))) {
+        MikuPan_VitaPredictBlur(i.slot.id,true,false,false,false,false);
+        if (p.temporal.borrowed) {
+            i.mirror=m;
+            i.armed=true;
+            return;
+        }
+    }
+    i={};
+    p.temporal.cancel();
+}
+
+extern "C" bool MikuPan_VitaBlurCanPublish(bool eligible)
+{
+    auto &p=g_pipeline;
+    if (p.intent.armed && (!eligible || !BlurMain() ||
+        !p.intent.previous.same(BlurSurface(p.intent.previous.id)) ||
+        !p.intent.mirror.same(BlurSurface(p.intent.mirror.id)))) p.temporal.cancel();
+    return !p.history_failed;
+}
+
 extern "C" void MikuPan_VitaResumeBlur(bool copied)
 {
     g_pipeline.temporal.cancel();
@@ -7014,7 +7107,11 @@ extern "C" bool MikuPan_VitaCaptureBlur(unsigned history)
     if (!vp || !fp || !stream) return false;
     CopyToGpuMemory(stream,quad,sizeof(quad));
     auto transaction=pass;
-    if (FlushRenderPassWithTrace(nullptr)!=0) return false;
+    const auto intent=g_pipeline.intent;
+    if (FlushRenderPassWithTrace(nullptr)!=0) {
+        if (intent.armed) g_pipeline.history_failed=true;
+        return false;
+    }
     const bool ok=transaction.capture(history,[&]{ ExchangeHistory(history); },[&]{
         pass.resume=true;
         if (!BeginActiveScene()) return false;
@@ -7026,7 +7123,11 @@ extern "C" bool MikuPan_VitaCaptureBlur(unsigned history)
         sceGxmSetFrontDepthWriteEnable(g_ctx,SCE_GXM_DEPTH_WRITE_DISABLED);
         sceGxmSetVertexProgram(g_ctx,vp);
         sceGxmSetFragmentProgram(g_ctx,fp);
-        if (DeferHallBase(history,vp,fp,stream)) return true;
+        if (DeferHallBase(history,vp,fp,stream)) {
+            if (intent.armed)
+                g_pipeline.pair={BlurSurface(history),intent.previous,g_frame_index,g_pipeline.copy};
+            return true;
+        }
         const bool drawn=BindSamplerSlot(0,history,true) &&
             !sceGxmSetVertexStream(g_ctx,0,stream) &&
             !DrawGxm(SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,g_clear_quad_idx,6);
@@ -7035,6 +7136,7 @@ extern "C" bool MikuPan_VitaCaptureBlur(unsigned history)
         if (!drawn) MikuPan_GPUFlushRenderPass();
         return drawn;
     });
+    if (!ok && intent.armed) g_pipeline.history_failed=true;
     if (ok && PipelineMarkers()) ++g_pipeline.direct;
     return ok;
 }
@@ -10180,6 +10282,9 @@ static bool TryHall(unsigned mode, int first, int count)
     float quad[4][12];
     const auto *prev=static_cast<const float *>(g_buffer_data[g_vaos[g_bound_vao].buffers[0]]);
     if (!Hall::vertices(quad,prev)) return false;
+    if (p.pair.current.id && (!p.pair.accepts(g_frame_index,p.copy,BlurSurface(p.hall.current),BlurSurface(id)) ||
+        !Hall::exactPair(prev[7]) || prev[8]!=-1 || prev[9]!=1 || prev[68]!=1 || prev[69]!=-1))
+        return false;
     auto *fp=GetOrCreateFragmentProgram(FS_HALL_BLUR_PAIR,VS_SPRITE,0,0,SCE_GXM_COLOR_MASK_ALL,false);
     void *stream=fp ? AllocRing(sizeof(quad),16) : nullptr;
     if (!stream) return false;
@@ -10195,6 +10300,7 @@ static bool TryHall(unsigned mode, int first, int count)
     InvalidateDrawCache();
     if (!ok) return false;
     p.hall={};
+    p.pair={};
     MarkTextureWritten(g_scene_color_id);
     if (PipelineMarkers()) ++p.hblur_hits;
     return true;

@@ -1072,8 +1072,13 @@ void MirrorDraw(SgCAMERA *camera, void *sgd_top,
     MikuPan_DrawSourceState source;
     MikuPan_DrawSourceGetCurrent(&source);
     const int room_id = source.detail0;
+    const int cut=CamChangeCheck();
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    bool fresh_ok=false, reused_ok=false;
+    MikuPan_BlurMirrorEnter();
+#endif
     if (MikuPan_ShouldUpdateMirrorTextureEx(disp_frame_counter, sgd_top, room_id,
-                                            CamChangeCheck(), camera->p, camera->i, camera->roll,
+                                            cut, camera->p, camera->i, camera->roll,
                                             draw_xmin, draw_ymin, draw_xmax, draw_ymax))
     {
         if (MikuPan_BeginMirrorTextureUpdate(draw_xmin, draw_ymin,
@@ -1081,6 +1086,9 @@ void MirrorDraw(SgCAMERA *camera, void *sgd_top,
         {
             MirrorRender(camera, render_func);
             MikuPan_EndMirrorTextureUpdate();
+#ifdef MIKUPAN_USE_GXM_BACKEND
+            fresh_ok = MikuPan_HasMirrorTexture();
+#endif
             if (MikuPan_HasMirrorTexture())
             {
                 MikuPan_MarkMirrorTextureUpdated(disp_frame_counter, sgd_top, room_id,
@@ -1101,6 +1109,9 @@ void MirrorDraw(SgCAMERA *camera, void *sgd_top,
     {
         // CalcReflectLight still needs this mirror's plane after MirrorDraw.
         CalcMirrorMatrix(camera);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        reused_ok = MikuPan_HasMirrorTexture();
+#endif
     }
 
     pdrawenv->scissor1 = bak_scissor;
@@ -1115,6 +1126,9 @@ void MirrorDraw(SgCAMERA *camera, void *sgd_top,
     SetUpSortUnit();
     SetClipValue(-1.0f, 1.0f, -1.0f, 1.0f);
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    MikuPan_BlurMirrorReturn(cut ? 0 : fresh_ok ? 1 : reused_ok ? 2 : 0);
+#endif
     int using_mirror_texture = MikuPan_HasMirrorTexture();
 
     if (using_mirror_texture)

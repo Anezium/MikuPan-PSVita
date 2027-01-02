@@ -993,6 +993,14 @@ static void ParseKeyValueLine(MikuPan_StartupConfig *cfg, char *line)
     else if (strcmp(k, "frame_trace") == 0)
         cfg->frame_trace = strcmp(v, "1") == 0;
 #ifdef __vita__
+    else if (strcmp(k, "perf_opt_mask") == 0)
+    {
+        char *end;
+        errno = 0;
+        const unsigned long bits = strtoul(v, &end, 0);
+        if (end != v && !*end && !errno && !(bits & ~0xfc00ul))
+            cfg->finder_skip_mask = (cfg->finder_skip_mask & ~0xfc00u) | (unsigned int)bits;
+    }
     else if (strcmp(k, "gpu_scene_markers") == 0)
         cfg->gpu_scene_markers = strcmp(v, "1") == 0;
 #endif

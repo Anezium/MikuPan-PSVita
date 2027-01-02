@@ -73,7 +73,7 @@ int DrawArraysInternal(unsigned mode,int first,int count,const float *color)
 void test()
 {
     const auto a=FinderClip::Opening(791,448,75.5f,0,640,448,28);
-    for (int reason=0;reason<4;reason++)
+    for (int reason=0;reason<6;reason++)
     {
         g_pipeline={};
         draws=0;
@@ -93,7 +93,10 @@ void test()
         g_uniforms=42;
         MikuPan_VitaQueueFinderEffects(false);
         g_pipeline.copy=reason==1;
-        MikuPan_VitaFinishFinderEffects(reason==2?nullptr:&a,reason==3?640:791,448);
+        auto opening=a;
+        if (reason==4) opening.left=opening.right=0;
+        if (reason==5) opening.top=opening.bottom=448;
+        MikuPan_VitaFinishFinderEffects(reason==2?nullptr:&opening,reason==3?640:791,448);
         assert(!clipped && !g_pass_failed && !g_pipeline.count && draws==3);
         assert(g_pipeline.fclip_hits==(expect_clip?3u:0u));
         assert(g_uniforms==42 && g_buffer_data[1]==streams+3 && g_textures[1].gxm_tex==11);
@@ -142,6 +145,11 @@ static void hud()
             saved+=hits==0;
         }
         assert(saved>=512*512/2);
+        for (float alpha : {NAN, INFINITY, -INFINITY}) {
+            for (auto &v : a) v.rgba[3]=alpha;
+            assert(!split(grid,a,out));
+        }
+        for (auto &v : a) v.rgba[3]=.75f;
         a[1].y+=.01f;
         assert(!split(grid,a,out));
     }
@@ -200,6 +208,108 @@ static void temporal()
 #include <limits>
 #include <random>
 
+namespace SparseHud
+{
+constexpr int g_scene_w=960, g_scene_h=544;
+constexpr int kMaxTextures=258, MIKUPAN_GPU_TARGET_SCENE=1, UV4_COLOUR4_POSITION4=2;
+constexpr int SCE_GXM_PRIMITIVE_TRIANGLES=3, SCE_GXM_INDEX_FORMAT_U16=4;
+using GxmVsId=int;
+struct TextureEntry {
+    bool used, is_r8, is_render_target, static_rgba, is_cdram, has_cutout, has_semi_alpha;
+    int width, height, *rt;
+    unsigned last_used_frame, byte_stride;
+    void *data;
+    Alpha::Grid alpha;
+} g_textures[kMaxTextures];
+struct VaoEntry { unsigned buffers[1]; int pipeline_type; };
+struct { bool is_streaming; size_t size; } g_buffers[1];
+struct { void *streams[1]; } g_dc;
+struct { bool fill_line; } g_state;
+struct { int texture_uploads; } g_stats, g_perf;
+struct {
+    struct { unsigned id; Hud::Grid grid; } hud[256];
+    uint64_t hud_px_saved;
+} g_pipeline;
+int g_ctx, g_shader_override=-1, g_target=MIKUPAN_GPU_TARGET_SCENE, g_live_textures, draws;
+unsigned g_bound_tex[3], g_frame_index, g_seq_indices[24];
+void *g_buffer_data[1];
+bool g_trace_mark_scenes, fail_ring, fail_draw;
+Hud::Vertex ring[24];
+void *AllocRing(size_t bytes,int align) {
+    assert(bytes<=sizeof(ring) && align==16);
+    return fail_ring ? nullptr : ring;
+}
+bool PipelineMarkers() { return true; }
+void DropMonoSampler(TextureEntry &) {}
+void InvalidateGxmTextureCacheId(unsigned) {}
+void MikuPan_TraceUpload(int,size_t) {}
+void MarkTextureWritten(unsigned) {}
+void MikuPan_GPUFlushRenderPass() {}
+void TimedGxmFinish() {}
+void sceGxmDestroyRenderTarget(int *) {}
+void DeferFreeGpuMem(void *,bool) {}
+void CopyToGpuMemory(void *dst,const void *src,size_t bytes) { memcpy(dst,src,bytes); }
+int sceGxmSetVertexStream(int,int,void *data) {
+    assert(data==ring || data==g_buffer_data[0]);
+    return 0;
+}
+int DrawGxm(int prim,int format,unsigned *idx,int count,int vs) {
+    assert(prim==3 && format==4 && idx==g_seq_indices && count==24 && vs==5);
+    assert(g_dc.streams[0]==ring);
+    ++draws;
+    return fail_draw ? -1 : 0;
+}
+#include "hud.inc"
+
+void test()
+{
+    Hud::Vertex quad[4]{};
+    for (int j=0;j<4;j++) {
+        auto &v=quad[j];
+        v.u=j&1; v.v=j>>1; v.x=2*v.u-1; v.y=1-2*v.v; v.w=v.rgba[3]=1;
+    }
+    g_buffer_data[0]=quad;
+    g_buffers[0]={true,sizeof(quad)};
+    uint32_t pixels[128][128]{};
+    for (int y=0;y<128;++y) for (int x=0;x<128;++x)
+        if (!x || !y || x==127 || y==127) pixels[y][x]=UINT32_MAX;
+    auto upload=[&](unsigned id) {
+        auto &t=g_textures[id];
+        t.used=true;
+        t.width=t.height=128;
+        t.byte_stride=512;
+        t.data=pixels;
+        UploadTextureRGBA8(id,128,128,pixels,512,false);
+    };
+    auto draw=[&](unsigned id) {
+        g_dc.streams[0]=quad;
+        g_bound_tex[0]=id;
+        return DrawSparseHud({{0},UV4_COLOUR4_POSITION4},5);
+    };
+    upload(1);
+    assert(draw(1) && g_pipeline.hud_px_saved>0);
+    upload(257);
+    assert(!draw(1) && draw(257));
+    MikuPan_GPUReleaseTexture(1);
+    assert(draw(257)); // releasing an evicted texture must preserve its replacement
+    memset(pixels,255,sizeof(pixels));
+    upload(257);
+    assert(!draw(257));
+    for (int y=1;y<127;y++) memset(&pixels[y][1],0,126*sizeof(uint32_t));
+    upload(257);
+    fail_ring=true;
+    assert(!draw(257) && draws==3 && g_dc.streams[0]==quad);
+    fail_ring=false;
+    fail_draw=true;
+    assert(!draw(257) && draws==4 && g_dc.streams[0]==quad);
+    fail_draw=false;
+    assert(draw(257) && draws==5);
+    MikuPan_GPUReleaseTexture(257);
+    assert(!g_bound_tex[0] && !draw(257) && draws==5);
+    std::puts("sparse HUD collision, eviction, reupload, release, ring and draw failures OK");
+}
+}
+
 static void localAlpha()
 {
     using namespace Alpha;
@@ -253,7 +363,13 @@ static void localAlpha()
 static void spots()
 {
     using namespace SpotClip;
-    struct Lights { int count=2; Cone cone[2]; float pos[2][4],dir[2][4]; } s{};
+    struct Cones {
+        Cone data[2];
+        mutable int reads=0;
+        Cone &operator[](int i) { return data[i]; }
+        Cone operator[](int i) const { ++reads; return data[i]; }
+    };
+    struct Lights { int count=2; Cones cone; float pos[2][4],dir[2][4]; } s{};
     float mv[16]{}, point[3]{}, intens[]={.8f,1}, power[]={1}, rgb[]={1,1,1};
     mv[0]=mv[5]=mv[10]=mv[15]=1;
     Box box;
@@ -265,7 +381,10 @@ static void spots()
     for (unsigned mask=0;mask<4;mask++) {
         s.pos[0][2]=(mask&1)?40:-40;
         s.pos[1][2]=(mask&2)?50:-50;
-        assert(Mask(box,mv,s)==mask && Outside(box,mv,s)==(mask==0));
+        s.cone.reads=0;
+        assert(Mask(box,mv,s)==mask && s.cone.reads==2);
+        s.cone.reads=0;
+        assert(Outside(box,mv,s)==(mask==0) && s.cone.reads==((mask&2)?1:2));
     }
     s.pos[0][2]=-40;
     for (float bad:{NAN,INFINITY,-INFINITY}) {
@@ -283,6 +402,7 @@ int main()
     finder();
     Deferred::test();
     hud();
+    SparseHud::test();
     temporal();
     localAlpha();
     spots();

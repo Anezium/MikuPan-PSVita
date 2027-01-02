@@ -84,7 +84,8 @@ static inline float Support(V3 n, V3 r, V3 x, V3 y, V3 z)
 // the whole set. The optional third cone is supplied only by three-light
 // packs. Callers with storage for a pair cannot opt in via count alone.
 template<class Lights>
-static unsigned Mask(const Box &box, const float *mv, const Lights &s, const Cone *third = nullptr)
+static unsigned Mask(const Box &box, const float *mv, const Lights &s, const Cone *third = nullptr,
+                     bool early_exit = false)
 {
     const unsigned all = third ? 7u : s.count==1 ? 1u : 3u;
     unsigned mask = 0;
@@ -117,9 +118,13 @@ static unsigned Mask(const Box &box, const float *mv, const Lights &s, const Con
         const V3 radial = v - d*h;
         const float len = sqrtf(Dot(radial, radial));
         if (!Finite(len)) return all;
-        if (!(len > guard)) { mask |= 1u<<j; continue; }
-        const V3 n = radial*cone.cos_a - d*(len*cone.sin_a);
-        if (!(Dot(n, v) > guard*len + Support(n, r, x, y, z))) mask |= 1u<<j;
+        if (len > guard)
+        {
+            const V3 n = radial*cone.cos_a - d*(len*cone.sin_a);
+            if (Dot(n, v) > guard*len + Support(n, r, x, y, z)) continue;
+        }
+        mask |= 1u << j;
+        if (early_exit) return mask;
     }
     return mask;
 }
@@ -127,7 +132,7 @@ static unsigned Mask(const Box &box, const float *mv, const Lights &s, const Con
 template<class Lights>
 static bool Outside(const Box &box, const float *mv, const Lights &s, const Cone *third = nullptr)
 {
-    return Mask(box,mv,s,third)==0;
+    return Mask(box, mv, s, third, true) == 0;
 }
 } // namespace SpotClip
 

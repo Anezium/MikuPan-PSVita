@@ -32,6 +32,7 @@ struct Grid
 inline int split(const Grid &grid, const Vertex *a, Vertex *out)
 {
     const auto &p = a[0], &q = a[3];
+    if (!std::isfinite(p.rgba[3])) return 0;
     for (unsigned j=0;j<4;++j)
     {
         const auto &v = a[j];

@@ -2142,6 +2142,8 @@ struct RenderState
 };
 static RenderState g_state;
 
+static constexpr uint32_t kGridDepthRetryFrames = 120;
+
 // The logic tick between IG2 and IG3 can still trigger a shot or close the
 // finder. Retain the immutable streaming-ring addresses until the actual mask.
 // Any intervening draw, clear, target change or read resolves in full first.
@@ -2167,6 +2169,9 @@ struct PipelineStorage
     uint32_t sampled[kRingSlots] = {};
     bool busy[kRingSlots] = {};
     Temporal::State temporal;
+    bool temporal_readonly = false;
+    // Unsigned elapsed time is already one retry period at frame zero.
+    uint32_t temporal_depth_miss = 0u - kGridDepthRetryFrames;
     unsigned direct = 0, fallback_blur = 0, zro_hits = 0, zro_reopen = 0;
     unsigned fclip_hits = 0;
     uint64_t hud_px_saved = 0;
@@ -2336,7 +2341,9 @@ static bool IsPot(int v) { return v > 0 && (v & (v - 1)) == 0; }
  * sceGxmSet* calls whose value changed. Code that sets GXM state directly
  * (clear quad, depth-query probes, the copy scene) and every scene begin/end
  * calls InvalidateDrawCache, so the next draw re-issues everything. */
-static constexpr unsigned int kCachedTexUnits = 16;
+// All shipped GXP samplers use units 0..2 (YUV uses all three).
+// BindSamplerSlot submits higher units directly without caching them.
+static constexpr unsigned int kCachedTexUnits = 3;
 static bool g_baked_lights_valid = false;
 // A caller can retain GPULightData's writable pointer indefinitely. Even
 // identical bytes may have changed since the last uniform image was built.
@@ -3012,7 +3019,6 @@ static bool DrawNeedsDepth()
     return g_state.depth_write || (g_state.depth_test && g_state.depth_func != GL_ALWAYS);
 }
 
-static constexpr uint32_t kGridDepthRetryFrames = 120;
 static uint32_t g_grid_depth_miss = 0u - kGridDepthRetryFrames;
 static uint32_t g_depthless_miss = 0u - kGridDepthRetryFrames;
 
@@ -3032,11 +3038,15 @@ static bool CanReadGridDepth()
 }
 
 // No depth writes have occurred in this pass. Reopen normally *before*
-// the first write. Keep depthless and read-only grid retries separate so a
-// depthless miss never disables read-only grid depth passes.
+// the first write. Only back off the optimization that opened this pass.
 static void EndGridReadOnlyPass()
 {
-    (g_scene_depthless ? g_depthless_miss : g_grid_depth_miss) = g_frame_index;
+    if (g_pipeline.temporal_readonly)
+        g_pipeline.temporal_depth_miss = g_frame_index;
+    else if (g_scene_depthless)
+        g_depthless_miss = g_frame_index;
+    else
+        g_grid_depth_miss = g_frame_index;
     MikuPan_GPUFlushRenderPass();
 }
 #endif
@@ -3118,12 +3128,16 @@ static bool BeginActiveScene(bool depth_only_clear = false)
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
     // A queued probe must join this pass at present, even if its first
     // draw is a fullscreen effect. Avoid repeated split/reload misses.
-    const bool temporal_read_only = ds && g_pipeline.temporal.readOnly(
+    const bool temporal_resume = ds && g_pipeline.temporal.readOnly(
         g_target == MIKUPAN_GPU_TARGET_SCENE && g_target_color_id == g_scene_color_id &&
         g_target_depth_id == g_scene_depth_id,
         depth_only_clear || g_pending_clear_color || g_pending_clear_depth, false);
     g_pipeline.temporal.resume = false;
-    const bool depthless = !temporal_read_only && ds && g_target == MIKUPAN_GPU_TARGET_SCENE &&
+    // Keep writable depth attached during cooldown. Dropping it would
+    // force another split on the same HUD write or a late depth query.
+    const bool temporal_read_only = temporal_resume &&
+        g_frame_index - g_pipeline.temporal_depth_miss >= kGridDepthRetryFrames;
+    const bool depthless = !temporal_resume && ds && g_target == MIKUPAN_GPU_TARGET_SCENE &&
         g_target_color_id == g_scene_color_id && g_target_depth_id == g_scene_depth_id &&
         !depth_only_clear && !g_pending_clear_color && !g_pending_clear_depth &&
         !DrawNeedsDepth() && !dq::HasPendingWork() &&
@@ -3155,6 +3169,7 @@ static bool BeginActiveScene(bool depth_only_clear = false)
     g_in_scene = true;
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
     if (temporal_read_only && PipelineMarkers()) ++g_pipeline.zro_hits;
+    g_pipeline.temporal_readonly = temporal_read_only;
     g_grid_readonly_depth = grid_read_only;
     g_scene_depthless = depthless;
 #endif
@@ -6691,6 +6706,7 @@ static int FlushRenderPassWithTrace(TraceScene *trace, const SceGxmNotification 
         PerfAddTicks(g_perf.end_scene_ticks, et0, SDL_GetPerformanceCounter());
         g_in_scene = false;
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+        g_pipeline.temporal_readonly = false;
         g_grid_readonly_depth = g_scene_depthless = false;
 #endif
         g_pass_failed |= rc != 0;
@@ -6945,7 +6961,9 @@ void MikuPan_GPUDestroyInternalBuffer(void)
     g_black_scene_serial = 0;
     g_check_scene_clear = false;
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+    g_pipeline.temporal_readonly = false;
     g_grid_readonly_depth = g_scene_depthless = false;
+    g_pipeline.temporal_depth_miss = 0u - kGridDepthRetryFrames;
     g_grid_depth_miss = 0u - kGridDepthRetryFrames;
     g_depthless_miss = 0u - kGridDepthRetryFrames;
 #endif
@@ -9880,9 +9898,14 @@ extern "C" void MikuPan_VitaFinishFinderEffects(const FinderClip::Aperture *a, i
         !g_scissor_enabled && g_shader_override < 0)
     {
         const auto rect = FinderClip::Tiles(*a,w,h,g_scene_w,g_scene_h);
-        ResolveFinder(&rect);
+        if (rect.left >= 0 && rect.top >= 0 && rect.left <= rect.right && rect.top <= rect.bottom &&
+            rect.right < g_scene_w && rect.bottom < g_scene_h)
+        {
+            ResolveFinder(&rect);
+            return;
+        }
     }
-    else FlushFinder();
+    FlushFinder();
 }
 
 void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)

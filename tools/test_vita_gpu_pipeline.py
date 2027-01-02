@@ -11,6 +11,15 @@ from test_vita_photo_fade import function
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def hud_definitions(gpu):
+    # The upload prefix contains all cache changes, before allocation/tiling.
+    start = gpu.index("static void ScanRgba8AlphaFlags")
+    scan = gpu[start:gpu.index("static unsigned int CreateTextureInternal(", start)]
+    upload = function(gpu, "UploadTextureRGBA8")
+    return "\n".join((scan, upload[:upload.index("    /* Up to two frames")] + "    (void)total_bytes;\n}",
+                      function(gpu, "MikuPan_GPUReleaseTexture"), function(gpu, "DrawSparseHud")))
+
+
 class Pipeline(unittest.TestCase):
     def test_pipeline(self):
         with tempfile.TemporaryDirectory() as work:
@@ -26,6 +35,7 @@ class Pipeline(unittest.TestCase):
                 "MikuPan_VitaQueueFinderEffects", "CanQueueFinder", "QueueFinder", "ResolveFinder",
                 "MikuPan_VitaFinishFinderEffects")]
             (Path(work) / "finder.inc").write_text(finder + MOCK + "\n".join(definitions), encoding="utf-8")
+            (Path(work) / "hud.inc").write_text(hud_definitions(gpu), encoding="utf-8")
             subprocess.run(args + ["-I", work, Path(__file__).with_suffix(".cpp"), "-o", exe], check=True)
             subprocess.run([exe], check=True)
 

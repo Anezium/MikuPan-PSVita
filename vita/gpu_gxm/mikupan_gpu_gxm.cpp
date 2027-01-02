@@ -1138,6 +1138,14 @@ enum GxmFsId
     FS_HALL_BLUR_PAIR,
     FS_MESH_OPAQUE_SPOT1DU,
     FS_MESH_CUTOUT_SPOT1DU,
+    // These binaries share the uniform and sampler ABI of their logical
+    // mesh program. Only the patcher and its cache see the physical ID.
+    FS_MESH_OPAQUE_SPOT2DU_T1,
+    FS_MESH_CUTOUT_SPOT2DU_T1,
+    FS_MESH_OPAQUE_FAST_T2,
+    FS_MESH_CUTOUT_FAST_T2,
+    FS_MESH_OPAQUE_FAST_TEX0,
+    FS_MESH_CUTOUT_FAST_TEX0,
     FS_COUNT
 };
 
@@ -1227,7 +1235,7 @@ static_assert(FS_MESH_OPAQUE_SPOT2 == 24 && FS_MESH_CUTOUT_SPOT2 == 25 &&
 static_assert(FS_MESH_OPAQUE_SPOT3DU == 38 && FS_MESH_CUTOUT_SPOT3DU == 39 &&
               FS_MESH_OPAQUE_SPOT3SU == 40 && FS_MESH_CUTOUT_SPOT3SU == 41 &&
               FS_POSTPROCESS_GRADE == 42 && FS_MOVIE_YUV == 43 &&
-              FS_HEAT_GHOST == 44 && FS_MESH_OPAQUE_SPOT1DU == 46 && FS_MESH_CUTOUT_SPOT1DU == 47 && FS_COUNT == 48,
+              FS_HEAT_GHOST == 44 && FS_MESH_OPAQUE_SPOT1DU == 46 && FS_MESH_CUTOUT_SPOT1DU == 47 && FS_MESH_OPAQUE_SPOT2DU_T1 == 48 && FS_COUNT == 54,
               "GxmFsId spot3 order is part of the fast-path bitmask contract");
 
 static constexpr uint64_t kOpaqueMeshFastFsMask =
@@ -1298,8 +1306,12 @@ static const char *kFsNames[FS_COUNT] = {
     "postprocess_grade_f",
     "movie_yuv_f",
     "heat_ghost_f", "hall_blur_pair_f",
-    "mesh_opaque_spot1du_f", "mesh_cutout_spot1du_f"
+    "mesh_opaque_spot1du_f", "mesh_cutout_spot1du_f",
+    "mesh_opaque_spot2du_f_t1", "mesh_cutout_spot2du_f_t1",
+    "mesh_opaque_fast_f_t2", "mesh_cutout_fast_f_t2",
+    "mesh_opaque_fast_tex0_f", "mesh_cutout_fast_tex0_f",
 };
+static constexpr int kFsLayouts = FS_MESH_OPAQUE_SPOT2DU_T1;
 
 struct LoadedProgram
 {
@@ -1416,7 +1428,7 @@ static bool g_skin_par_ready = false;
 static bool g_negative_ready = false;
 static bool g_band_ready = false;
 static VsParams g_vs_params[VS_COUNT];
-static FsParams g_fs_params[FS_COUNT];
+static FsParams g_fs_params[kFsLayouts];
 static bool g_post_ready[FS_COUNT];
 
 // Heat variants are optional. A failed patch or uniform upload permanently
@@ -1784,7 +1796,7 @@ static SceGxmFragmentProgram *FindOrCreateFragmentProgram(GxmFsId fs, GxmVsId vs
 /* The common RGBA/normal-blend variants can be indexed directly. Keep the
  * owning vector and its exact original key for creation and other variants.
  * Failed patch attempts leave an empty slot, so a later call can retry. */
-static SceGxmFragmentProgram *g_rgba_fp[FS_COUNT][VS_COUNT][2];
+static SceGxmFragmentProgram *g_rgba_fp[kFsLayouts][VS_COUNT][2];
 
 static inline SceGxmFragmentProgram *GetOrCreateFragmentProgram(
     GxmFsId fs, GxmVsId vs, int blend_enabled, int blend_mode_low, uint8_t color_mask, bool is_r8)
@@ -1792,7 +1804,7 @@ static inline SceGxmFragmentProgram *GetOrCreateFragmentProgram(
     if (fs < 0 || fs >= FS_COUNT || vs < 0 || vs >= VS_COUNT ||
         !g_fs_progs[fs].patcher_id || !g_vs_progs[vs].program)
         return nullptr;
-    if (!is_r8 && color_mask == SCE_GXM_COLOR_MASK_ALL && blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL)
+    if (fs < kFsLayouts && !is_r8 && color_mask == SCE_GXM_COLOR_MASK_ALL && blend_mode_low == MIKUPAN_GPU_BLEND_NORMAL)
     {
         SceGxmFragmentProgram *&fp = g_rgba_fp[fs][vs][blend_enabled != 0];
         if (!fp)
@@ -2609,7 +2621,7 @@ struct UniformImage
     int skin_bones = 0;
 };
 static UniformImage g_vs_uni[VS_COUNT];
-static UniformImage g_fs_uni[FS_COUNT];
+static UniformImage g_fs_uni[kFsLayouts];
 
 /* Bone palette handed over by MikuPan_GPUSetSkinPalette() right before a
  * skinned draw. skin_hash dedupes unchanged palettes across meshes of the
@@ -5166,6 +5178,38 @@ static bool FullStrengthNegative()
     return !memcmp(g_uniforms.uScreenNegative, negative, sizeof(negative));
 }
 
+static GxmFsId MeshPatch(GxmFsId fs, const MonoDraw &mono)
+{
+    const auto mask = MikuPan_VitaFinderSkipMask;
+    if (fs == FS_MESH_OPAQUE_SPOT2DU || fs == FS_MESH_CUTOUT_SPOT2DU)
+    {
+        if (mask & MIKUPAN_SKIP_SPOT2DU_T1) return fs;
+        return fs == FS_MESH_OPAQUE_SPOT2DU ? FS_MESH_OPAQUE_SPOT2DU_T1 : FS_MESH_CUTOUT_SPOT2DU_T1;
+    }
+    if ((mask & MIKUPAN_SKIP_FAST_T2) ||
+        (fs != FS_MESH_OPAQUE_FAST && fs != FS_MESH_CUTOUT_FAST))
+        return fs;
+
+    // Exactly the y component uploaded by UploadDrawUniforms, including
+    // baked mono. Check its bits so negative zero is never a certificate.
+    const float y = mono.sampler ? 0.f : (float)g_uniforms.uFlags3[0];
+    uint32_t bits;
+    memcpy(&bits, &y, sizeof(bits));
+    const unsigned id = g_bound_tex[0];
+    const bool cut = fs == FS_MESH_CUTOUT_FAST;
+    if (!bits && id && id < kMaxTextures &&
+        !(g_target == MIKUPAN_GPU_TARGET_SHADOW && id == g_target_color_id))
+    {
+        // CreateTextureInternal and BakeMonoSampler use U8U8U8U8_ABGR.
+        // No readback. Dynamic uploads clear static_rgba.
+        const auto &t = g_textures[id];
+        if (t.used && t.static_rgba && t.data && !t.is_render_target && !t.is_depth &&
+            !t.is_r8 && !t.is_tiled)
+            return cut ? FS_MESH_CUTOUT_FAST_TEX0 : FS_MESH_OPAQUE_FAST_TEX0;
+    }
+    return cut ? FS_MESH_CUTOUT_FAST_T2 : FS_MESH_OPAQUE_FAST_T2;
+}
+
 static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_vao,
                               const float *solid_color = nullptr, bool photo_band = false,
                               bool white_grid = false, bool verified_window = false)
@@ -5314,8 +5358,16 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
     if (MikuPan_IsMirrorReflectionPass()) ++g_perf.mirror_draws;
 
     SceGxmVertexProgram *vp = GetOrCreateVertexProgram(vs, vao->pipeline_type);
-    SceGxmFragmentProgram *fp = GetOrCreateFragmentProgram(
-        fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    const auto patch = [&]() {
+        const auto variant = MeshPatch(fs, mono);
+        auto *fp = GetOrCreateFragmentProgram(variant, vs, eff_blend, g_state.blend_mode_low,
+                                               g_state.color_mask, g_target_is_r8);
+        if (!fp && variant != fs)
+            fp = GetOrCreateFragmentProgram(fs, vs, eff_blend, g_state.blend_mode_low,
+                                            g_state.color_mask, g_target_is_r8);
+        return fp;
+    };
+    SceGxmFragmentProgram *fp = patch();
     if ((!vp || !fp) && vs != original_vs)
     {
         MikuPan_DiagLog("GXM: mesh VS %d unavailable, using %d", (int)vs, (int)original_vs);
@@ -5325,8 +5377,7 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
             g_vertex_variants = false;
         vs = original_vs;
         vp = GetOrCreateVertexProgram(vs, vao->pipeline_type);
-        fp = GetOrCreateFragmentProgram(
-            fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+        fp = patch();
     }
     if (!fp && fs == FS_POSTPROCESS_BAND)
     {
@@ -5373,7 +5424,7 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
         g_spot1du_ready=false;
         mono.diffuse_slot=0;
         fs=cutout ? FS_MESH_CUTOUT_SPOT2DU : FS_MESH_OPAQUE_SPOT2DU;
-        fp=GetOrCreateFragmentProgram(fs,vs,eff_blend,g_state.blend_mode_low,g_state.color_mask,g_target_is_r8);
+        fp=patch();
     }
     if (!fp && IsFastColorSpot(fs))
     {
@@ -6697,7 +6748,7 @@ void MikuPan_GPUShutdown(void)
 
     for (int i = 0; i < VS_COUNT; ++i)
         FreeUniformImage(g_vs_uni[i]);
-    for (int i = 0; i < FS_COUNT; ++i)
+    for (int i = 0; i < kFsLayouts; ++i)
         FreeUniformImage(g_fs_uni[i]);
     InvalidateDrawCache();
 
@@ -11192,6 +11243,7 @@ int MikuPan_InitShaders()
     for (int i = 0; i < FS_COUNT; ++i)
     {
         const bool loaded = LoadGxpFile(kFsNames[i], &g_fs_progs[i]);
+        if (i >= kFsLayouts) continue; // optional, fall back to the original patch
         if (i < FS_FINDER_BLUR_PREFILTER || i == FS_HEAT_GHOST)
             ok &= loaded ? 1 : 0;
         const SceGxmProgram *p = g_fs_progs[i].program;

@@ -3,6 +3,9 @@
 import difflib
 import hashlib
 import json
+import os
+import subprocess
+import sys
 import re
 import struct
 import unittest
@@ -19,7 +22,7 @@ class ShaderProfileTests(unittest.TestCase):
     def test_corpus(self):
         manifest = json.loads((SHADERS / "manifest.json").read_text(encoding="utf-8"))["shaders"]
         self.assertEqual(self.by_name.keys(), manifest.keys())
-        self.assertEqual(len(self.rows), 74)
+        self.assertEqual(len(self.rows), 80)
         self.assertEqual(self.by_name["heat_ghost_f"].fetches, 6)
         for r in self.rows:
             with self.subTest(shader=r.name):
@@ -27,7 +30,7 @@ class ShaderProfileTests(unittest.TestCase):
                 src = (SHADERS / (r.name + ".cg")).read_text(encoding="utf-8")
                 self.assertEqual(hashlib.sha256(data).hexdigest(), manifest[r.name]["gxp_sha256"])
                 self.assertEqual(r.size, manifest[r.name]["gxp_bytes"])
-                self.assertEqual(r.stage, {"v": "vertex", "f": "fragment"}[r.name[-1]])
+                self.assertEqual(r.stage, {"v": "vertex", "f": "fragment"}[re.sub(r"_t[12]$", "", r.name)[-1]])
                 # In this corpus the tap sites are unrolled, including the 3x3 kernels.
                 src = re.sub(r"/\*.*?\*/|//[^\n]*", "", src, flags=re.S)
                 self.assertEqual(r.fetches, len(re.findall(r"\btex2D\s*\(", src)))
@@ -38,6 +41,19 @@ class ShaderProfileTests(unittest.TestCase):
                 self.assertGreaterEqual(r.cycles, r.instructions)
                 for name in r.attributes:
                     self.assertIn(name, src)
+
+    def test_register_variants(self):
+        if os.environ.get("GXPTOOL"):
+            subprocess.run([sys.executable, "-B", str(SHADERS.parents[1] / "tools/verify_lot5_usse.py")],
+                           check=True)
+        for style, extra in (("opaque", 0), ("cutout", 7)):
+            for stem, temp, length in (("spot2du_f_t1", 1, 39), ("fast_f_t2", 2, 18),
+                                        ("fast_tex0_f", 2, 15)):
+                row = self.by_name[f"mesh_{style}_{stem}"]
+                self.assertEqual((row.temp, row.primary), (temp, length + extra))
+                base = self.by_name[f"mesh_{style}_{stem.split('_')[0]}_f"]
+                self.assertEqual((row.uniforms, row.samplers, row.uniform_words, row.secondary),
+                                 (base.uniforms, base.samplers, base.uniform_words, base.secondary))
 
     def test_blur_pair(self):
         pair = self.by_name["hall_blur_pair_f"]

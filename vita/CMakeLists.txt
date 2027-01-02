@@ -681,6 +681,7 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
             --engine-lib "$<TARGET_FILE:${ENGINE_LIB}>"
             --velf "${CMAKE_BINARY_DIR}/${HOST_EXEC_NAME}.velf"
             --vpk "${CMAKE_BINARY_DIR}/${HOST_EXEC_NAME}.vpk"
+            --shaders "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
             --toolchain-prefix "${VITASDK_DIR}/bin/arm-vita-eabi-"
         DEPENDS ${HOST_EXEC_NAME} ${HOST_EXEC_NAME}.vpk
         COMMENT "Checking Vita ELF/VELF/VPK Spike 1 gates"

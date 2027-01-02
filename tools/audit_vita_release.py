@@ -40,7 +40,10 @@ sprite_cutout_f sprite_f sprite_fast_f sprite_v untex_f untex_v""".split()
 # The v1.1.x updater accepts exactly the original EU paths, including 60 GXPs.
 EMBEDDED_SHADERS = """mesh_opaque_spot1du_f mesh_cutout_spot1du_f hall_blur_pair_f heat_ghost_f mesh_0x2_skin_par_v mesh_0x2_skin_v mesh_0xA_skin_par_v mesh_0xA_skin_v
 mesh_cutout_spot3du_f mesh_cutout_spot3su_f mesh_opaque_spot3du_f mesh_opaque_spot3su_f
-movie_yuv_f postprocess_grade_f""".split()
+movie_yuv_f postprocess_grade_f
+mesh_opaque_spot2du_f_t1 mesh_cutout_spot2du_f_t1
+mesh_opaque_fast_f_t2 mesh_cutout_fast_f_t2
+mesh_opaque_fast_tex0_f mesh_cutout_fast_tex0_f""".split()
 EMBEDDED_CHINESE_UI = (
     "resources/lang/zh-Hans.po",
     "resources/fonts/LXGWWenKai-Medium-Subset.ttf",

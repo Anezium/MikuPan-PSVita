@@ -998,8 +998,8 @@ static void ParseKeyValueLine(MikuPan_StartupConfig *cfg, char *line)
         char *end;
         errno = 0;
         const unsigned long bits = strtoul(v, &end, 0);
-        if (end != v && !*end && !errno && !(bits & ~0xbfc00ul))
-            cfg->finder_skip_mask = (cfg->finder_skip_mask & ~0xbfc00u) | (unsigned int)bits;
+        if (end != v && !*end && !errno && !(bits & ~0x3bfc00ul))
+            cfg->finder_skip_mask = (cfg->finder_skip_mask & ~0x3bfc00u) | (unsigned int)bits;
     }
     else if (strcmp(k, "gpu_scene_markers") == 0)
         cfg->gpu_scene_markers = strcmp(v, "1") == 0;

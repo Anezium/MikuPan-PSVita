@@ -443,6 +443,42 @@
       "gxp_sha256": "8af2bc5e4add7e8b08c6720728396b758c778d81cd03630b505f440aebe57c00",
       "gxp_bytes": 880,
       "discard": true
+    },
+    "mesh_opaque_spot2du_f_t1": {
+      "cg_sha256": "6d047de5d26e4f3f47a92e169bb7de185c62098552ac51163c28aced72c87556",
+      "gxp_sha256": "bf3735700481bf4e08e3dbcf7498b5d85d434d7316330364c1a24f13921f5604",
+      "gxp_bytes": 900,
+      "discard": false
+    },
+    "mesh_cutout_spot2du_f_t1": {
+      "cg_sha256": "af5a29494ffeea80155532d6c982208234536373b37dca9befaca4c0d5983fc5",
+      "gxp_sha256": "e788186987d60c4c8fe8e139acc732ee678818b1dd1aa9f7248744f489c708ff",
+      "gxp_bytes": 992,
+      "discard": true
+    },
+    "mesh_opaque_fast_f_t2": {
+      "cg_sha256": "8ca0cb8f2dbc1497ee5fcd3cdef03af0d4e91d0242d1fc6948051f837e01c1ed",
+      "gxp_sha256": "6a4e0243708a336f6ea0a19e74f00b1066ee9efc8d9ca2189c9305244b0627c9",
+      "gxp_bytes": 544,
+      "discard": false
+    },
+    "mesh_cutout_fast_f_t2": {
+      "cg_sha256": "1d2622096a2ec8bf0623e8494cb50f94094d54397be38388435265444a36e0b7",
+      "gxp_sha256": "14283e7666f0a9a7a6f60759bab0be0a2ffc369756c31408915c8a0184213ef7",
+      "gxp_bytes": 636,
+      "discard": true
+    },
+    "mesh_opaque_fast_tex0_f": {
+      "cg_sha256": "efd7b3adda5509b9f427a078b5bebbfdcabceaac55afa93b62aba49988963456",
+      "gxp_sha256": "85322a86a6dc8cb186fca46b8c78ec0d032af950dec383cf31090ef81d77905f",
+      "gxp_bytes": 520,
+      "discard": false
+    },
+    "mesh_cutout_fast_tex0_f": {
+      "cg_sha256": "49fe07d43d2f64c09e7ff6d10010962d34ce18c3be0e6273ca3f67f6ba08feb5",
+      "gxp_sha256": "ae7ba883bc2a468360ed6a10fac58b03c5bce703731a4fdcf393fdabb6c142eb",
+      "gxp_bytes": 612,
+      "discard": true
     }
   }
 }

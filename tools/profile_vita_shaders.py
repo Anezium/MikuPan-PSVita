@@ -111,7 +111,11 @@ def parse(name, data):
 
 def verify_gxptool(profiles, program):
     """Cross-check total instruction counts against VitaGX's byte-exact round trip."""
-    cmd = [program, "textcheck", *(row.name + ".gxp" for row in profiles)]
+    files = [row.name + ".gxp" for row in profiles]
+    run = subprocess.run([program, "roundtrip", *files], cwd=SHADERS, text=True, capture_output=True)
+    if run.returncode or f"{len(files)} of {len(files)} matched byte for byte" not in run.stdout:
+        raise ValueError(f"gxptool roundtrip mismatch\n{run.stdout}{run.stderr}")
+    cmd = [program, "textcheck", *files]
     run = subprocess.run(cmd, cwd=SHADERS, text=True, capture_output=True)
     found = re.findall(r"^OK\s+(\S+)\.gxp \((\d+) bytes, (\d+) instructions,", run.stdout, re.M)
     expected = [(r.name, str(r.size), str(r.instructions)) for r in profiles]
@@ -147,6 +151,12 @@ def usage(name):
         return space + ", " + lighting.get(name.split("_")[-2], "éclairage complet")
     if name.startswith(("mesh_cutout", "mesh_opaque")):
         effect = "découpe" if "cutout" in name else "opaque"
+        if name.endswith("_t1"):
+            return effect + ", 2 spots diffus, Temp 1"
+        if name.endswith("_t2"):
+            return effect + ", sans spot, Temp 2"
+        if name.endswith("_tex0_f"):
+            return effect + ", sans spot, texture UNORM sans désaturation"
         variant = name.split("_")[2]
         return effect + ", " + {"f": "général", "fast": "sans spot", "spot1": "1 spot",
                                  "spot2": "2 spots", "spot": "2–3 spots"}.get(variant, variant)

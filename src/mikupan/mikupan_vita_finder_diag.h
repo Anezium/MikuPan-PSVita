@@ -22,6 +22,8 @@ enum {
     MIKUPAN_SKIP_GRAIN_SPEC = 1u << 16,
     MIKUPAN_SKIP_BOUND_UNIFORMS = 1u << 17,
     MIKUPAN_SKIP_ACTOR_GRID = 1u << 19,
+    MIKUPAN_SKIP_SPOT2DU_T1 = 1u << 20,
+    MIKUPAN_SKIP_FAST_T2 = 1u << 21,
 };
 
 #ifdef __cplusplus

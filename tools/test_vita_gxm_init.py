@@ -36,6 +36,13 @@ def startup_source():
 
 
 class GxmInitTest(unittest.TestCase):
+    def test_patch_cleanup(self):
+        src = (GPU / "mikupan_gpu_gxm.cpp").read_text(encoding="utf-8")
+        shutdown = src[src.index("void MikuPan_GPUShutdown("):]
+        self.assertIn("i < kFsLayouts; ++i)\n        FreeUniformImage(g_fs_uni[i])", shutdown)
+        self.assertIn("i < FS_COUNT; ++i)\n    {\n        if (g_fs_progs[i].patcher_id)", shutdown)
+        self.assertIn("sceGxmShaderPatcherUnregisterProgram(g_patcher, g_fs_progs[i].patcher_id)", shutdown)
+
     def test_startup_faults_and_retries(self):
         with tempfile.TemporaryDirectory() as work:
             tmp = Path(work)

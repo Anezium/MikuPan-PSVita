@@ -1,8 +1,8 @@
 # FF1 sur PS Vita — profil statique des shaders
 
-Les 74 GXP de [vita/shaders](../vita/shaders) (26 vertex, 48 fragment)
-contiennent 4877 instructions USSE, soit 4899 cycles d’émission estimés
-sur un parcours de chaque programme. On compte 39 lectures explicites et 38
+Les 80 GXP de [vita/shaders](../vita/shaders) (26 vertex, 54 fragment)
+contiennent 5080 instructions USSE, soit 5102 cycles d’émission estimés
+sur un parcours de chaque programme. On compte 39 lectures explicites et 44
 lectures préchargées. Ce total décrit le corpus, sans pondération par scène.
 
 **Release EU.** Les quatre variantes de skinning GPU sont désactivées dans le
@@ -252,39 +252,45 @@ Utiliser `--write` pour régénérer le rapport depuis [le modèle](../tools/vit
 | 36 | `mesh_0xA_diffflat_v` | vertex | 60+1 | 61 | 61 | 0/0/12/77 | 0 | 10/7 | 1004 | espace monde, diffus plat |
 | 37 | `bbox_v` | vertex | 13+46 | 59 | 60 | 0/0/4/53 | 0 | 5/4 | 808 | bbox |
 | 38 | `mesh_cutout_spot2du_f` | fragment | 46+11 | 57 | 57 | 3/0/10/39 | 1 | 8/7 | 992 | découpe, spot2du |
-| 39 | `mesh_opaque_spot2su_f` | fragment | 44+11 | 55 | 55 | 5/0/10/39 | 1 | 9/8 | 964 | opaque, spot2su |
-| 40 | `sprite_f` | fragment | 46+6 | 52 | 52 | 8/0/6/23 | 5 | 5/4 | 904 | sprite |
-| 41 | `mesh_opaque_spot2du_f` | fragment | 39+11 | 50 | 50 | 3/0/10/35 | 1 | 8/7 | 900 | opaque, spot2du |
-| 42 | `shadow_recv_v` | vertex | 20+28 | 48 | 48 | 0/0/4/58 | 0 | 4/3 | 736 | projection de l’ombre |
-| 43 | `mesh_0x12_amb_v` | vertex | 44+1 | 45 | 45 | 0/0/16/60 | 0 | 9/5 | 844 | couleur par sommet, ambiant |
-| 44 | `mesh_cutout_spot1du_f` | fragment | 37+6 | 43 | 43 | 1/0/10/31 | 1 | 8/7 | 880 | découpe, spot1du |
-| 45 | `finder_blur_prefilter_f` | fragment | 28+9 | 37 | 37 | 16/0/4/14 | 9 | 2/1 | 644 | préfiltre 3×3 |
-| 46 | `mesh_opaque_spot1du_f` | fragment | 30+6 | 36 | 36 | 1/0/10/27 | 1 | 8/7 | 788 | opaque, spot1du |
-| 47 | `heat_deform_color_f` | fragment | 26+3 | 29 | 29 | 1/0/6/13 | 2 | 2/1 | 624 | heat deform color |
-| 48 | `mesh_cutout_fast_f` | fragment | 25+4 | 29 | 29 | 3/0/4/17 | 1 | 4/3 | 636 | découpe, sans spot |
-| 49 | `shadow_recv_f` | fragment | 21+2 | 23 | 23 | 6/0/4/13 | 1 | 2/1 | 540 | masque du récepteur |
-| 50 | `mesh_opaque_fast_f` | fragment | 18+4 | 22 | 22 | 3/0/4/13 | 1 | 4/3 | 544 | opaque, sans spot |
-| 51 | `finder_blur_composite_f` | fragment | 19+2 | 21 | 21 | 4/0/2/20 | 1 | 2/1 | 580 | vignettage |
-| 52 | `mesh_mirror_f` | fragment | 15+5 | 20 | 20 | 0/0/6/17 | 2 | 4/2 | 576 | mesh mirror |
-| 53 | `heat_particle_color_f` | fragment | 17+0 | 17 | 17 | 3/0/4/21 | 1 | 4/3 | 596 | heat particle color |
-| 54 | `postprocess_band_f` | fragment | 13+4 | 17 | 17 | 4/0/6/10 | 1 | 2/1 | 496 | postprocess band |
-| 55 | `postprocess_negative_f` | fragment | 13+4 | 17 | 17 | 0/0/8/7 | 1 | 2/1 | 448 | postprocess negative |
-| 56 | `postprocess_grade_f` | fragment | 16+0 | 16 | 16 | 0/0/8/4 | 1 | 2/1 | 412 | postprocess grade |
-| 57 | `movie_yuv_f` | fragment | 13+2 | 15 | 15 | 1/0/8/7 | 3 | 5/2 | 528 | movie yuv |
-| 58 | `untex_f` | fragment | 14+0 | 14 | 14 | 1/0/4/7 | 0 | 1/1 | 380 | untex |
-| 59 | `mesh_shadow_caster_f` | fragment | 10+3 | 13 | 13 | 0/0/4/9 | 1 | 2/1 | 448 | émetteur texturé |
-| 60 | `shadow_sil_v` | vertex | 13+0 | 13 | 13 | 0/0/4/17 | 0 | 2/1 | 364 | projection silhouette |
-| 61 | `sprite_v` | vertex | 9+0 | 9 | 12 | 0/0/12/1 | 0 | 3/0 | 344 | sprite |
-| 62 | `sprite_alpha_f` | fragment | 10+0 | 10 | 10 | 0/0/4/3 | 1 | 1/0 | 372 | sprite alpha |
-| 63 | `untex_v` | vertex | 8+0 | 8 | 10 | 0/0/8/1 | 0 | 2/0 | 316 | untex |
-| 64 | `sprite_cutout_f` | fragment | 9+0 | 9 | 9 | 0/0/4/3 | 1 | 1/0 | 364 | sprite cutout |
-| 65 | `hall_blur_pair_f` | fragment | 7+0 | 7 | 7 | 0/0/12/1 | 2 | 2/0 | 372 | flou temporel, deux images |
-| 66 | `postprocess_invert128_f` | fragment | 7+0 | 7 | 7 | 0/0/4/1 | 1 | 1/0 | 328 | postprocess invert128 |
-| 67 | `clear_v` | vertex | 4+2 | 6 | 6 | 0/0/4/4 | 0 | 2/1 | 296 | clear |
-| 68 | `heat_pair_f` | fragment | 6+0 | 6 | 6 | 0/0/2/4 | 1 | 1/0 | 328 | heat pair |
-| 69 | `postprocess_fast_f` | fragment | 5+0 | 5 | 5 | 0/0/8/0 | 1 | 1/0 | 296 | postprocess fast |
-| 70 | `clear_f` | fragment | 2+0 | 2 | 2 | 0/0/2/4 | 0 | 1/1 | 232 | clear |
-| 71 | `finder_dither_boost_f` | fragment | 2+0 | 2 | 2 | 0/0/4/0 | 1 | 1/0 | 272 | tramage du viseur |
-| 72 | `shadow_sil_f` | fragment | 2+0 | 2 | 2 | 0/0/2/0 | 0 | 0/0 | 196 | silhouette |
-| 73 | `sprite_fast_f` | fragment | 2+0 | 2 | 2 | 0/0/4/0 | 1 | 1/0 | 272 | sprite fast |
-| 74 | `untex_positive_f` | fragment | 2+0 | 2 | 2 | 0/0/4/0 | 0 | 0/0 | 212 | untex positive |
+| 39 | `mesh_cutout_spot2du_f_t1` | fragment | 46+11 | 57 | 57 | 1/0/10/39 | 1 | 8/7 | 992 | découpe, 2 spots diffus, Temp 1 |
+| 40 | `mesh_opaque_spot2su_f` | fragment | 44+11 | 55 | 55 | 5/0/10/39 | 1 | 9/8 | 964 | opaque, spot2su |
+| 41 | `sprite_f` | fragment | 46+6 | 52 | 52 | 8/0/6/23 | 5 | 5/4 | 904 | sprite |
+| 42 | `mesh_opaque_spot2du_f` | fragment | 39+11 | 50 | 50 | 3/0/10/35 | 1 | 8/7 | 900 | opaque, spot2du |
+| 43 | `mesh_opaque_spot2du_f_t1` | fragment | 39+11 | 50 | 50 | 1/0/10/35 | 1 | 8/7 | 900 | opaque, 2 spots diffus, Temp 1 |
+| 44 | `shadow_recv_v` | vertex | 20+28 | 48 | 48 | 0/0/4/58 | 0 | 4/3 | 736 | projection de l’ombre |
+| 45 | `mesh_0x12_amb_v` | vertex | 44+1 | 45 | 45 | 0/0/16/60 | 0 | 9/5 | 844 | couleur par sommet, ambiant |
+| 46 | `mesh_cutout_spot1du_f` | fragment | 37+6 | 43 | 43 | 1/0/10/31 | 1 | 8/7 | 880 | découpe, spot1du |
+| 47 | `finder_blur_prefilter_f` | fragment | 28+9 | 37 | 37 | 16/0/4/14 | 9 | 2/1 | 644 | préfiltre 3×3 |
+| 48 | `mesh_opaque_spot1du_f` | fragment | 30+6 | 36 | 36 | 1/0/10/27 | 1 | 8/7 | 788 | opaque, spot1du |
+| 49 | `heat_deform_color_f` | fragment | 26+3 | 29 | 29 | 1/0/6/13 | 2 | 2/1 | 624 | heat deform color |
+| 50 | `mesh_cutout_fast_f` | fragment | 25+4 | 29 | 29 | 3/0/4/17 | 1 | 4/3 | 636 | découpe, sans spot |
+| 51 | `mesh_cutout_fast_f_t2` | fragment | 25+4 | 29 | 29 | 2/0/4/17 | 1 | 4/3 | 636 | découpe, sans spot, Temp 2 |
+| 52 | `mesh_cutout_fast_tex0_f` | fragment | 22+4 | 26 | 26 | 2/0/4/17 | 1 | 4/3 | 612 | découpe, sans spot, texture UNORM sans désaturation |
+| 53 | `shadow_recv_f` | fragment | 21+2 | 23 | 23 | 6/0/4/13 | 1 | 2/1 | 540 | masque du récepteur |
+| 54 | `mesh_opaque_fast_f` | fragment | 18+4 | 22 | 22 | 3/0/4/13 | 1 | 4/3 | 544 | opaque, sans spot |
+| 55 | `mesh_opaque_fast_f_t2` | fragment | 18+4 | 22 | 22 | 2/0/4/13 | 1 | 4/3 | 544 | opaque, sans spot, Temp 2 |
+| 56 | `finder_blur_composite_f` | fragment | 19+2 | 21 | 21 | 4/0/2/20 | 1 | 2/1 | 580 | vignettage |
+| 57 | `mesh_mirror_f` | fragment | 15+5 | 20 | 20 | 0/0/6/17 | 2 | 4/2 | 576 | mesh mirror |
+| 58 | `mesh_opaque_fast_tex0_f` | fragment | 15+4 | 19 | 19 | 2/0/4/13 | 1 | 4/3 | 520 | opaque, sans spot, texture UNORM sans désaturation |
+| 59 | `heat_particle_color_f` | fragment | 17+0 | 17 | 17 | 3/0/4/21 | 1 | 4/3 | 596 | heat particle color |
+| 60 | `postprocess_band_f` | fragment | 13+4 | 17 | 17 | 4/0/6/10 | 1 | 2/1 | 496 | postprocess band |
+| 61 | `postprocess_negative_f` | fragment | 13+4 | 17 | 17 | 0/0/8/7 | 1 | 2/1 | 448 | postprocess negative |
+| 62 | `postprocess_grade_f` | fragment | 16+0 | 16 | 16 | 0/0/8/4 | 1 | 2/1 | 412 | postprocess grade |
+| 63 | `movie_yuv_f` | fragment | 13+2 | 15 | 15 | 1/0/8/7 | 3 | 5/2 | 528 | movie yuv |
+| 64 | `untex_f` | fragment | 14+0 | 14 | 14 | 1/0/4/7 | 0 | 1/1 | 380 | untex |
+| 65 | `mesh_shadow_caster_f` | fragment | 10+3 | 13 | 13 | 0/0/4/9 | 1 | 2/1 | 448 | émetteur texturé |
+| 66 | `shadow_sil_v` | vertex | 13+0 | 13 | 13 | 0/0/4/17 | 0 | 2/1 | 364 | projection silhouette |
+| 67 | `sprite_v` | vertex | 9+0 | 9 | 12 | 0/0/12/1 | 0 | 3/0 | 344 | sprite |
+| 68 | `sprite_alpha_f` | fragment | 10+0 | 10 | 10 | 0/0/4/3 | 1 | 1/0 | 372 | sprite alpha |
+| 69 | `untex_v` | vertex | 8+0 | 8 | 10 | 0/0/8/1 | 0 | 2/0 | 316 | untex |
+| 70 | `sprite_cutout_f` | fragment | 9+0 | 9 | 9 | 0/0/4/3 | 1 | 1/0 | 364 | sprite cutout |
+| 71 | `hall_blur_pair_f` | fragment | 7+0 | 7 | 7 | 0/0/12/1 | 2 | 2/0 | 372 | flou temporel, deux images |
+| 72 | `postprocess_invert128_f` | fragment | 7+0 | 7 | 7 | 0/0/4/1 | 1 | 1/0 | 328 | postprocess invert128 |
+| 73 | `clear_v` | vertex | 4+2 | 6 | 6 | 0/0/4/4 | 0 | 2/1 | 296 | clear |
+| 74 | `heat_pair_f` | fragment | 6+0 | 6 | 6 | 0/0/2/4 | 1 | 1/0 | 328 | heat pair |
+| 75 | `postprocess_fast_f` | fragment | 5+0 | 5 | 5 | 0/0/8/0 | 1 | 1/0 | 296 | postprocess fast |
+| 76 | `clear_f` | fragment | 2+0 | 2 | 2 | 0/0/2/4 | 0 | 1/1 | 232 | clear |
+| 77 | `finder_dither_boost_f` | fragment | 2+0 | 2 | 2 | 0/0/4/0 | 1 | 1/0 | 272 | tramage du viseur |
+| 78 | `shadow_sil_f` | fragment | 2+0 | 2 | 2 | 0/0/2/0 | 0 | 0/0 | 196 | silhouette |
+| 79 | `sprite_fast_f` | fragment | 2+0 | 2 | 2 | 0/0/4/0 | 1 | 1/0 | 272 | sprite fast |
+| 80 | `untex_positive_f` | fragment | 2+0 | 2 | 2 | 0/0/4/0 | 0 | 0/0 | 212 | untex positive |

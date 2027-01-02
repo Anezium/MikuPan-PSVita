@@ -774,9 +774,9 @@ static void spot_bounds() {
         g_buffers[1].is_streaming=true;
         mesh_draw(2,"diff","spot2du",cut);
         g_buffers[1].is_streaming=false;
-        MikuPan_VitaFinderSkipMask=MIKUPAN_SKIP_SPOT_GROUPS;
+        MikuPan_VitaFinderSkipMask=original_patches | MIKUPAN_SKIP_SPOT_GROUPS;
         mesh_draw(2,"diff","spot2du",cut);
-        MikuPan_VitaFinderSkipMask=0;
+        MikuPan_VitaFinderSkipMask=original_patches;
     }
     cache.draw={};
     g_textures[1].has_cutout=false;
@@ -784,6 +784,42 @@ static void spot_bounds() {
     SpotClip::Build(b, positions, sizeof(positions), 12);
     mesh_draw(2, "diff", "spot2du");
 #endif
+}
+
+static void register_variants() {
+    for (bool cut : {false,true}) for (int kind : {0,1,2}) {
+        const string prefix = cut ? "mesh_cutout_" : "mesh_opaque_";
+        const string name = prefix + (kind==0 ? "spot2du_f_t1" : kind==1 ? "fast_f_t2" : "fast_tex0_f");
+        const string base = prefix + (kind==0 ? "spot2du_f" : "fast_f");
+        for (int failure : {0,1,2}) {
+            reset();
+            if (failure==1) fault.unloaded = name;
+            if (failure==2) fault.patch = name;
+            assert(!MikuPan_InitShaders());
+            mesh(0);
+            lights(lighting(0,kind ? 0 : 2,false,false));
+            auto &t = g_textures[1];
+            t.has_cutout = cut;
+            t.static_rgba = kind==2;
+            t.data = ring;
+            auto draw_patch = [&](unsigned mask, const string &expected) {
+                MikuPan_VitaFinderSkipMask=mask;
+                GxmVsId v;
+                GxmFsId f;
+                VaoEntry *vao;
+                assert(PrepareDrawCommon(&v,&f,&vao));
+                assert(string(kFsNames[f])==base && gpu.fs->program->name==expected);
+                assert(gpu.fs->link==gpu.vs->program && g_dc.fs_uniforms==gpu.buf[1]);
+                covered.insert(expected);
+            };
+            draw_patch(original_patches,base);
+            const auto *before=gpu.buf[1];
+            draw_patch(kind ? MIKUPAN_SKIP_SPOT2DU_T1 : MIKUPAN_SKIP_FAST_T2, failure ? base : name);
+            assert(before==gpu.buf[1]);
+            draw_patch(0,failure ? base : name);
+            draw_patch(original_patches,base);
+        }
+    }
 }
 
 static void program_failures() {
@@ -806,6 +842,7 @@ static void program_failures() {
         const string n = p.name;
         const bool vs = n.find("mesh_0x") == 0 && n.find("_skin") == string::npos &&
                         n != vertex(0) && n != vertex(1) && n != vertex(2);
+        if (n.find("_f_t1") != string::npos) continue; // exercised by register_variants
         if (!vs && n.find("_spot2") == string::npos) continue;
         const bool flat = n.find("flat") != string::npos, cut = n.find("cutout") != string::npos;
         const bool generic_pair = n.find("_spot2_f") != string::npos;
@@ -968,6 +1005,7 @@ int main(int argc, char **argv) {
         force_sdk = sdk;
         if (suite == "draws") {
             covered.clear();
+            register_variants();
             for (auto test : {combinations, monochrome, transitions, raster, shadows, spot_bounds, strided_sprites}) {
                 reset();
                 assert(MikuPan_InitShaders() == 0);

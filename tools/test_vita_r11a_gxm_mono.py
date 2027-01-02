@@ -256,7 +256,7 @@ static void transitions() {
         MISS(g_uniforms.uFlags3[k], 19);
         MISS(g_uniforms.uPadFlags[k], 19);
     }
-    MISS(MikuPan_VitaFinderSkipMask, 1u<<17);
+    MISS(MikuPan_VitaFinderSkipMask, original_patches | (1u<<17));
 #undef MISS
     InvalidateDrawCache();
     assert(!hit());
@@ -327,6 +327,26 @@ static void transitions() {
         drawFs(shader);
         assert(gpu.texture[0].id == m->tex.id);
         assert(!uniform(1,"uBwAlpha",0) && !uniform(1,"uBwAlpha",1));
+        if (!n) {
+            MikuPan_VitaFinderSkipMask = 0;
+            auto &texture=g_textures[1];
+            assert(MeshPatch(shader,last_mono)==FS_MESH_OPAQUE_FAST_TEX0);
+            MonoDraw plain{};
+            for (float y : {0.f, -0.f, .5f, 1.f, std::numeric_limits<float>::quiet_NaN()}) {
+                g_uniforms.uFlags3[0]=y;
+                auto expect = y==0 && !std::signbit(y) ? FS_MESH_OPAQUE_FAST_TEX0 : FS_MESH_OPAQUE_FAST_T2;
+                assert(MeshPatch(shader,plain)==expect);
+            }
+            g_uniforms.uFlags3[0]=0.f;
+            for (bool *flag : {&texture.is_r8, &texture.is_depth, &texture.is_tiled, &texture.is_render_target,
+                               &texture.static_rgba, &texture.used}) {
+                *flag=!*flag;
+                assert(MeshPatch(shader,plain)==FS_MESH_OPAQUE_FAST_T2);
+                *flag=!*flag;
+            }
+            g_uniforms.uFlags3[0]=1.f;
+            MikuPan_VitaFinderSkipMask = original_patches;
+        }
         // Change only eligibility, keeping surface and light generations.
         g_bound_tex[0] = 2;
         drawFs(shader);

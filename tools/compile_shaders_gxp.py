@@ -27,6 +27,7 @@ OPAQUE_MUST_NOT_DISCARD.update({"heat_pair_f"})
 OPAQUE_MUST_NOT_DISCARD.update({
     "hall_blur_pair_f",
     "mesh_opaque_spot1du_f",
+    "mesh_opaque_spot2du_f_t1", "mesh_opaque_fast_f_t2", "mesh_opaque_fast_tex0_f",
     "mesh_opaque_spot2du_f",
     "mesh_opaque_spot2su_f",
     "mesh_opaque_spot3du_f",

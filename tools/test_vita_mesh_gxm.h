@@ -90,7 +90,9 @@ static void MikuPan_SetGpuWeightedSkinningEnabled(int) {}
 static void MikuPan_SetGpuSkinningEnabled(int) {}
 static constexpr unsigned kMaxVaos = 3, kMaxBuffers = 8, kMaxTextures = 5;
 static VaoEntry g_vaos[kMaxVaos];
-static unsigned MikuPan_VitaFinderSkipMask;
+constexpr unsigned MIKUPAN_SKIP_SPOT2DU_T1=1u<<20, MIKUPAN_SKIP_FAST_T2=1u<<21;
+constexpr unsigned original_patches = MIKUPAN_SKIP_SPOT2DU_T1 | MIKUPAN_SKIP_FAST_T2;
+static unsigned MikuPan_VitaFinderSkipMask = original_patches;
 constexpr unsigned MIKUPAN_SKIP_SPOT_GROUPS=4096, MIKUPAN_SKIP_BOUND_UNIFORMS=1u<<17;
 static bool PipelineMarkers() { return false; }
 static Alpha::Decision *PendingMesh() { return nullptr; }
@@ -105,7 +107,7 @@ static struct TextureEntry {
     SceGxmTexture gxm_tex;
     unsigned width, height, stride_px, write_serial;
     uint32_t last_used_frame;
-    bool is_tiled, is_depth, is_r8, is_render_target;
+    bool is_tiled, is_depth, is_r8, is_render_target, static_rgba;
     unsigned char *data;
     Alpha::Grid alpha;
     bool repeat;

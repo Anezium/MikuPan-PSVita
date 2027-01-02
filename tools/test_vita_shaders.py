@@ -37,7 +37,7 @@ class VitaShaderTest(unittest.TestCase):
             ordered = re.findall(r'"(\w+)"', names.group(1))
             ids = renderer.split("enum Gxm" + stage + "Id", 1)[1].split("};", 1)[0]
             enums = re.findall(r"^\s+" + stage.upper() + r"_(\w+)", ids, re.M)
-            self.assertEqual(enums, [n[:-2].replace("flat", "f").upper().replace("0X", "0x")
+            self.assertEqual(enums, [re.sub(r"_[vf](?=_t[12]$|$)", "", n).replace("flat", "f").upper().replace("0X", "0x")
                                      for n in ordered] + ["COUNT"])
             self.assertCountEqual(ordered,
                                   [name for name, shader_type in targets if shader_type == kind])
@@ -56,6 +56,20 @@ class VitaShaderTest(unittest.TestCase):
                 self.assertEqual((size + 3) & ~3, len(gxp))
                 self.assertFalse(any(gxp[size:]))
                 self.assertEqual(bool(gxp[20] & 8), record["discard"])
+
+    def test_patch_layouts(self):
+        for style in ("opaque", "cutout"):
+            for name in ("spot2du_f_t1", "fast_f_t2", "fast_tex0_f"):
+                variant = f"mesh_{style}_{name}"
+                base = f"mesh_{style}_{name.split('_')[0]}_f"
+                self.assertEqual(self.shader_interface(variant), self.shader_interface(base))
+                self.assertEqual(self.shaders[variant]["discard"], style == "cutout")
+                def layout(shader):
+                    b = (SHADER_DIR / (shader + ".gxp")).read_bytes()
+                    count, start = struct.unpack_from("<II", b, 36)
+                    return b[100:104], [b[i+4:i+16] for i in range(
+                        start+40, start+40+count*16, 16)]
+                self.assertEqual(layout(variant), layout(base))
 
     def test_alpha_rejection(self):
         for name in OPAQUE_MUST_NOT_DISCARD:
@@ -120,7 +134,7 @@ class VitaShaderTest(unittest.TestCase):
                 data = (SHADER_DIR / (name + ".gxp")).read_bytes()
                 src = (SHADER_DIR / (name + ".cg")).read_text(encoding="utf-8")
                 args = src.split(" main(", 1)[1].split("{", 1)[0]
-                frag = name.endswith("_f")
+                frag = name.endswith(("_f", "_f_t1", "_f_t2"))
 
                 def word(i):
                     return struct.unpack_from("<I", data, i)[0]
@@ -212,7 +226,7 @@ class VitaShaderTest(unittest.TestCase):
         for fs, required in inputs.items():
             if fs.startswith("mesh_"):
                 partners = [vs for vs in outputs if vs.startswith("mesh_") and
-                            ("flat" not in vs or fs.endswith("_fast_f"))]
+                            ("flat" not in vs or "_fast_" in fs)]
             elif fs.startswith("untex"):
                 partners = ["untex_v", "bbox_v"]
             elif fs.startswith(("shadow_", "clear_")):

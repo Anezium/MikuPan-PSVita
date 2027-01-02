@@ -297,8 +297,8 @@ struct Fragment { void *fp; };
 static std::vector<Fragment> g_fp_cache;
 static void *g_fp_mru, *g_rgba_fp[1], *g_vp_cache[1][1];
 static int g_fp_hash[1], g_vs_uni[1], g_fs_uni[1];
-static struct LoadedProgram { void *patcher_id, *raw_bytes; } g_vs_progs[1], g_fs_progs[1];
-constexpr int VS_COUNT = 1, FS_COUNT = 1, kClearPipelineSlot = 0;
+static struct LoadedProgram { void *patcher_id, *raw_bytes; } g_vs_progs[1], g_fs_progs[7];
+constexpr int VS_COUNT = 1, FS_COUNT = 7, kFsLayouts = 1, kClearPipelineSlot = 0;
 static void FreeUniformImage(int) {}
 static void sceGxmShaderPatcherReleaseFragmentProgram(SceGxmShaderPatcher *, void *) {}
 static void sceGxmShaderPatcherReleaseVertexProgram(SceGxmShaderPatcher *, void *) {}

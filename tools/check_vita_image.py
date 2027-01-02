@@ -11,6 +11,8 @@ Verifies PS Vita Spike 1 ELF / VELF / VPK gates (docs/01-architecture.md):
 """
 
 import argparse
+import hashlib
+import json
 import re
 import struct
 import subprocess
@@ -18,7 +20,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-from audit_vita_release import SFO, TITLE, TITLE_ID, parse_sfo
+from audit_vita_release import EMBEDDED_SHADERS, SHADERS, SFO, TITLE, TITLE_ID, parse_sfo
 from check_vita_bss import MAX_BSS_BYTES, parse_sections
 
 
@@ -57,6 +59,7 @@ def main():
     ap.add_argument("--engine-lib", default="")
     ap.add_argument("--velf", default="")
     ap.add_argument("--vpk", default="")
+    ap.add_argument("--shaders", type=Path, help="check the complete packaged GXP manifest")
     ap.add_argument("--toolchain-prefix", default="arm-vita-eabi-")
     ap.add_argument("--max-bss-mib", type=float, default=MAX_BSS_BYTES / (1024 * 1024))
     ap.add_argument("--max-rx-mib", type=float, default=20.0)
@@ -154,6 +157,8 @@ def main():
     if args.vpk:
         if Path(args.vpk).is_file():
             failures.extend(check_vpk(Path(args.vpk)))
+            if args.shaders:
+                failures.extend(check_shaders(args.shaders, Path(args.elf), Path(args.vpk)))
         else:
             failures.append(f"VPK does not exist: {args.vpk}")
 
@@ -164,6 +169,30 @@ def main():
         sys.exit(1)
 
     print("[image] ALL ELF/VELF/VPK GATES PASSED.")
+
+
+def check_shaders(directory, elf, package):
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))["shaders"]
+    files = {path.stem for path in directory.glob("*.gxp")}
+    if files != manifest.keys() or files != set(SHADERS + EMBEDDED_SHADERS):
+        return ["GXP inventory differs from manifest or packaging list"]
+    failures = []
+    executable = elf.read_bytes()
+    with zipfile.ZipFile(package) as archive:
+        for name, record in manifest.items():
+            data = (directory / (name + ".gxp")).read_bytes()
+            if hashlib.sha256(data).hexdigest() != record["gxp_sha256"]:
+                failures.append(f"Stale GXP manifest for {name}")
+            if name in EMBEDDED_SHADERS:
+                if data not in executable:
+                    failures.append(f"Embedded GXP missing or stale in ELF: {name}")
+            else:
+                member = "shaders/" + name + ".gxp"
+                if archive.namelist().count(member) != 1 or archive.read(member) != data:
+                    failures.append(f"External GXP missing or stale in VPK: {name}")
+    if not failures:
+        print(f"[image] {len(files)} GXP verified ({len(EMBEDDED_SHADERS)} embedded)")
+    return failures
 
 
 def check_vpk(path):

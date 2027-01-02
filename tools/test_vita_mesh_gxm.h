@@ -92,7 +92,7 @@ static constexpr unsigned kMaxVaos = 3, kMaxBuffers = 8, kMaxTextures = 5;
 static VaoEntry g_vaos[kMaxVaos];
 static bool PipelineMarkers() { return false; }
 static Alpha::Decision *PendingMesh() { return nullptr; }
-static struct { bool used; size_t size; Alpha::Bounds uv; unsigned uv_stride; bool is_streaming; } g_buffers[kMaxBuffers];
+static struct { bool used; size_t size; Alpha::Bounds uv; unsigned uv_stride; bool is_streaming, is_cdram; } g_buffers[kMaxBuffers];
 static RenderState g_state;
 static unsigned g_scene_color_id=1, g_target_color_id=7;
 static int g_viewport[4]={0,0,960,544}, g_scissor_enabled;

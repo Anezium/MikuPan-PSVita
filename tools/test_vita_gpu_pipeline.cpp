@@ -476,25 +476,60 @@ static void localAlpha()
     assert(!tex.cutout_mask && (b.mask(128,128,false)&tex.non_opaque_mask));
     pixels[0][21]=255; upload();
     assert(!tex.non_opaque_mask);
-    for (float invalid:{-1.f,1.1f,INFINITY,NAN}) {
+    float tiled[][2]={{-.1f,2.1f},{.1f,2.14f},{0.f,2.15f}};
+    b.build(tiled,sizeof(tiled),8);
+    assert(b.mask(128,128,true)!=all && (b.mask(128,128,true)&129)==129);
+    assert(!(b.mask(128,128,false)&129));
+    tiled[0][0]=-.9f;
+    tiled[1][0]=.1f;
+    b.build(tiled,sizeof(tiled),8);
+    assert((b.mask(128,128,true)&255)==255);
+    for (float invalid:{-INFINITY,INFINITY,NAN}) {
         uv[0][1]=invalid;
         b.build(uv,sizeof(uv),8);
         assert(b.mask(128,128,true)==~uint64_t(0));
     }
+    Indexed index;
+    float islands[][2]={{2.1f,2.1f},{2.12f,2.1f},{2.1f,2.14f},
+                        {-2.6f,-2.6f},{-2.65f,-2.6f},{-2.6f,-2.65f}};
+    unsigned tri[]={0,1,2,3,4,5};
+    auto cache=[&] { index.build(7,8,islands,sizeof(islands),8,tri,sizeof(tri)); };
+    cache();
+    assert(index.lookup(7,8,128,128)==all);
+    index.draw_count=6;
+    auto cells=index.lookup(7,8,128,128);
+    assert((cells&1) && (cells&(1ull<<27)) && !(cells&(1ull<<63)));
+    assert(index.lookup(7,8,32,128)==all && index.lookup(7,9,128,128)==all);
+    for (unsigned id:{7u,8u}) {
+        index.invalidate(id);
+        assert(index.lookup(7,8,128,128)==all);
+        cache();
+    }
+    tri[2]=6; cache();
+    assert(index.lookup(7,8,128,128)==all);
     for (unsigned seed:{11u,13u,61u}) {
         std::mt19937 rng(seed);
-        for (int j=0;j<8000;++j) {
-            for (auto &point:uv) for (float &v:point) v=(rng()%1001)/1000.f;
+        for (int j=0;j<17000;++j) {
+            const float base=(int(rng()%16001)-8000)/1000.f;
+            for (auto &point:uv) for (float &v:point) {
+                v=j<8000 ? (rng()%1001)/1000.f : base+(int(rng()%2001)-1000)/(j%2 ? 1000.f : 5000.f);
+            }
             const int w=1+rng()%512,h=1+rng()%512;
             b.build(uv,sizeof(uv),8);
             for (bool repeat:{true,false}) {
                 uint64_t covered=b.mask(w,h,repeat);
+                if (repeat && w>=64 && h>=64) {
+                    const unsigned indices[]={0,1,2};
+                    index.build(7,8,uv,sizeof(uv),8,indices,sizeof(indices));
+                    index.draw_count=3;
+                    covered &= index.lookup(7,8,w,h);
+                }
                 for (int k=0;k<=8;k++) for (int m=0;m<=8-k;m++) {
                     int xy[2];
                     for (int d=0;d<2;d++)
                         xy[d]=int(floorf((uv[0][d]*k+uv[1][d]*m+uv[2][d]*(8-k-m))/8*(d?h:w)-.5f));
                     for (int a=0;a<4;a++) {
-                        auto wrap=[&](int i,int n) { return repeat?(i+n)%n:i<0?0:i>=n?n-1:i; };
+                        auto wrap=[&](int i,int n) { return repeat?((i%n)+n)%n:i<0?0:i>=n?n-1:i; };
                         int x=wrap(xy[0]+(a&1),w),y=wrap(xy[1]+(a>>1),h);
                         assert(covered&(uint64_t(1)<<(x*8/w+8*(y*8/h))));
                     }
@@ -502,7 +537,7 @@ static void localAlpha()
             }
         }
     }
-    std::puts("alpha 254, reupload, wrap, clamp and 24000 triangle footprints OK");
+    std::puts("alpha 254, reupload, wrap, clamp and 51000 triangle footprints OK");
 }
 
 static void spots()

@@ -565,7 +565,7 @@ def generate(work):
         'static struct { struct { unsigned id; Hud::Grid grid; } hud[256]; } g_pipeline;',
 
     ])
-    driver = driver.replace("static struct { bool used; size_t size; Alpha::Bounds uv; unsigned uv_stride; bool is_streaming; } g_buffers[kMaxBuffers];", resources)
+    driver = driver.replace("static struct { bool used; size_t size; Alpha::Bounds uv; unsigned uv_stride; bool is_streaming, is_cdram; } g_buffers[kMaxBuffers];", resources)
     driver = driver.replace(mesh.section(driver, "static struct TextureEntry {", "} g_textures[kMaxTextures];")
                             + "\n} g_textures[kMaxTextures];", "")
     driver = driver.replace("return t == mock_strided ? SCE_GXM_TEXTURE_LINEAR_STRIDED : 0;",

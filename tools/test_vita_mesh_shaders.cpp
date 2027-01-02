@@ -583,6 +583,11 @@ static void raster() {
     lights(l);
     tex.alpha.non_opaque_mask |= 1; // alpha 254 in the local region
     mesh_draw(2,"diff","spot2du",true,true);
+    const float tiled[]={2.4f,-1.6f,2.5f,-1.6f,2.4f,-1.5f};
+    g_buffers[2].uv.build(tiled,sizeof(tiled),8);
+    tex.repeat=true;
+    mesh_draw(2,"diff","spot2du",false,false);
+    tex.repeat=false;
     tex.alpha={};
     g_buffers[2].uv_stride=0;
     g_textures[1].has_semi_alpha = false;

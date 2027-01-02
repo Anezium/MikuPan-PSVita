@@ -2196,6 +2196,7 @@ struct PipelineStorage
     uint64_t hud_px_saved = 0;
     bool markers = false;
     Alpha::Decision decision;
+    unsigned alpha[Alpha::Details]={};
     unsigned spots[4] = {}, triangles[4] = {}, blend[Alpha::Count] = {};
     struct HudEntry { unsigned id; Hud::Grid grid; } hud[256] = {};
 };
@@ -2221,6 +2222,7 @@ static void RecordMeshDraw(SceGxmPrimitiveType prim, unsigned vertices)
         if (prim==SCE_GXM_PRIMITIVE_TRIANGLES) p.triangles[mask]+=vertices/3;
         else if (prim==SCE_GXM_PRIMITIVE_TRIANGLE_STRIP && vertices>=3) p.triangles[mask]+=vertices-2;
     }
+    for (unsigned j=0;j<Alpha::Details;++j) p.alpha[j]+=(p.decision.details>>j)&1;
     if (p.decision.blend!=Alpha::Count) ++p.blend[p.decision.blend];
 }
 
@@ -2235,6 +2237,11 @@ extern "C" void MikuPan_VitaLogPipeline(unsigned frame)
         p.triangles[0],p.triangles[1],p.triangles[2],p.triangles[3],p.blend[Alpha::Saved],
         p.blend[0],p.blend[1],p.blend[2],p.blend[3],p.blend[4],
         (unsigned long long)p.hud_px_saved,p.direct,p.fallback_blur,p.zro_hits,p.zro_reopen,p.fclip_hits,p.fclip3d_hits,p.hfuse_hits);
+    MikuPan_DiagLogDeferred("perf [DIAG] frame=%u uv_invalid=%u uv_repeat=%u uv_missing=%u "
+        "grid_all=%u overlap_semi=%u overlap_cut=%u",frame,p.alpha[Alpha::Invalid],
+        p.alpha[Alpha::Repeat],p.alpha[Alpha::Missing],p.alpha[Alpha::GridAll],
+        p.alpha[Alpha::OverlapSemi],p.alpha[Alpha::OverlapCut]);
+    memset(p.alpha,0,sizeof(p.alpha));
     memset(p.spots,0,sizeof(p.spots));
     memset(p.triangles,0,sizeof(p.triangles));
     memset(p.blend,0,sizeof(p.blend));
@@ -3791,8 +3798,11 @@ static unsigned MeshUvSlot(const VaoEntry &v)
     }
 }
 
-static bool LocalOpaque(const TextureEntry &tex, Alpha::Refusal *reason)
+static Alpha::Indexed &g_indexed_uv=*new Alpha::Indexed{};
+
+static bool LocalOpaque(const TextureEntry &tex, Alpha::Decision *diag)
 {
+    auto *reason=diag ? &diag->blend : nullptr;
     if (g_state.blend_mode_low!=MIKUPAN_GPU_BLEND_NORMAL || !(g_state.fixed_alpha<0) ||
         g_shader_override>=0 || g_target!=MIKUPAN_GPU_TARGET_SCENE)
     {
@@ -3805,6 +3815,8 @@ static bool LocalOpaque(const TextureEntry &tex, Alpha::Refusal *reason)
         return false;
     }
     uint64_t mask=Alpha::all;
+    bool missing=true;
+    if (diag && tex.alpha.non_opaque_mask==Alpha::all) diag->note(Alpha::GridAll);
     if (tex.alpha.non_opaque_mask!=Alpha::all && tex.alpha.non_opaque_mask &&
         g_bound_vao && g_bound_vao<kMaxVaos)
     {
@@ -3815,11 +3827,28 @@ static bool LocalOpaque(const TextureEntry &tex, Alpha::Refusal *reason)
             const unsigned id=v.buffers[slot];
             if (id && id<kMaxBuffers && g_buffers[id].used &&
                 g_buffers[id].uv_stride==(slot==0?32u:8u))
-                mask=g_buffers[id].uv.mask(tex.width,tex.height,tex.repeat);
+            {
+                const auto &bounds=g_buffers[id].uv;
+                missing=false;
+                if (!bounds.valid()) {
+                    if (diag) diag->note(Alpha::Invalid);
+                } else {
+                    if (tex.repeat && bounds.tiled()) {
+                        if (diag) diag->note(Alpha::Repeat);
+                        mask=g_indexed_uv.lookup(id,v.ibo,tex.width,tex.height);
+                    }
+                    if (mask==Alpha::all) mask=bounds.mask(tex.width,tex.height,tex.repeat);
+                }
+            }
         }
     }
     if (!(mask & tex.alpha.non_opaque_mask)) return true;
-    if (reason) *reason=(mask & tex.alpha.cutout_mask)?Alpha::Cut:Alpha::Semi;
+    if (diag) {
+        if (missing && tex.alpha.non_opaque_mask!=Alpha::all) diag->note(Alpha::Missing);
+        if (mask & tex.alpha.cutout_mask) diag->note(Alpha::OverlapCut);
+        if (mask & tex.alpha.non_opaque_mask & ~tex.alpha.cutout_mask) diag->note(Alpha::OverlapSemi);
+        *reason=(mask & tex.alpha.cutout_mask)?Alpha::Cut:Alpha::Semi;
+    }
     return false;
 }
 
@@ -3961,7 +3990,7 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                 const bool tex_cutout = tex_valid ? g_textures[t0].has_cutout : false;
                 if (diag && g_state.blend_enabled && !tex_valid) diag->blend=Alpha::NoTexture;
                 const bool local=tex_valid && (tex_cutout || g_textures[t0].has_semi_alpha) &&
-                    LocalOpaque(g_textures[t0],diag && g_state.blend_enabled ? &diag->blend : nullptr);
+                    LocalOpaque(g_textures[t0],g_state.blend_enabled ? diag : nullptr);
                 if (certified) *certified=local;
                 const bool needs_cutout = tex_cutout && !local && (g_state.depth_write || !g_state.blend_enabled);
                 /* Black-and-white Prologue meshes no longer reject the fast/spot1
@@ -7221,6 +7250,7 @@ void MikuPan_GPUReleaseBuffer(unsigned int id)
     if (id == 0 || id >= kMaxBuffers || !g_buffers[id].used)
         return;
     g_opaque_grid = {};
+    g_indexed_uv.invalidate(id);
     if (id == g_grid_indices.owner)
         g_grid_indices.release();
     DropMonoColors(g_buffers[id]);
@@ -7557,6 +7587,7 @@ static bool TryUploadBuffer(unsigned int id, unsigned int size, const void *data
     }
 
     DropMonoColors(g_buffers[id]);
+    g_indexed_uv.invalidate(id);
     g_buffers[id].static_rgb = false;
     g_buffer_gray_color[id] = false;
     g_buffers[id].uv_stride = 0;
@@ -7753,6 +7784,16 @@ int MikuPan_GPUUploadMeshBuffer(unsigned int id, unsigned int size, const void *
             auto &buffer=g_buffers[id];
             buffer.uv_stride=slot==0?32:8;
             buffer.uv.build(data,size,buffer.uv_stride);
+        }
+        if (id==v.ibo && !g_buffers[id].is_streaming && slot<4 && slot<v.num_buffers)
+        {
+            const unsigned uv=v.buffers[slot];
+            if (uv && uv<kMaxBuffers) {
+                const auto &b=g_buffers[uv];
+                if (b.used && !b.is_streaming && !b.is_cdram && b.uv_stride==(slot==0?32u:8u) &&
+                    b.uv.valid() && b.uv.tiled())
+                    g_indexed_uv.build(uv,id,g_buffer_data[uv],b.size,b.uv_stride,data,size);
+            }
         }
         if (StaticColorBuffer(v) == id)
             g_buffer_gray_color[id] = StaticColorsAreGray(data, size);
@@ -10178,8 +10219,11 @@ void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_in
                                            gl_index_type == GL_UNSIGNED_SHORT, indices);
         g_opaque_grid = {};
     }
-    if (!PrepareDrawCommon(&vs, &fs, &vao, nullptr, false, white_grid) ||
-        !g_buffer_data[vao->ibo])
+    if (!indices && gl_mode==GL_TRIANGLES && gl_index_type==GL_UNSIGNED_INT)
+        g_indexed_uv.draw_count=count;
+    const bool prepared=PrepareDrawCommon(&vs, &fs, &vao, nullptr, false, white_grid);
+    g_indexed_uv.draw_count=0;
+    if (!prepared || !g_buffer_data[vao->ibo])
     {
         g_pass_failed = true;
         return;

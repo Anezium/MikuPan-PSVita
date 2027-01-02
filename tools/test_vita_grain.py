@@ -40,6 +40,9 @@ def run(code):
 
 
 COMMON = r"""
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -106,7 +109,7 @@ void MikuPan_RenderScreenGrain(sceGsTex0 *, unsigned id, float *quad, int neares
 """
 
 GRAIN_MAIN = r"""
-#include "gxm_swizzle.h"
+
 #include <atomic>
 // One GS layer. The two approximations of the real path are 8-bit texels and
 // an alpha limited to 1.0.
@@ -308,7 +311,7 @@ TICKS = r"""
 #define SCE_GIF_SET_TAG(...) 0
 struct DRAW_ENV {int tex1,alpha,zbuf,test,clamp,prim;};
 using sceVu0FVECTOR=float[4];
-using u_long128=__uint128_t;
+struct alignas(16) u_long128 { unsigned words[4]; };
 struct sceGsLoadImage {};
 struct { int mode; } plyr_wrk;
 struct { sceVu0FVECTOR i; } camera;
@@ -430,7 +433,11 @@ class Grain(unittest.TestCase):
                     "EffectScrCombineGrain", "EffectScrGrainQuad", "EffectScrDrawGrain")))
         self.assertIn("MikuPanSkinPool::Submit", code)
         self.assertLess(code.index("MikuPanSkinPool::Submit"), code.index("MikuPanSkinPool::Wait"))
-        run(code + GRAIN_MAIN)
+        # GCC 13 ARM32 lacks the paired loads used only by the unrelated
+        # tiled readback helper later in this header.
+        swizzle = (ROOT / "vita/gpu_gxm/gxm_swizzle.h").read_text(encoding="utf-8")
+        swizzle = swizzle[:swizzle.rindex("#if defined", 0, swizzle.index("// GXM surfaces start"))] + "#endif\n"
+        run(code + "\n" + swizzle + GRAIN_MAIN)
         run(code + TICKS + function(screen, "EffectScrUploadGrain") + "\n"
             + function(screen, "SubDither3") + TICK_MAIN)
 

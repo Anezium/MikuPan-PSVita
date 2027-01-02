@@ -3765,12 +3765,21 @@ static void EffectScrCombineGrain(u_int *out, const int weight[3], int sign)
                 {
                     // Four independent u32 lanes. Never narrow One +/- l,
                     // even for the nominally subtractive layer at weight 128.
-                    using Bytes = u_char __attribute__((vector_size(4)));
                     using Words = u_int __attribute__((vector_size(16)));
                     auto load=[](const u_char *p) {
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+                        // A four-byte generic conversion scalarizes through
+                        // the stack with GCC 15. Load exactly four texels.
+                        unsigned word;
+                        memcpy(&word,p,sizeof word);
+                        const auto bytes=vreinterpret_u8_u32(vdup_n_u32(word));
+                        return vmovl_u16(vget_low_u16(vmovl_u8(bytes)));
+#else
+                        using Bytes = u_char __attribute__((vector_size(4)));
                         Bytes b;
                         memcpy(&b,p,sizeof b);
                         return __builtin_convertvector(b,Words);
+#endif
                     };
                     for (int x=0;x<64;x+=4) {
                         const Words l0=load(a0+x)*unsigned(weight[0]);

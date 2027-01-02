@@ -12,6 +12,7 @@ enum {
     MIKUPAN_FINDER_SKIP_SPOT2    = 1u << 6,
     MIKUPAN_FINDER_SKIP_SPRITE_CUTOUT = 1u << 7,
     MIKUPAN_FINDER_SKIP_3DCLIP = 1u << 8,
+    MIKUPAN_HALL_SKIP_FUSE = 1u << 9,
 };
 
 #ifdef __cplusplus

@@ -257,6 +257,100 @@ static void temporal()
 #include "gxm_alpha.h"
 #include "gxm_spot_bounds.h"
 #include <limits>
+#include <array>
+#include "gxm_hall.h"
+namespace HallTest {
+enum { UV4_COLOUR4_POSITION4, COLOUR4_POSITION4, GL_TRIANGLES, GL_TRIANGLE_STRIP,
+       SPRITE_SHADER, HEAT_HAZE_SHADER, UNTEXTURED_COLOURED_SPRITE_SHADER, GL_ALWAYS,
+       MIKUPAN_GPU_BLEND_NORMAL, MIKUPAN_GPU_BLEND_ADDITIVE, MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD,
+       SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, FS_HALL_TEMPORAL_COMPOSITE,
+       VS_SPRITE, SCE_GXM_COLOR_MASK_ALL };
+constexpr unsigned kMaxBuffers=2,kMaxVaos=2,kMaxTextures=5;
+unsigned g_bound_vao=1, g_bound_tex[1], g_target=1, MIKUPAN_GPU_TARGET_SCENE=1;
+unsigned g_target_color_id=1,g_scene_color_id=1;
+int g_ctx,g_seq_indices,g_current_shader,g_shader_override=-1,g_sampler_nearest_override;
+bool g_skip_draw,g_pass_failed,g_scissor_enabled,g_in_scene=true;
+int g_viewport[]={0,0,791,448},g_logical_scene_w=791,g_logical_scene_h=448;
+struct { bool used=true; int pipeline_type; unsigned num_buffers=1,buffers[1]={1}; } g_vaos[2];
+struct { bool used=true,is_streaming=true; unsigned size; } g_buffers[2];
+struct { bool used=true,is_render_target=true,is_tiled=true,is_r8=false; int width=960,height=544; } g_textures[5];
+struct { int uFlags2[4]={0,0,0,5},uPadFlags[3]; float uParams1[2]; } g_uniforms;
+struct {
+    bool depth_write,blend_enabled=true,fill_line,depth_test;
+    int fixed_alpha=-1,color_mask=SCE_GXM_COLOR_MASK_ALL,depth_func,blend_mode_low;
+} g_state;
+struct Pipeline {
+    struct { unsigned current=2; int vp; } hall;
+    struct { unsigned texture; void *stream; } pending[2];
+    unsigned count=0,grain=4,hfuse_hits=0;
+    bool copy=false;
+} g_pipeline;
+void *g_buffer_data[2];
+float ring[48];
+int failure;
+bool QueueFinder(unsigned,int,const float *) {
+    assert(g_pipeline.count<2);
+    g_pipeline.pending[g_pipeline.count++]={g_bound_tex[0],g_buffer_data[1]};
+    return true;
+}
+void *AllocRing(unsigned,int) { return failure==4 ? nullptr : ring; }
+void CopyToGpuMemory(void *d,void *s,unsigned n) { memcpy(d,s,n); }
+int *GetOrCreateFragmentProgram(int,int,int blend,int,int,bool) { assert(!blend); return &g_ctx; }
+bool BindSamplerSlot(unsigned slot,unsigned id,bool point) {
+    assert(id==slot+2 && point==(slot!=1) && !g_sampler_nearest_override);
+    return failure!=5;
+}
+int sceGxmSetVertexStream(int,int,void*) { return 0; }
+void sceGxmSetVertexProgram(int,int) {}
+void sceGxmSetFragmentProgram(int,int*) {}
+int DrawGxm(int,int,int,int count) { assert(count==4); return failure==6; }
+void InvalidateDrawCache() {}
+void MarkTextureWritten(unsigned) {}
+bool PipelineMarkers() { return true; }
+#include "hall_draw.inc"
+void test() {
+    for (failure=0;failure<=7;++failure) {
+        g_pipeline=Pipeline{};
+        float prev[72]={},contrast[48]={},grain[48]={};
+        for (int j=0;j<6;j++) {
+            const int c=std::array{0,1,2,2,1,3}[j];
+            auto *p=prev+12*j, *k=contrast+8*j;
+            p[0]=c&1; p[1]=c>>1;
+            p[4]=p[5]=p[6]=p[11]=1;
+            p[7]=57.f/128;
+            p[8]=c&1 ? 1 : -1; p[9]=c&2 ? -1 : 1;
+            k[0]=k[1]=k[2]=.392157f; k[3]=k[7]=1;
+            k[4]=(c&2 ? 1 : -1)-.00125f; k[5]=(c&1 ? -1 : 1)+.0022f;
+        }
+        for (int j=0;j<4;j++) {
+            auto *p=grain+12*j;
+            p[0]=j&1 ? 7.5f : 0; p[1]=j&2 ? 4.25f : 0;
+            p[4]=p[5]=p[6]=p[7]=p[11]=1;
+            p[8]=j&1 ? 1 : -1; p[9]=j&2 ? -1 : 1;
+        }
+        g_sampler_nearest_override=0;
+        g_bound_tex[0]=3; g_buffer_data[1]=prev;
+        g_vaos[1].pipeline_type=UV4_COLOUR4_POSITION4; g_buffers[1].size=288;
+        g_state.blend_mode_low=MIKUPAN_GPU_BLEND_NORMAL; g_current_shader=HEAT_HAZE_SHADER;
+        assert(TryHall(GL_TRIANGLES,0,6));
+        g_vaos[1].pipeline_type=COLOUR4_POSITION4; g_buffers[1].size=192;
+        g_state.blend_mode_low=MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD;
+        g_current_shader=UNTEXTURED_COLOURED_SPRITE_SHADER; g_buffer_data[1]=contrast;
+        if (failure==1) { assert(!TryHall(GL_TRIANGLES,0,3)); continue; }
+        assert(QueueHallContrast(contrast,6));
+        g_sampler_nearest_override=1;
+        g_bound_tex[0]=4; g_buffer_data[1]=grain;
+        g_vaos[1].pipeline_type=UV4_COLOUR4_POSITION4;
+        g_state.blend_mode_low=MIKUPAN_GPU_BLEND_ADDITIVE; g_current_shader=SPRITE_SHADER;
+        if (failure==2) prev[8]=0;
+        if (failure==3) contrast[0]=0;
+        if (failure==7) g_pipeline.copy=true;
+        assert(TryHall(GL_TRIANGLE_STRIP,0,4)==!failure);
+        assert(g_pipeline.count==(failure ? 2u : 0u) && g_pipeline.hfuse_hits==!failure);
+        assert(g_sampler_nearest_override==1);
+    }
+}
+}
 #include <random>
 
 namespace SparseHud
@@ -448,8 +542,38 @@ static void spots()
     std::puts("spot masks 00/01/10/11, different origins and nonfinite fallback OK");
 }
 
+#include <random>
+
+// Compile the production Cg channel arithmetic as scalar C++.
+static float saturate(float x) { return x<0 ? 0 : x>1 ? 1 : x; }
+static float lerp(float a,float b,float t) { return a+(b-a)*t; }
+#include "hall.inc"
+static void hall()
+{
+    int worst=0;
+    for (unsigned seed : {768u,512u,17u}) {
+        std::mt19937 rng(seed);
+        for (int i=0;i<20000;++i) {
+            const int a=i<256 ? i : rng()%256, b=i<256 ? 255-i : rng()%256;
+            const int noise=rng()%256, alpha=i%3 ? rng()%256 : 0;
+            const float k=i%4 ? .392157f : 0, t=(rng()%129)/128.f;
+            const int first=std::lround((1.-t)*a+t*b);
+            const int second=std::lround(first*(1.+k));
+            const int value=std::lround(second+noise*alpha/255.);
+            const int reference=value>255 ? 255 : value;
+            int pixel=std::lround(255*composite(a/255.f,b/255.f,t,k,noise/255.f,alpha/255.f));
+            int delta=std::abs(reference-pixel);
+            if (delta>worst) worst=delta;
+        }
+    }
+    std::printf("60000 RGBA8 Hall channels max delta %d/255\n",worst);
+    assert(worst<=1);
+}
+
 int main()
 {
+    HallTest::test();
+    hall();
     finder();
     Deferred::test();
     hud();

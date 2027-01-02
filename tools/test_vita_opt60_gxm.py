@@ -503,6 +503,7 @@ using SceGxmPrimitiveType = int;
 using SceGxmIndexFormat = int;
 enum GxmVsId { VS_MESH, VS_COUNT };
 static bool ClipFinderMesh() { return false; }
+static bool DeferHallBase(unsigned,int*,int*,void*) { return false; }
 static void RecordMeshDraw(int,unsigned) {}
 enum { kDispW = 960, kDispH = 544, kMaxTextures = 8,
     MIKUPAN_VITA_SECT_ROOM_3D, MIKUPAN_VITA_SECT_CHARA_3D,

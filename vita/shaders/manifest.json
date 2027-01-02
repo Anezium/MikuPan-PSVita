@@ -425,6 +425,12 @@
       "gxp_sha256": "7c2ca3771ced5aec8220b30d821764027c310043d81855776e034be627f1a45e",
       "gxp_bytes": 2408,
       "discard": false
+    },
+    "hall_temporal_composite_f": {
+      "cg_sha256": "8187dff77e3455a462fdfd1909f563c25ed974ff48eb7a63b1fdbb4f3886f09f",
+      "gxp_sha256": "ea125d9c3fa609dd30d22037465956787d39e3288e5cb13161deda0c4389e580",
+      "gxp_bytes": 736,
+      "discard": false
     }
   }
 }

@@ -740,7 +740,8 @@ static bool PartsDeformRejected(sceVu0FMATRIX wlm, sceVu0FMATRIX slm, sceVu0FVEC
 #ifdef MIKUPAN_USE_GXM_BACKEND
 bool FinderRejectsEntireDeform(const EFFECT_CONT &ec)
 {
-    if (!ec.pnt[0]) return false;
+    // DrawRareEne can rewrite the shared type 21 position before EffectZSort.
+    if (!ec.pnt[0] || ec.dat.uc8[2] == 21) return false;
     sceVu0FVECTOR pos;
     Vu0CopyVector(pos, static_cast<float *>(ec.pnt[0]));
     for (float v : pos) if (!std::isfinite(v)) return false;

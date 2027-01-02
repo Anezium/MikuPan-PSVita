@@ -25,6 +25,7 @@
 #include "graphics/graph3d/gra3d.h"
 #include "graphics/graph3d/libsg.h"
 #include "graphics/graph3d/sglib.h"
+#include "ingame/entry/ap_rgost.h"
 #include "ingame/event/ev_main.h"
 #include "ingame/ig_glob.h"
 #ifdef MIKUPAN_VITA_GRID_TILE_COPY
@@ -2192,6 +2193,15 @@ static Ig2Timers ig2;
 #ifdef MIKUPAN_USE_GXM_BACKEND
 bool FinderHasSceneEffects(FinderClip::Refusal &reason)
 {
+    // DrawRareEne can add a deformation in IG2 after this prediction.
+    for (const auto &ghost : rg_dsp_wrk)
+    {
+        if (ghost.mode != 0)
+        {
+            reason=FinderClip::Refusal::Deform;
+            return true;
+        }
+    }
     reason=FinderClip::Refusal::Blur;
     if (HasActiveBlurOrFocus()) return true;
     reason=FinderClip::Refusal::Effect;

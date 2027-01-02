@@ -157,6 +157,7 @@ void sceVu0MulMatrix(sceVu0FMATRIX d,sceVu0FMATRIX a,sceVu0FMATRIX b) {
     }
 }
 Effect efcnt[64], efcnt_cnt[64], efcntm[48], efcntm_cnt[48];
+struct { unsigned char mode; } rg_dsp_wrk[3];
 int change_efbank;
 enum { EF_DEFORM=1, EF_BLUR_N, EF_BLUR_B, EF_BLUR_W, EF_FOCUS, EF_OVERLAP,
        EF_PDEFORM, EF_ENEIN, EF_PBLUR, EF_ENEFIRE, EF_ENEOUT };
@@ -276,6 +277,12 @@ void test()
         assert(outcomes==1);
         return g_pipeline.fclip3d_hits;
     };
+    auto expectRareVeto=[&](const char *scenario) {
+        const unsigned hits=attempt();
+        const unsigned veto=g_pipeline.refused[unsigned(FinderClip::Refusal::Deform)];
+        std::fprintf(stderr,"bank=%d %s fclip3d=%u deform=%u\n",change_efbank,scenario,hits,veto);
+        errors+=(hits!=0 || veto!=1);
+    };
     for (int bank : {0,1}) {
         camera.i[2]=1;
         change_efbank=bank;
@@ -287,6 +294,8 @@ void test()
         unsigned hits=attempt();
         std::fprintf(stderr,"bank=%d behind EF_PDEFORM fclip3d=%u\n",bank,hits);
         assert(hits==1 && "offscreen EF_PDEFORM must allow 3D clip");
+        sorted[47].dat.uc8[2]=21;
+        expectRareVeto("behind EF_PDEFORM type=21");
         for (int type : {3,13,23}) {
             sorted[47].dat.uc8[2]=type;
             pos[2]=500;
@@ -315,8 +324,16 @@ void test()
             assert(g_pipeline.refused[unsigned(FinderClip::Refusal::Effect)]==1);
         }
         sorted[0]=sorted[47]={};
+        // DrawRareEne can create a type 21 after prediction, even with an empty bank.
+        for (int i=0;i<3;++i) {
+            rg_dsp_wrk[i].mode=2;
+            std::fprintf(stderr,"rg_dsp_wrk[%d] ",i);
+            expectRareVeto("active, empty bank");
+            rg_dsp_wrk[i].mode=0;
+        }
         assert(attempt()==1);
     }
+    assert(!errors && "rare ghost must veto 3D clip as Deform");
     using Reason=FinderClip::Refusal;
     for (auto reason : {Reason::Pad,Reason::State,Reason::Effect,Reason::Blur,Reason::Armed,
                         Reason::Clear,Reason::Copy,Reason::DQ,Reason::Other}) {

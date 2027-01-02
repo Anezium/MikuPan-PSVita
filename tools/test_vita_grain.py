@@ -30,7 +30,7 @@ def run(code):
         args = shlex.split(os.environ.get("CXX", "c++"))
         deps = Path(os.environ.get("FFV_DEPS_DIR", ROOT.parent / "deps"))
         args += ["-I", str(deps / "inipp/inipp")]
-        args += ["-std=c++20", "-O2", "-UNDEBUG", "-Wall", "-Wextra", "-Werror"]
+        args += ["-std=c++20", "-ffp-contract=off", "-no-pie", "-O2", "-UNDEBUG", "-Wall", "-Wextra", "-Werror"]
         if os.environ.get("MIKUPAN_SANITIZE"):
             args += ["-fsanitize=" + os.environ["MIKUPAN_SANITIZE"], "-fno-sanitize-recover=all"]
         subprocess.run(args + [str(path / "test.cpp"), "-o", str(path / "test")], check=True)
@@ -116,6 +116,36 @@ double Gs(u_long blend, double d, double c, double a) {
 
 int main() {
     std::mt19937 rng(20261223);
+    // Independent scalar oracle for the original fixed-point GS fold.
+    for (unsigned seed : {1u, 217u, 0x4011ab19u}) {
+        std::mt19937 input(seed);
+        for (auto &a : grain_alpha) a = input();
+        for (auto &c : grain_grey) c = input();
+        for (int sign : {0, 1, -1}) for (int phase=0; phase<360; phase+=17) {
+            int w[3];
+            for (int i=0;i<3;i++)
+                w[i] = int((1+std::sin((phase+120*i)*PI/180))*(sign<0?64:127));
+            u_int actual[16384], expected[16384];
+            EffectScrCombineGrain(actual,w,sign);
+            for (unsigned p=0;p<16384;p++) {
+                unsigned prod=16384, sum=0, c=0;
+                for (int j=0;j<3;j++) {
+                    const unsigned q=p^(j==1?64:j==2?8192:0);
+                    const unsigned l=grain_alpha[q]*w[j], m=16384+sign*l;
+                    sum+=l;
+                    prod=j==0?m:((j==2?std::min(prod,32768u):prod)*m)>>14;
+                    c=((c*m)>>14)+((l*grain_grey[q])>>8);
+                    if (j==1) c=std::min(c,65535u);
+                }
+                unsigned a=sign==0?sum:sign>0?prod-16384:16384-prod;
+                a=std::min((a*255+8192)>>14,255u);
+                unsigned grey=a?(c*((255u<<16)/(64*a)))>>16:0;
+                expected[p]=(a<<24)|std::min(grey,255u)*0x10101u;
+            }
+            static_assert(sizeof actual==65536);
+            assert(!memcmp(expected,actual,sizeof actual));
+        }
+    }
     SPRITE_DATA sd;
     auto fill = [&](int alpha_max, int grey_max) {
         u_char grey[256];

@@ -4,6 +4,9 @@
 #include "typedefs.h"
 #include "enums.h"
 #include "inf_disp.h"
+#include "mikupan/finder_clip.h"
+#include "ingame/menu/pause.h"
+#include "ingame/photo/pht_make.h"
 #include "mikupan/mikupan_memory.h"
 #include "mikupan/mikupan_config.h"
 #include "mikupan/mikupan_rng.h"
@@ -137,6 +140,23 @@ bool InformationDispMayDrawFinder(void)
     return plyr_wrk.mode == PMODE_FINDER || plyr_wrk.ap_timer != 0 ||
            inf_dsp.fndr_dsp_flg != 0 || inf_dsp.fndr_fade_tmr != 0 ||
            inf_dsp.phot_shot != 0;
+}
+#endif
+
+#ifdef MIKUPAN_USE_GXM_BACKEND
+extern "C" void MikuPan_VitaFinishFinderEffects(const FinderClip::Aperture *, int, int);
+bool InformationDispCanClip(bool deform)
+{
+    return FinderClip::Allowed({
+        plyr_wrk.mode == PMODE_FINDER,
+        mikupan_configuration.renderer.finder_viewport_mask_mode == MIKUPAN_FINDER_VIEWPORT_MASK_BLACK,
+        inf_dsp.fndr_fade_alp,
+        inf_dsp.fndr_dsp_flg == 1 && inf_dsp.fndr_mode_tmr > 1 && inf_dsp.fndr_fade_tmr == 10,
+        in_pause || pause_wrk.mode != PAUSE_MODE_NO_REQ || inf_dsp.disp_pause,
+        mikupan_hidden_game_tick || ev_wrk.movie_on || (ingame_wrk.stts & 0x20) ||
+            ingame_wrk.mode != INGAME_MODE_NOMAL || MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_SURROUND),
+        photo_wrk.mode != PHOTO_MODE_NO_REQ, pic_save_flag != 0, plyr_wrk.ap_timer != 0,
+        inf_dsp.phot_shot != 0, MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed() != 0, deform});
 }
 #endif
 
@@ -619,34 +639,12 @@ static void MikuPan_DrawFinderViewportMask(u_char alpha, float padding_pixels, i
                            &viewport_w, &viewport_h,
                            &viewport_scale);
 
-    float mask_left = viewport_x + padding_pixels;
-    float mask_right = viewport_x + viewport_w - padding_pixels;
-    float mask_top = viewport_y + padding_pixels;
-    float mask_bottom = viewport_y + viewport_h - padding_pixels;
-
-    mask_left = MikuPan_ClampFloat(mask_left, 0.0f, (float)render_w);
-    mask_right = MikuPan_ClampFloat(mask_right, 0.0f, (float)render_w);
-    mask_top = MikuPan_ClampFloat(mask_top, 0.0f, (float)render_h);
-    mask_bottom = MikuPan_ClampFloat(mask_bottom, 0.0f, (float)render_h);
-
-    if (mask_left > mask_right)
-    {
-        float center = (mask_left + mask_right) * 0.5f;
-        mask_left = center;
-        mask_right = center;
-    }
-
-    if (mask_top > mask_bottom)
-    {
-        float center = (mask_top + mask_bottom) * 0.5f;
-        mask_top = center;
-        mask_bottom = center;
-    }
-
-    const float left = mask_left / (float)render_w * 2.0f - 1.0f;
-    const float right = mask_right / (float)render_w * 2.0f - 1.0f;
-    const float top = 1.0f - mask_top / (float)render_h * 2.0f;
-    const float bottom = 1.0f - mask_bottom / (float)render_h * 2.0f;
+    const auto aperture = FinderClip::Opening(render_w, render_h, viewport_x, viewport_y,
+                                               viewport_w, viewport_h, padding_pixels);
+    const float left = aperture.left / (float)render_w * 2.0f - 1.0f;
+    const float right = aperture.right / (float)render_w * 2.0f - 1.0f;
+    const float top = 1.0f - aperture.top / (float)render_h * 2.0f;
+    const float bottom = 1.0f - aperture.bottom / (float)render_h * 2.0f;
     const float mask_alpha = force_solid != 0 ? 1.0f :
         MikuPan_ConvertScaleColor((u_char)MikuPan_ClampInt((int)(alpha * 128.0f / 100.0f + 0.5f), 0, 128));
 
@@ -725,6 +723,11 @@ static void MikuPan_DrawFinderViewportMask(u_char alpha, float padding_pixels, i
         // the destination or touching the scene depth. Fades keep blending.
         if (mask_alpha == 1.0f)
         {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+            MikuPan_FlushTexturedSpriteBatch();
+            MikuPan_VitaFinishFinderEffects(InformationDispCanClip(false) ? &aperture : nullptr,
+                                            render_w, render_h);
+#endif
             MikuPan_RenderOpaqueFinderMaskTriangles(vertices, vertex);
             return;
         }

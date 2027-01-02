@@ -21,6 +21,7 @@
 #include "../platform/power_cb.h"
 #include "../platform/vita_diag.h"
 #include "gxm_adaptive.h"
+#include "mikupan/finder_clip.h"
 #include "gxm_alloc.h"
 #include "gxm_spot_bounds.h"
 #include "gxm_tex_evict.h"
@@ -2130,6 +2131,40 @@ struct RenderState
     int depth_bias = 0;
 };
 static RenderState g_state;
+
+// The logic tick between IG2 and IG3 can still trigger a shot or close the
+// finder. Retain the immutable streaming-ring addresses until the actual mask.
+// Any intervening draw, clear, target change or read resolves in full first.
+struct FinderDraw
+{
+    RenderState state;
+    MikuPan_GPUUniformBlock uniforms;
+    unsigned vao, texture, mode;
+    int shader, nearest, count;
+    void *stream;
+    float color[4];
+    SceGxmTexture grain_image;
+    int grain_filter;
+};
+struct PipelineStorage
+{
+    FinderDraw pending[3];
+    unsigned count = 0;
+    bool queue = false, copy = false;
+    unsigned grain = 0, fallback = 0, cursor = 0, current = 0;
+    uint8_t *pixels = nullptr;
+    bool cdram = false;
+    uint32_t sampled[kRingSlots] = {};
+    bool busy[kRingSlots] = {};
+    unsigned fclip_hits = 0;
+};
+static PipelineStorage &g_pipeline = *new PipelineStorage{};
+static void ResolveFinder(const FinderClip::Rect *clip = nullptr);
+static inline void FlushFinder()
+{
+    if (g_pipeline.count) ResolveFinder();
+}
+
 
 static int g_viewport[4] = {0, 0, kDispW, kDispH};
 static int g_scissor[4] = {0, 0, kDispW, kDispH};
@@ -5702,6 +5737,47 @@ static void Submit()
 }
 } /* namespace dq */
 
+static constexpr size_t kGrainBytes = 128 * 128 * 4;
+
+static void ReleaseGrainRing()
+{
+    if (g_pipeline.grain)
+        g_textures[g_pipeline.grain] = {};
+    FreeUnusedGpuMem(g_pipeline.pixels, g_pipeline.cdram);
+    // Clear large caches in place, without a temporary on the Vita stack.
+    using Storage = std::remove_reference_t<decltype(g_pipeline)>;
+    g_pipeline.~Storage();
+    new (&g_pipeline) Storage{};
+}
+
+// Optional, acquired last. A single block owns all five swizzled images.
+// Only the descriptor is shared: GXM copies it when binding each draw.
+static void InitGrainRing()
+{
+    auto &p = g_pipeline;
+    p.pixels = static_cast<uint8_t *>(AllocGpuMem(kRingSlots*kGrainBytes, true, 64, &p.cdram));
+    if (!p.pixels) return;
+    p.grain = AllocTextureSlot();
+    if (p.grain)
+    {
+        auto &t = g_textures[p.grain];
+        t.width = t.height = t.stride_px = 128;
+        t.byte_stride = 512;
+        t.alloc_bytes = kGrainBytes;
+        t.repeat = t.is_swizzled = true;
+        t.is_cdram = p.cdram;
+        t.data = p.pixels;
+        if (!sceGxmTextureInitSwizzled(&t.gxm_tex, t.data, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 128, 128, 0) &&
+            !sceGxmTextureSetUAddrMode(&t.gxm_tex, SCE_GXM_TEXTURE_ADDR_REPEAT) &&
+            !sceGxmTextureSetVAddrMode(&t.gxm_tex, SCE_GXM_TEXTURE_ADDR_REPEAT) &&
+            !sceGxmTextureSetMinFilter(&t.gxm_tex, SCE_GXM_TEXTURE_FILTER_LINEAR) &&
+            !sceGxmTextureSetMagFilter(&t.gxm_tex, SCE_GXM_TEXTURE_FILTER_LINEAR))
+            return;
+        --g_live_textures;
+    }
+    ReleaseGrainRing();
+}
+
 template <typename T>
 static void ReleaseMappedBlock(SceUID &uid, T *&ptr, int (*unmap)(void *) = sceGxmUnmapMemory)
 {
@@ -5717,6 +5793,7 @@ static void ReleaseMappedBlock(SceUID &uid, T *&ptr, int (*unmap)(void *) = sceG
  * The normal shutdown path drains the GPU and releases runtime objects first. */
 static void ReleaseGxmResources()
 {
+    ReleaseGrainRing();
     if (g_white_tex_id)
         g_textures[g_white_tex_id] = TextureEntry{};
     g_white_tex_id = 0;
@@ -6055,6 +6132,7 @@ int MikuPan_GPUInit(SDL_Window *window, int vsync, int hdr_enabled,
     if (!g_white_tex_id || !g_textures[g_white_tex_id].static_rgba)
         return FailGxmInit("white fallback texture");
 
+    InitGrainRing();
     g_gxm_inited = true;
     MikuPan_DiagLogMemoryAndClocks("gxm_after_init");
     MikuPan_GxmLogHeaps("gxm_after_init");
@@ -6178,6 +6256,7 @@ void MikuPan_GPUBeginFrame(void)
         g_gpu_skin_pending = -1;
         ApplyGpuSkinningState(req);
     }
+    g_pipeline.copy = false;
     g_opaque_grid = {};
     g_trace_room_meshes = g_trace_char_meshes = 0;
     ++g_stats.frames;
@@ -6196,6 +6275,7 @@ void MikuPan_GPUBeginFrame(void)
 
 void MikuPan_GPUSetSkipDraw(int skip)
 {
+    if (skip) FlushFinder();
     if (MikuPan_TraceFrame *trace = MikuPan_TraceCurrent())
     {
         /* The engine toggles skip-draw immediately around its hidden tick. */
@@ -6440,6 +6520,7 @@ void MikuPan_GPUEndFrame(void)
 
 static int FlushRenderPassWithTrace(TraceScene *trace, const SceGxmNotification *photo)
 {
+    FlushFinder();
     if (g_skip_draw)
         return -1;
     // A clear-only texture pass must still overwrite last frame's pixels.
@@ -7887,6 +7968,39 @@ static void UploadTextureRGBA8(unsigned int id, int width, int height,
     }
 }
 
+extern "C" unsigned MikuPan_VitaGrainTexture(const unsigned *pixels)
+{
+    auto &p = g_pipeline;
+    if (!pixels) return p.current;
+    if (p.grain)
+    {
+        auto &t = g_textures[p.grain];
+        for (unsigned j = 1; j <= kRingSlots; ++j)
+        {
+            const unsigned slot = (p.cursor + j) % kRingSlots;
+            if (p.busy[slot] && g_frame_index - p.sampled[slot] < kRingSlots) continue;
+            auto *dst = p.pixels + kGrainBytes*slot;
+            if (sceGxmTextureSetData(&t.gxm_tex, dst)) break;
+            p.cursor = slot;
+            t.data = dst;
+            SwizzleRgba8Pot(reinterpret_cast<uint32_t *>(dst),
+                            reinterpret_cast<const uint8_t *>(pixels), 512, 128, 128);
+            MarkTextureWritten(p.grain);
+            InvalidateGxmTextureCacheId(p.grain);
+            ++g_stats.texture_uploads;
+            ++g_perf.texture_uploads;
+            if (g_trace_mark_scenes) MikuPan_TraceUpload(1, kGrainBytes);
+            return p.current = p.grain;
+        }
+    }
+    FlushFinder();
+    if (!p.fallback)
+        p.fallback = MikuPan_GPUCreateTextureRGBA8(128, 128, pixels, 512, 1, 0);
+    else
+        UploadTextureRGBA8(p.fallback, 128, 128, pixels, 512, false);
+    return p.current = p.fallback;
+}
+
 void MikuPan_GPUUploadTextureRGBA8(unsigned int id, int width, int height,
                                    const void *pixels, int pitch)
 {
@@ -8675,6 +8789,7 @@ extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst,
         return 0;
     }
     ++g_stats.copy_tex_calls;
+    g_pipeline.copy = true;
     ++g_perf.copy_reasons[g_copy_reason];
     g_copy_reason = 0;
     g_last_copy = {src, dst, w, h, g_textures[src].write_serial, g_textures[dst].write_serial};
@@ -8685,6 +8800,8 @@ extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst,
 
 bool MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_texture_id, int width, int height)
 {
+    FlushFinder();
+    g_pipeline.copy = true;
     ScopedCapture capture;
     const int copy_reason = g_copy_reason;
     g_copy_reason = 0;
@@ -8912,6 +9029,7 @@ void MikuPan_GPUSetFillLine(int enabled)
 
 void MikuPan_GPUSetViewport(int x, int y, int w, int h)
 {
+    FlushFinder();
     g_viewport[0] = x;
     g_viewport[1] = y;
     g_viewport[2] = w;
@@ -8921,6 +9039,7 @@ void MikuPan_GPUSetViewport(int x, int y, int w, int h)
 
 void MikuPan_GPUSetScissor(int x, int y, int w, int h)
 {
+    FlushFinder();
     g_scissor[0] = x;
     g_scissor[1] = y;
     g_scissor[2] = w;
@@ -8937,6 +9056,7 @@ void MikuPan_GPUDisableScissor(void)
 
 void MikuPan_GPUClearDepth(void)
 {
+    FlushFinder();
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
     if (g_grid_readonly_depth || g_scene_depthless)
     {
@@ -9092,6 +9212,7 @@ static GxmFsId DrawArraysInternal(unsigned int gl_mode, int first, int count,
         return FS_COUNT;
     if (g_skip_draw)
         return FS_COUNT;
+    FlushFinder();
     ++g_stats.draw_arrays_calls;
     g_stats.total_vertices += (uint64_t)count;
 
@@ -9325,8 +9446,117 @@ static bool TryPhotoNegativeWindow(unsigned int mode, int first, int count)
     return ok;
 }
 
+extern "C" void MikuPan_VitaQueueFinderEffects(bool enable)
+{
+    g_pipeline.queue = enable && !g_pipeline.copy;
+}
+
+static bool CanQueueFinder()
+{
+    if (!g_pipeline.queue || g_pipeline.copy || g_pipeline.count >= 3 ||
+        !g_bound_vao || g_bound_vao >= kMaxVaos) return false;
+    const auto &v = g_vaos[g_bound_vao];
+    const unsigned id = v.buffers[0];
+    // Both formats occupy 48 floats (four textured or six solid vertices).
+    return v.used && v.num_buffers == 1 && id && id < kMaxBuffers &&
+           g_buffers[id].used && g_buffers[id].is_streaming &&
+           g_buffers[id].size == 48 * sizeof(float) && g_buffer_data[id] &&
+           g_in_scene && !g_skip_draw && !g_pending_clear_color && !g_pending_clear_depth &&
+           g_target == MIKUPAN_GPU_TARGET_SCENE && g_target_color_id == g_scene_color_id &&
+           !g_scissor_enabled && !g_viewport[0] && !g_viewport[1] &&
+           g_viewport[2] == g_logical_scene_w && g_viewport[3] == g_logical_scene_h &&
+           g_shader_override < 0 && !g_state.depth_write;
+}
+
+static void QueueFinder(unsigned mode, int count, const float *color)
+{
+    auto &d = g_pipeline.pending[g_pipeline.count++];
+    d = {g_state, g_uniforms, g_bound_vao, g_bound_tex[0], mode, g_current_shader,
+         g_sampler_nearest_override, count, g_buffer_data[g_vaos[g_bound_vao].buffers[0]], {}, {}, -1};
+    if (color) memcpy(d.color, color, sizeof(d.color));
+    else
+    {
+        // The second layer can retarget the shared descriptor before the
+        // mask arrives. Its predecessor still owns its sampled ring slot.
+        const auto &t = g_textures[d.texture];
+        d.grain_image = t.gxm_tex;
+        d.grain_filter = t.last_nearest;
+    }
+    MarkTextureWritten(g_scene_color_id); // invalidate cached screen copies immediately
+}
+
+static void ResolveFinder(const FinderClip::Rect *clip)
+{
+    auto &p = g_pipeline;
+    const unsigned count = p.count;
+    p.count = 0;
+    const auto state = g_state;
+    const auto uniforms = g_uniforms;
+    const unsigned vao = g_bound_vao, tex = g_bound_tex[0];
+    const int shader = g_current_shader, nearest = g_sampler_nearest_override, override_id = g_shader_override;
+    g_shader_override = -1;
+    for (unsigned j = 0; j < count; ++j)
+    {
+        auto &d = p.pending[j];
+        g_state = d.state;
+        g_dc.raster_has_depth = -1;
+        g_uniforms = d.uniforms;
+        g_bound_vao = d.vao;
+        g_bound_tex[0] = d.texture;
+        g_current_shader = d.shader;
+        g_sampler_nearest_override = d.nearest;
+        auto &stream = g_buffer_data[g_vaos[d.vao].buffers[0]];
+        void *saved = stream;
+        stream = d.stream;
+        auto swap_image = [&] {
+            if (d.count != 4) return;
+            auto &t = g_textures[d.texture];
+            std::swap(t.gxm_tex, d.grain_image);
+            std::swap(t.last_nearest, d.grain_filter);
+            InvalidateGxmTextureCacheId(d.texture);
+        };
+        swap_image();
+        if (clip)
+            sceGxmSetRegionClip(g_ctx, SCE_GXM_REGION_CLIP_OUTSIDE,
+                                clip->left, clip->top, clip->right, clip->bottom);
+        if (DrawArraysInternal(d.mode, 0, d.count, d.count == 6 ? d.color : nullptr) == FS_COUNT)
+            g_pass_failed = true;
+        else if (clip && g_trace_mark_scenes) ++p.fclip_hits;
+        if (clip) ApplyViewportAndClip();
+        swap_image();
+        stream = saved;
+    }
+    g_state = state;
+    g_dc.raster_has_depth = -1;
+    g_uniforms = uniforms;
+    g_bound_vao = vao;
+    g_bound_tex[0] = tex;
+    g_current_shader = shader;
+    g_shader_override = override_id;
+    g_sampler_nearest_override = nearest;
+}
+
+extern "C" void MikuPan_VitaFinishFinderEffects(const FinderClip::Aperture *a, int w, int h)
+{
+    if (!g_pipeline.count) return;
+    if (a && w == g_logical_scene_w && h == g_logical_scene_h && !g_pipeline.copy &&
+        !g_scissor_enabled && g_shader_override < 0)
+    {
+        const auto rect = FinderClip::Tiles(*a,w,h,g_scene_w,g_scene_h);
+        ResolveFinder(&rect);
+    }
+    else FlushFinder();
+}
+
 void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
 {
+    if (count == 4 && !first && g_pipeline.grain && g_bound_tex[0] == g_pipeline.grain)
+    {
+        g_pipeline.sampled[g_pipeline.cursor] = g_frame_index;
+        g_pipeline.busy[g_pipeline.cursor] = true;
+        if (CanQueueFinder())
+            return QueueFinder(gl_mode, count, nullptr);
+    }
     if (g_uniforms.uFlags2[1] && g_current_shader == POSTPROCESS_SHADER &&
         TryPhotoNegativeWindow(gl_mode, first, count))
         return;
@@ -9336,12 +9566,16 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
 
 extern "C" void MikuPan_VitaGpuDrawSolidTriangles(const float *rgba, int count)
 {
+    if (count == 6 && g_current_shader == UNTEXTURED_COLOURED_SPRITE_SHADER &&
+        g_state.blend_mode_low == MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD && CanQueueFinder())
+        return QueueFinder(GL_TRIANGLES, count, rgba);
     if (DrawArraysInternal(GL_TRIANGLES, 0, count, rgba) == FS_COUNT && count > 0)
         g_pass_failed = true;
 }
 
 void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_index_type, const void *indices)
 {
+    FlushFinder();
     if (count <= 0)
         return;
     if (g_skip_draw)

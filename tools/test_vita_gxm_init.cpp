@@ -270,8 +270,14 @@ static struct {
 } g_grid_indices;
 static unsigned g_live_textures, g_next_proactive_evict_frame, g_white_tex_id;
 static struct MovieYuvRing {} g_movie_yuv_ring;
-constexpr unsigned kMaxTextures = 2;
-static struct TextureEntry { bool used, static_rgba; SceGxmRenderTarget *rt; } g_textures[kMaxTextures];
+constexpr unsigned kMaxTextures = 3;
+static struct TextureEntry {
+    bool used, static_rgba;
+    SceGxmRenderTarget *rt;
+    int width=0, height=0, stride_px=0, byte_stride=0, alloc_bytes=0, gxm_tex=0;
+    bool repeat=false, is_swizzled=false, is_cdram=false;
+    void *data=nullptr;
+} g_textures[kMaxTextures];
 static unsigned MikuPan_GPUCreateTextureRGBA8(int, int, const void *, int, int, int)
 {
     if (refuse("white")) return 0;
@@ -298,10 +304,31 @@ static void sceGxmShaderPatcherReleaseFragmentProgram(SceGxmShaderPatcher *, voi
 static void sceGxmShaderPatcherReleaseVertexProgram(SceGxmShaderPatcher *, void *) {}
 static void sceGxmShaderPatcherUnregisterProgram(SceGxmShaderPatcher *, void *) {}
 
+static struct { unsigned grain; uint8_t *pixels; bool cdram; } g_pipeline;
+constexpr int SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR=1, SCE_GXM_TEXTURE_ADDR_REPEAT=2,
+              SCE_GXM_TEXTURE_FILTER_LINEAR=3;
+static unsigned AllocTextureSlot() {
+    if (refuse("grain.slot")) return 0;
+    ++g_live_textures;
+    g_textures[2].used=true;
+    return 2;
+}
+static void *AllocGpuMem(size_t n, bool, size_t, bool *cdram) {
+    check(n==5*65536,"grain ring size");
+    *cdram=true;
+    return refuse("grain.alloc") ? nullptr : std::malloc(n);
+}
+static void FreeUnusedGpuMem(void *p, bool) { std::free(p); }
+static int sceGxmTextureInitSwizzled(int*,void*,int,int,int,int) { return refuse("grain.init"); }
+static int sceGxmTextureSetUAddrMode(int*,int) { return refuse("grain.u"); }
+static int sceGxmTextureSetVAddrMode(int*,int) { return refuse("grain.v"); }
+static int sceGxmTextureSetMinFilter(int*,int) { return refuse("grain.min"); }
+static int sceGxmTextureSetMagFilter(int*,int) { return refuse("grain.mag"); }
 #include "startup.inc"
 
 static void clean()
 {
+    check(!g_pipeline.pixels && !g_pipeline.grain && !g_textures[2].used, "stale grain");
     check(live.empty() && blocks.empty() && !host && !queries, "startup leaked resources");
     check(g_front_idx == 0 && g_back_idx == 1 && !g_frame_index && !g_frame_draw_start &&
           !g_window_sync_used_this_frame && !dq::g_armed, "stale frame state");
@@ -409,6 +436,8 @@ int main()
     }
     for (auto stage : {"queries", "visibility", "notification0", "bind", "notification1"})
         exercise(stage, true);
-    check(test::scenarios == 88, "unexpected scenario count");
+    for (auto stage : {"grain.alloc", "grain.slot", "grain.init", "grain.u", "grain.v", "grain.min", "grain.mag"})
+        exercise(stage, true);
+    check(test::scenarios == 95, "unexpected scenario count");
     std::printf("%d startup scenarios passed\n", test::scenarios);
 }

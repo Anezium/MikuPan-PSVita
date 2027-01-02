@@ -45,6 +45,11 @@ MIKUPAN_NAMESPACE_END
 MIKUPAN_NAMESPACE_BEGIN
 
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+bool InformationDispCanClip(bool deform);
+extern "C" void MikuPan_VitaQueueFinderEffects(bool enable);
+#endif
+
 static int tmp_effect_off = 0;
 static void *r23_e1 = 0;
 static void *r23_e2 = 0;
@@ -2355,6 +2360,19 @@ void EffectControl(int no)
             RunFocus(&ecm[EF_FOCUS]);
 
             IG2_TIME(ig2.mark(Ig2Timers::Contrast));
+#ifdef MIKUPAN_USE_GXM_BACKEND
+            if (plyr_wrk.mode == PMODE_FINDER && !mikupan_hidden_game_tick)
+            {
+                bool deform = false;
+                for (int j = 0; j < 48; ++j)
+                {
+                    const int id = ecm[j].dat.uc8[0];
+                    deform |= id == EF_PDEFORM || id == EF_DEFORM || id == EF_ENEIN ||
+                              id == EF_ENEFIRE || id == EF_ENEOUT;
+                }
+                MikuPan_VitaQueueFinderEffects(InformationDispCanClip(deform));
+            }
+#endif
             if (ecm[EF_DITHER].dat.uc8[0] == EF_DITHER)
             {
                 SetDither3(&ecm[EF_DITHER]);
@@ -2376,6 +2394,9 @@ void EffectControl(int no)
                 SetContrast2(&ecm[EF_NCONTRAST2]);
             }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+            MikuPan_VitaQueueFinderEffects(false);
+#endif
             tes_p11();
             SetRoomDirecPazzEne();
             IG2_TIME(ig2.finish());

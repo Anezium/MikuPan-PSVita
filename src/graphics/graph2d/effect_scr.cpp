@@ -1,5 +1,6 @@
 #include "mikupan/mikupan_region.h"
 #include "common.h"
+#include <type_traits>
 #include "typedefs.h"
 #include "enums.h"
 #include "effect_scr.h"
@@ -3733,43 +3734,54 @@ static void EffectScrCombineGrain(u_int *out, const int weight[3], int sign)
         for (u_int i = 1; i < 256; ++i)
             per_alpha[i] = (255u << 16) / (64u * i);
 
-    for (int y = 0; y < 128; ++y)
-    {
-        for (int half = 0; half < 128; half += 64)
+    // Specialize outside the row loops. All products deliberately wrap at
+    // 32 bits, including the first pair at extreme noise settings.
+    auto combine = [&](auto direction) {
+        constexpr int sign = decltype(direction)::value;
+        for (int y = 0; y < 128; ++y)
         {
-            const int here = y * 128 + half;
-            const int across = y * 128 + (half ^ 64);
-            const int below = ((y + 64) & 127) * 128 + half;
-            const u_char *a0 = &grain_alpha[here], *a1 = &grain_alpha[across], *a2 = &grain_alpha[below];
-            const u_char *g0 = &grain_grey[here], *g1 = &grain_grey[across], *g2 = &grain_grey[below];
-            u_int alpha[64], colour[64];
+            for (int half = 0; half < 128; half += 64)
+            {
+                const int here = y * 128 + half;
+                const int across = y * 128 + (half ^ 64);
+                const int below = ((y + 64) & 127) * 128 + half;
+                const u_char *a0 = &grain_alpha[here], *a1 = &grain_alpha[across], *a2 = &grain_alpha[below];
+                const u_char *g0 = &grain_grey[here], *g1 = &grain_grey[across], *g2 = &grain_grey[below];
+                u_int alpha[64], colour[64];
 
-            for (int x = 0; x < 64; ++x)
-            {
-                const u_int l0 = a0[x] * weight[0], l1 = a1[x] * weight[1], l2 = a2[x] * weight[2];
-                const u_int m0 = One + sign * (int)l0;
-                const u_int m1 = One + sign * (int)l1;
-                const u_int m2 = One + sign * (int)l2;
-                // Twice Cd is already the most a layer can do. Limiting the
-                // intermediates keeps every product within 32 bits.
-                const u_int first = (m0 * m1) >> 14;
-                const u_int product = ((first < 2 * One ? first : 2 * One) * m2) >> 14;
-                const u_int total = sign > 0 ? product - One : sign < 0 ? One - product : l0 + l1 + l2;
-                u_int c = (l0 * g0[x]) >> 8;
-                c = ((c * m1) >> 14) + ((l1 * g1[x]) >> 8);
-                c = c < 65535 ? c : 65535;
-                c = ((c * m2) >> 14) + ((l2 * g2[x]) >> 8);
-                const u_int scaled = (total * 255 + One / 2) >> 14;
-                alpha[x] = scaled < 255 ? scaled : 255;
-                colour[x] = c;
-            }
-            for (int x = 0; x < 64; ++x)
-            {
-                const u_int grey = (colour[x] * per_alpha[alpha[x]]) >> 16;
-                out[here + x] = (alpha[x] << 24) | ((grey < 255 ? grey : 255) * 0x010101u);
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC ivdep
+#endif
+                for (int x = 0; x < 64; ++x)
+                {
+                    const u_int l0 = a0[x] * weight[0], l1 = a1[x] * weight[1], l2 = a2[x] * weight[2];
+                    const u_int m0 = One + sign * (int)l0;
+                    const u_int m1 = One + sign * (int)l1;
+                    const u_int m2 = One + sign * (int)l2;
+                    // Twice Cd is already the most a layer can do. Limiting the
+                    // intermediates keeps every product within 32 bits.
+                    const u_int first = (m0 * m1) >> 14;
+                    const u_int product = ((first < 2 * One ? first : 2 * One) * m2) >> 14;
+                    const u_int total = sign > 0 ? product - One : sign < 0 ? One - product : l0 + l1 + l2;
+                    u_int c = (l0 * g0[x]) >> 8;
+                    c = ((c * m1) >> 14) + ((l1 * g1[x]) >> 8);
+                    c = c < 65535 ? c : 65535;
+                    c = ((c * m2) >> 14) + ((l2 * g2[x]) >> 8);
+                    const u_int scaled = (total * 255 + One / 2) >> 14;
+                    alpha[x] = scaled < 255 ? scaled : 255;
+                    colour[x] = c;
+                }
+                for (int x = 0; x < 64; ++x)
+                {
+                    const u_int grey = (colour[x] * per_alpha[alpha[x]]) >> 16;
+                    out[here + x] = (alpha[x] << 24) | ((grey < 255 ? grey : 255) * 0x010101u);
+                }
             }
         }
-    }
+    };
+    if (sign == 0) combine(std::integral_constant<int, 0>{});
+    else if (sign == 1) combine(std::integral_constant<int, 1>{});
+    else combine(std::integral_constant<int, -1>{});
 }
 
 static void EffectScrGrainQuad(float (&vertices)[4][12], const sceGsTex0 *tex,
@@ -3807,6 +3819,9 @@ static void EffectScrGrainQuad(float (&vertices)[4][12], const sceGsTex0 *tex,
     }
 }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+extern "C" unsigned int MikuPan_VitaGrainTexture(const unsigned int *pixels);
+#endif
 static bool EffectScrDrawGrain(SPRITE_DATA &sd, u_long blend, float cx, float cy,
                                float phase, float alp)
 {
@@ -3816,7 +3831,11 @@ static bool EffectScrDrawGrain(SPRITE_DATA &sd, u_long blend, float cx, float cy
         return true;
 
     alignas(16) static u_int pixels[128 * 128];
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    unsigned int texture = MikuPan_VitaGrainTexture(nullptr);
+#else
     static unsigned int texture;
+#endif
     static int drawn[4];
 
     int sign;
@@ -3842,10 +3861,14 @@ static bool EffectScrDrawGrain(SPRITE_DATA &sd, u_long blend, float cx, float cy
     if (!texture || grain_changed || memcmp(weight, drawn, sizeof(drawn)) != 0)
     {
         EffectScrCombineGrain(pixels, weight, sign);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        texture = MikuPan_VitaGrainTexture(pixels);
+#else
         if (texture)
             MikuPan_GPUUploadTextureRGBA8(texture, 128, 128, pixels, 128 * 4);
         else
             texture = MikuPan_GPUCreateTextureRGBA8(128, 128, pixels, 128 * 4, 1, 0);
+#endif
         if (!texture)
             return false;
         memcpy(drawn, weight, sizeof(drawn));

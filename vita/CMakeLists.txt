@@ -369,13 +369,13 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
     target_compile_options(${ENGINE_LIB} PRIVATE
         -fsigned-char
         -O2 -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks
-        -fno-fast-math -fno-trapping-math
+        -fno-fast-math -ffp-contract=off -fno-trapping-math
         -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
         -Wno-unused-parameter -Wno-sign-compare
     )
 else()
     target_compile_options(${ENGINE_LIB} PRIVATE
-        -O1 -g -fno-strict-aliasing -fwrapv -fno-fast-math -fno-trapping-math
+        -O1 -g -fno-strict-aliasing -fwrapv -fno-fast-math -ffp-contract=off -fno-trapping-math
         -Wno-unused-parameter -Wno-sign-compare
     )
 endif()
@@ -447,7 +447,7 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
     # btl_mode.h, ...) that share the engine's plain-`char` ABI assumptions.
     target_compile_options(${HOST_EXEC_NAME} PRIVATE
         -fsigned-char
-        -O2 -fno-strict-aliasing -fwrapv -fno-fast-math -fno-trapping-math
+        -O2 -fno-strict-aliasing -fwrapv -fno-fast-math -ffp-contract=off -fno-trapping-math
         -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
     )
 endif()
@@ -555,7 +555,7 @@ if(MIKUPAN_PLATFORM STREQUAL "vita")
                 -flto=5 -ffat-lto-objects)
             target_link_options(${HOST_EXEC_NAME} PRIVATE
                 -flto=5 -O2 -fsigned-char -fno-strict-aliasing -fwrapv
-                -fno-delete-null-pointer-checks -fno-fast-math -fno-trapping-math
+                -fno-delete-null-pointer-checks -fno-fast-math -ffp-contract=off -fno-trapping-math
                 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard)
         endif()
     endif()

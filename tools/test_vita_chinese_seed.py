@@ -69,7 +69,7 @@ class ChineseTransitionTests(unittest.TestCase):
                  f"-DVITA_VERSION={version}", f"-DMIKUPAN_VITA_CN_SEED:FILEPATH={path}",
                  "-P", module], cwd=self.work, text=True, capture_output=True)
 
-        for version in ("02.31", "02.40", "02.41", "03.00"):
+        for version in ("02.31", "02.40", "02.41", "02.50", "03.00"):
             result = configure("EU", version, self.work / PACK)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Temporary Chinese text delivery has ended", result.stderr)

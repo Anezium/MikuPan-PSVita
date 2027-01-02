@@ -511,7 +511,7 @@ static struct {
     struct { bool cleared; } finder;
 ''' + temporal + r'''
 } g_pipeline;
-static bool PipelineMarkers() { return false; }
+static bool PipelineMarkers() { return true; }
 static void FlushHallBase();
 static void FlushFinder() { if (g_pipeline.hall.current) FlushHallBase(); }
 using TraceScene = int;
@@ -605,7 +605,11 @@ enum { VS_SPRITE, UV4_COLOUR4_POSITION4, FS_POSTPROCESS_FAST, SCE_GXM_COLOR_MASK
 static int indices[6], *g_clear_quad_idx = indices, g_scissor_enabled, invalidations[kMaxTextures];
 static void InvalidateGxmTextureCacheId(unsigned id) { ++invalidations[id]; }
 static int *GetOrCreateVertexProgram(int,int) { return &g_ctx; }
-static int *GetOrCreateFragmentProgram(int,int,int,int,int,bool) { return &g_ctx; }
+static unsigned pairPrograms;
+static int *GetOrCreateFragmentProgram(int fs,int,int,int,int,bool) {
+    if (fs==FS_HALL_BLUR_PAIR) ++pairPrograms;
+    return &g_ctx;
+}
 static void *AllocRing(size_t bytes,int align) {
     alignas(16) static float quad[4][12];
     assert(bytes == sizeof(quad) && align == 16);
@@ -786,7 +790,7 @@ static void consumePair(bool copied, int failure=0)
         v[0]=j==1 || j==4 || j==5;
         v[1]=j==2 || j==3 || j==5;
         v[4]=v[5]=v[6]=v[11]=1;
-        v[7]=failure==1 || failure==3 ? .5f : 1.f;
+        v[7]=failure==1 || failure==3 ? .004f : 57.f/128;
         v[8]=2*v[0]-1; v[9]=1-2*v[1];
     }
     fault=failure==2 ? Draw : None;
@@ -798,6 +802,69 @@ static void consumePair(bool copied, int failure=0)
     assert(g_pipeline.copy==copied && g_pipeline.history_failed==(failure>=2));
     assert(!TryHall(GL_TRIANGLES,0,6));
     g_state.depth_test=true;
+}
+static void prologue(unsigned mode, unsigned mask)
+{
+    static int surfaces[8];
+    g_pipeline={};
+    MikuPan_VitaFinderSkipMask=mask;
+    g_seq_indices=indices;
+    const int before=g_perf.scenes_begun;
+    const unsigned programs=pairPrograms;
+    start();
+    for (int j=1;j<8;++j) {
+        g_textures[j].data=surfaces+j;
+        g_textures[j].alloc_bytes=sizeof(int);
+        MarkTextureWritten(j);
+    }
+    MikuPan_VitaBlurIntent(7,5,&trace,2,9);
+    MikuPan_VitaBlurMirrorEnter();
+    MikuPan_GPUSetMirrorTarget(3,4,1);
+    geometry();
+    MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE,0);
+    MikuPan_VitaBlurMirrorReturn(3,1);
+    const bool mirror=!(mask & 0x400);
+    assert(g_pipeline.temporal.borrowed==(mirror ? 7u : 0u));
+    geometry();
+    tile_z=73;
+    const bool direct=mirror && !(mode && (mask & 0x800));
+    if (mode) {
+        const auto plan=PlanGrid(6,mode,6);
+        assert(bool(plan.mode)==direct);
+        // S3 writes D. Only the subsequent S4 draw into B may become history.
+        MikuPan_GPUSetScreenCopyTarget(6,960,544,0);
+        geometry();
+        MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE,0);
+        g_pipeline.copy=true;
+        GridCopied(plan,true);
+        g_bound_tex[0]=6;
+        g_state={true,false,GL_LEQUAL};
+        g_current_shader=HEAT_HAZE_SHADER;
+        assert(BeginActiveScene());
+        FinishGridDraw(DrawGxm(0,0,indices,6),mode,6,true);
+    }
+    assert(MikuPan_VitaBlurCanPublish(true));
+    assert(MikuPan_VitaCaptureBlur(7)==direct);
+    const bool paired=direct && !(mask & 0x200);
+    if (paired) consumePair(mode!=0);
+    else {
+        assert(!g_pipeline.hall.current && !g_pipeline.pair.current.id);
+        assert(!TryHall(GL_TRIANGLES,0,6));
+    }
+    assert(pairPrograms-programs==unsigned(paired) && g_pipeline.hblur_hits==unsigned(paired));
+    assert(g_pipeline.direct==unsigned(direct) && !g_pipeline.fallback_blur);
+    assert(g_pipeline.copy==bool(mode) && !g_pipeline.grid.mode && !g_pipeline.history_failed);
+    if (direct) {
+        dq::Submit();
+        assert(dq::observed==73);
+        MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_WINDOW,0);
+        assert(BeginActiveScene());
+        assert(g_perf.scenes_begun-before==(mode ? 6 : 4));
+        printf("Prologue 57/128 grid=%u mask=%#x pair_hit=%u fallback=%u scenes=%d\n",
+               mode,mask,g_pipeline.hblur_hits,g_pipeline.fallback_blur,g_perf.scenes_begun-before);
+    }
+    MikuPan_GPUFlushRenderPass();
+    MikuPan_VitaFinderSkipMask=0;
 }
 static void gridHistory()
 {
@@ -816,7 +883,8 @@ static void gridHistory()
         tile_z=42;
         if (reason>=2 && reason<=4) g_textures[6].data=surfaces+(reason==2?7:reason==3?1:5);
         if (reason==5) g_texture_write_serial=UINT32_MAX;
-        MikuPan_VitaFinderSkipMask=reason==6 ? 2048 : 0;
+        // A standalone grid remains eligible when mirror history is disabled.
+        MikuPan_VitaFinderSkipMask=reason==6 ? 0x800 : reason==1 ? 0x400 : 0;
         unsigned mode=reason==1 ? 2 : reason==7 ? 7 : 6;
         auto plan=PlanGrid(6,mode,6);
         assert(bool(plan.mode)==(reason<=1 || reason>7));
@@ -1136,6 +1204,9 @@ int main()
     MikuPan_GPUFlushRenderPass();
     assert(!g_pipeline.temporal_readonly);
     captureFailures();
+    for (unsigned mode : {0u,2u,6u})
+        for (unsigned mask : {0u,0x200u,0x400u,0x800u})
+            prologue(mode,mask);
     mirrorHistory();
     gridHistory();
 }

@@ -562,32 +562,44 @@ struct Pipeline {
     bool queue=false,copy=false;
 } g_pipeline;
 uint32_t g_frame_index=41;
-Temporal::Surface BlurSurface(unsigned id) { return {id,id*64u,64,id}; }
+enum Case {
+    HallOnly, Skip, Cropped, WrongMode, NoRing, NoSampler, DrawError, UnreceiptedCopy,
+    SameTexture, ZeroCorner, BadUV, Full, Prologue, StalePrevious, ReplacedCurrent,
+    WrongFrame, WrongCopy, Threshold, AboveOne, NotFinite, OffCentre, AboveThreshold,
+    BelowOne, Zero, Tinted, BadW, MixedWeights, Alias, StaleCurrent, ReplacedPrevious
+};
+Case scenario;
+Temporal::Surface BlurSurface(unsigned id) {
+    return {id,scenario==Alias ? 128u : id*64u,64,id};
+}
 void ApplyViewportAndClip() {}
 void *g_buffer_data[2];
 float ring[48];
-int failure;
-void *AllocRing(unsigned,int) { return failure==4 ? nullptr : ring; }
+void *AllocRing(unsigned,int) { return scenario==NoRing ? nullptr : ring; }
 void CopyToGpuMemory(void *d,void *s,unsigned n) { memcpy(d,s,n); }
-int *GetOrCreateFragmentProgram(int,int,int blend,int,int,bool) { assert(!blend); return &g_ctx; }
+int *GetOrCreateFragmentProgram(int fs,int,int blend,int,int,bool) {
+    assert(fs==FS_HALL_BLUR_PAIR && !blend);
+    return &g_ctx;
+}
 bool BindSamplerSlot(unsigned slot,unsigned id,bool point) {
     assert(id==slot+2 && point==(slot!=1) && !g_sampler_nearest_override);
-    return failure!=5;
+    return scenario!=NoSampler;
 }
 int sceGxmSetVertexStream(int,int,void*) { return 0; }
 void sceGxmSetVertexProgram(int,int*) {}
 void sceGxmSetFragmentProgram(int,int*) {}
-int DrawGxm(int,int,int,int count) { assert(count==4); return failure==6; }
+int DrawGxm(int,int,int,int count) { assert(count==4); return scenario==DrawError; }
 void InvalidateDrawCache() {}
 void MarkTextureWritten(unsigned) {}
 bool PipelineMarkers() { return true; }
 #include "hall_draw.inc"
 void test() {
-    for (failure=0;failure<=16;++failure) {
+    for (bool copied : {false,true}) for (int i=copied ? Full : HallOnly; i<=ReplacedPrevious; ++i) {
+        scenario=Case(i);
         g_pipeline=Pipeline{};
-        MikuPan_VitaFinderSkipMask=failure==1 ? MIKUPAN_HALL_SKIP_BLURPAIR : 0;
+        MikuPan_VitaFinderSkipMask=scenario==Skip ? MIKUPAN_HALL_SKIP_BLURPAIR : 0;
         const bool deferred=DeferHallBase(2,&g_ctx,&g_ctx,ring);
-        assert(deferred==(failure!=1));
+        assert(deferred==(scenario!=Skip));
         float prev[72]={};
         for (int j=0;j<6;j++) {
             const int c=std::array{0,1,2,2,1,3}[j];
@@ -597,35 +609,50 @@ void test() {
             p[7]=57.f/128;
             p[8]=c&1 ? 1.003f : -1.001f; p[9]=c&2 ? -1.004f : 1.002f;
         }
-        g_bound_tex[0]=failure==8 ? 2 : 3; g_buffer_data[1]=prev;
+        g_bound_tex[0]=scenario==SameTexture ? 2 : 3; g_buffer_data[1]=prev;
         g_vaos[1].pipeline_type=UV4_COLOUR4_POSITION4; g_buffers[1].size=288;
         g_state.blend_mode_low=MIKUPAN_GPU_BLEND_NORMAL; g_current_shader=HEAT_HAZE_SHADER;
-        g_uniforms.uFlags2[3]=failure==3 ? 4 : 5;
-        if (failure==2) prev[8]=0;
-        if (failure==7) g_pipeline.copy=true;
-        if (failure==9) prev[7]=0;
-        if (failure==10) prev[12]=.99f;
-        if (failure>=11) {
-            g_pipeline.copy=true;
-            g_pipeline.pair={BlurSurface(2),BlurSurface(3),g_frame_index,true};
+        g_uniforms.uFlags2[3]=scenario==WrongMode ? 4 : 5;
+        if (scenario==Cropped) prev[8]=0;
+        if (scenario==UnreceiptedCopy) g_pipeline.copy=true;
+        if (scenario==ZeroCorner) prev[7]=0;
+        if (scenario==BadUV) prev[12]=.99f;
+        if (scenario>=Full) {
+            g_pipeline.copy=copied;
+            g_pipeline.pair={BlurSurface(2),BlurSurface(3),g_frame_index,copied};
             for (int j=0;j<6;++j) {
                 auto p=prev+j*12;
                 p[8]=p[0] ? 1 : -1; p[9]=p[1] ? -1 : 1;
-                if (failure!=12) p[7]=1;
+                if (scenario==Full) p[7]=1;
+                if (scenario==Threshold) p[7]=.004f;
+                if (scenario==AboveOne) p[7]=std::nextafter(1.f,2.f);
+                if (scenario==NotFinite) p[7]=NAN;
+                if (scenario==OffCentre && !p[0]) p[8]=-1.001f; // Hall coverage, off centre
+                if (scenario==AboveThreshold) p[7]=std::nextafter(.004f,1.f);
+                if (scenario==BelowOne) p[7]=std::nextafter(1.f,0.f);
+                if (scenario==Zero) p[7]=0;
             }
-            if (failure==13) ++g_pipeline.pair.previous.serial;
-            if (failure==14) ++g_pipeline.pair.current.address;
-            if (failure==15) ++g_pipeline.pair.frame;
-            if (failure==16) g_pipeline.pair.copied=false;
+            if (scenario==StalePrevious) ++g_pipeline.pair.previous.serial;
+            if (scenario==ReplacedCurrent) ++g_pipeline.pair.current.address;
+            if (scenario==WrongFrame) ++g_pipeline.pair.frame;
+            if (scenario==WrongCopy) g_pipeline.pair.copied=!copied;
+            if (scenario==Tinted) prev[5]=.99f;
+            if (scenario==BadW) prev[71]=.99f;
+            if (scenario==MixedWeights) prev[7]=.5f;
+            if (scenario==StaleCurrent) ++g_pipeline.pair.current.serial;
+            if (scenario==ReplacedPrevious) ++g_pipeline.pair.previous.address;
         }
-        const bool hit=!failure || failure==11;
+        const bool hit=scenario==HallOnly || scenario==Full || scenario==Prologue
+                       || scenario==AboveThreshold || scenario==BelowOne;
         assert(TryHall(GL_TRIANGLES,0,6)==hit);
         assert(!g_pipeline.count && g_pipeline.hblur_hits==hit);
         if (!hit) {
             assert(g_pipeline.hall.current==(deferred ? 2u : 0u));
             continue;
         }
-        assert(!g_pipeline.hall.current && "blur pair must complete before contrast/grain");
+        assert(!g_pipeline.hall.current && !g_pipeline.pair.current.id);
+        assert(g_pipeline.copy==(scenario>=Full && copied));
+        assert(!TryHall(GL_TRIANGLES,0,6) && g_pipeline.hblur_hits==1);
         for (int j=0;j<4;++j) {
             const float *p=prev+(j==3 ? 5 : j)*12, *d=ring+j*12;
             assert(d[2]==p[0] && d[3]==p[1] && d[7]==p[7] && d[8]==p[8] && d[9]==p[9]);
@@ -867,36 +894,34 @@ static float lerp(float a,float b,float t) { return a+(b-a)*t; }
 #include "hall.inc"
 static void hall()
 {
-    int worst=0;
-    unsigned exact=0;
-    for (int i=1;i<=128;++i) {
+    int worst=0, full=0, prologue=0;
+    for (int i=0;i<=128;++i) {
         const float t=i/128.f;
-        bool equal=true;
+        int maximum=0;
         for (int a=0;a<256;++a) for (int b=0;b<256;++b) {
             // Centre sample of the reference RGBA8 copy followed by blend.
             const int copied=std::lround(255*(a/255.f));
             assert(copied==a);
-            auto pack=[](float x){ return std::lround(255*float((_Float16)x)); };
-            if (pack(blurRGB(a/255.f,b/255.f,t))!=((128-i)*copied+i*b+64)/128 ||
-                pack(blurAlpha(a/255.f,t))!=((128-i)*copied+i*255+64)/128)
-                equal=false;
+            const int rgb=((128-i)*copied+i*b+64)/128;
+            const int alpha=((128-i)*copied+i*255+64)/128;
+            auto check=[&](float value,int reference) {
+                // Check both the Cg result and the final GXP pack.f16.
+                for (float sample : {value,float((_Float16)value)}) {
+                    const int delta=std::abs(int(std::lround(255*sample))-reference);
+                    if (delta>maximum) maximum=delta;
+                }
+            };
+            check(blurRGB(a/255.f,b/255.f,t),rgb);
+            check(blurAlpha(a/255.f,t),alpha);
         }
-        if (equal) ++exact;
-        else std::fprintf(stderr,"strict F16 pair rejected weight %d/128\n",i);
-        if (Hall::exactPair(t)) assert(equal);
+        assert(maximum<=1);
+        if (maximum>worst) worst=maximum;
+        if (i==57) prologue=maximum;
+        if (i==128) full=maximum;
     }
-    assert(exact==1 && Hall::exactPair(1.f));
-    assert(!Hall::exactPair(.99999f) && !Hall::exactPair(NAN));
-    for (int i=0;i<=128;++i) for (int a=0;a<256;++a) for (int b=0;b<256;++b) {
-        const float t=i/128.f;
-        const int rgb=std::lround(255*blurRGB(a/255.f,b/255.f,t));
-        const int alpha=std::lround(255*blurAlpha(a/255.f,t));
-        for (int delta : {std::abs(rgb-((128-i)*a+i*b+64)/128),
-                          std::abs(alpha-((128-i)*a+i*255+64)/128)})
-            if (delta>worst) worst=delta;
-    }
-    std::printf("65536 RGBA8 pairs x 129 weights, RGB and alpha max delta %d/255\n",worst);
-    assert(worst<=1);
+    assert(full==0);
+    std::printf("65536 RGBA8 pairs x 129 weights, RGB and alpha max delta %d/255 "
+                "(57/128: %d/255, 128/128: %d/255)\n",worst,prologue,full);
 }
 
 namespace FinishTest

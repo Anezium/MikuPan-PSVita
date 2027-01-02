@@ -10553,9 +10553,11 @@ static bool TryHall(unsigned mode, int first, int count)
         return false;
     float quad[4][12];
     const auto *prev=static_cast<const float *>(g_buffer_data[g_vaos[g_bound_vao].buffers[0]]);
+    // All paths share the Hall weight range (at most one UNORM8 step
+    // after pack.f16). Extended pairs also require exact pixel centres.
     if (!Hall::vertices(quad,prev)) return false;
     if (p.pair.current.id && (!p.pair.accepts(g_frame_index,p.copy,BlurSurface(p.hall.current),BlurSurface(id)) ||
-        !Hall::exactPair(prev[7]) || prev[8]!=-1 || prev[9]!=1 || prev[68]!=1 || prev[69]!=-1))
+        prev[8]!=-1 || prev[9]!=1 || prev[68]!=1 || prev[69]!=-1))
         return false;
     auto *fp=GetOrCreateFragmentProgram(FS_HALL_BLUR_PAIR,VS_SPRITE,0,0,SCE_GXM_COLOR_MASK_ALL,false);
     void *stream=fp ? AllocRing(sizeof(quad),16) : nullptr;

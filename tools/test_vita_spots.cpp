@@ -238,8 +238,57 @@ void randomized()
 }
 }
 
+static void indexed()
+{
+    using namespace SpotClip;
+    Pair p;
+    p.scale[0][0]=.7f; p.scale[1][0]=.4f; p.prepare();
+    V3 vertices[]={{0,0,-1000},{-1200,0,-1000},{-1201,1,-1000},{-1199,-1,-1000},
+                   {1200,0,-1000},{1201,1,-1000},{1199,-1,-1000}};
+    uint16_t ids[]={99,99,99,0,1,2,3,4,5};
+    Groups groups;
+    Range range={3,6,1,2,12,false};
+    auto mask=[&] {
+        assert(groups.build(vertices,sizeof(vertices),ids,sizeof(ids),range));
+        assert(Mask(groups.whole,identity,p)==3);
+        return groups.refine(3,identity,p,false);
+    };
+    assert(mask()==2);
+    assert(groups.refine(3,identity,p,true)==3);
+    ids[5]=4; // one triangle crosses the axis although all its vertices miss
+    assert(mask()==3);
+    ids[5]=2;
+    for (auto &v:vertices) v.x*=2;
+    assert(mask()==0);
+    vertices[1].x=0;
+    assert(mask()==3);
+    vertices[1].x=NAN;
+    assert(!groups.build(vertices,sizeof(vertices),ids,sizeof(ids),range));
+    vertices[1].x=-2400;
+    range.stride=8;
+    assert(!groups.build(vertices,sizeof(vertices),ids,sizeof(ids),range));
+    range.stride=12;
+    range.first=0;
+    assert(!groups.build(vertices,sizeof(vertices),ids,sizeof(ids),range));
+    uint32_t wide[]={1,2,3,4,5,6};
+    range={0,6,0,4,12,true};
+    assert(groups.build(vertices,sizeof(vertices),wide,sizeof(wide),range));
+    assert(groups.refine(3,identity,p,false)==3);
+    range.strip=false;
+    Cache<8,8> cache{};
+    assert(cache.lookup(1,2,3,vertices,sizeof(vertices),wide,sizeof(wide),range)->refine(3,identity,p,false)==0);
+    wide[1]=5;
+    cache.invalidate(3);
+    assert(cache.lookup(1,2,3,vertices,sizeof(vertices),wide,sizeof(wide),range)->refine(3,identity,p,false)==3);
+    wide[2]=UINT32_MAX;
+    cache.invalidate(3);
+    assert(!cache.lookup(1,2,3,vertices,sizeof(vertices),wide,sizeof(wide),range));
+    std::puts("indexed 11 -> 10/00, complete crossing triangles, strips, offsets and IBO rewrites OK");
+}
+
 int main()
 {
+    indexed();
     reject_bad_inputs();
     randomized();
 }

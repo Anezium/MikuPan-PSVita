@@ -3844,7 +3844,38 @@ static unsigned MeshUvSlot(const VaoEntry &v)
     }
 }
 
-static Alpha::Indexed &g_indexed_uv=*new Alpha::Indexed{};
+struct MeshRanges : Alpha::Indexed
+{
+    SpotClip::Cache<kMaxBuffers,512> spots;
+    void invalidate(unsigned id) {
+        Alpha::Indexed::invalidate(id);
+        spots.invalidate(id);
+    }
+};
+static MeshRanges &g_indexed_uv=*new MeshRanges{};
+
+static unsigned IndexedSpotMask(const PackedSpots &spots)
+{
+    auto &cache=g_indexed_uv.spots;
+    auto r=cache.draw;
+    if (!r.count || !g_spot_bounds || g_current_shader!=MESH_0x12_SHADER ||
+        g_target!=MIKUPAN_GPU_TARGET_SCENE || g_shader_override>=0 || !g_bound_vao ||
+        g_bound_vao>=kMaxVaos || g_uniforms.uFlags2[0] || g_uniforms.uFlags3[0] ||
+        (MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_SPOT_GROUPS)) return 3;
+    const auto &v=g_vaos[g_bound_vao];
+    const unsigned vb=v.buffers[0],ib=v.ibo;
+    r.stride=StaticPositionStride(v.pipeline_type);
+    if (!v.used || !v.num_buffers || !vb || !ib || vb>=kMaxBuffers || ib>=kMaxBuffers ||
+        !r.stride || g_spot_bounds[vb].stride!=r.stride) return 3;
+    for (unsigned id : {vb,ib}) {
+        const auto &b=g_buffers[id];
+        if (!b.used || b.is_streaming || b.is_cdram || !cache.immutable[id] ||
+            !g_buffer_data[id] || !b.size) return 3;
+    }
+    const auto *groups=cache.lookup(g_bound_vao,vb,ib,g_buffer_data[vb],g_buffers[vb].size,
+                                   g_buffer_data[ib],g_buffers[ib].size,r);
+    return groups ? groups->refine(3,g_uniforms.modelView,spots,spots.has_specular) : 3;
+}
 
 static bool LocalOpaque(const TextureEntry &tex, Alpha::Decision *diag)
 {
@@ -4067,7 +4098,13 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                 {
                     if (g_color_spots_ready && (*out_spots)->color_fast && bw_fast_ok())
                     {
-                        if ((*out_spots)->has_specular)
+                        if (mask==3 && !(*out_spots)->has_specular && g_spot1du_ready && mono) {
+                            mask=IndexedSpotMask(**out_spots);
+                            if (diag) diag->spot_mask=mask;
+                        }
+                        if (!mask)
+                            *out_fs=needs_cutout ? FS_MESH_CUTOUT_FAST : FS_MESH_OPAQUE_FAST;
+                        else if ((*out_spots)->has_specular)
                             *out_fs = needs_cutout ? FS_MESH_CUTOUT_SPOT2SU : FS_MESH_OPAQUE_SPOT2SU;
                         else if (mono && g_spot1du_ready && (mask==1 || mask==2))
                         {
@@ -8020,6 +8057,7 @@ int MikuPan_GPUUploadMeshBuffer(unsigned int id, unsigned int size, const void *
     if (mesh_vao && mesh_vao < kMaxVaos)
     {
         const auto &v = g_vaos[mesh_vao];
+        g_indexed_uv.spots.immutable[id]=!g_buffers[id].is_streaming;
         const unsigned slot=MeshUvSlot(v);
         if (slot<4 && slot<v.num_buffers && v.buffers[slot]==id && !g_buffers[id].is_streaming)
         {
@@ -9599,6 +9637,8 @@ void MikuPan_GPUUpdateVertexArrayBuffers(unsigned int vao, unsigned int num_buff
 {
     if (vao == 0 || vao >= kMaxVaos || !g_vaos[vao].used)
         return;
+    auto &cache=g_indexed_uv.spots;
+    cache.advance(cache.arrays[vao]);
     VaoEntry &v = g_vaos[vao];
     v.num_buffers = (num_buffers <= 4) ? num_buffers : 4;
     for (unsigned int i = 0; i < v.num_buffers; ++i)
@@ -9610,8 +9650,11 @@ void MikuPan_GPUBindVertexArray(unsigned int vao) { g_bound_vao = vao; }
 unsigned int MikuPan_GPUGetBoundVertexArray(void) { return g_bound_vao; }
 void MikuPan_GPUReleaseVertexArray(unsigned int vao)
 {
-    if (vao > 0 && vao < kMaxVaos)
+    if (vao > 0 && vao < kMaxVaos) {
+        auto &cache=g_indexed_uv.spots;
+        cache.advance(cache.arrays[vao]);
         g_vaos[vao] = VaoEntry{};
+    }
 }
 
 void MikuPan_GPUSetCurrentShader(int shader_index) { g_current_shader = shader_index; }
@@ -10459,7 +10502,14 @@ void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_in
     }
     if (!indices && gl_mode==GL_TRIANGLES && gl_index_type==GL_UNSIGNED_INT)
         g_indexed_uv.draw_count=count;
+    // GPUDrawElements binds vertex stream zero at its start. The index
+    // pointer is a byte offset, never a base-vertex displacement.
+    const unsigned width=gl_index_type==GL_UNSIGNED_SHORT ? 2 : gl_index_type==GL_UNSIGNED_INT ? 4 : 0;
+    const uintptr_t offset=reinterpret_cast<uintptr_t>(indices);
+    if (width && !(offset%width) && (gl_mode==GL_TRIANGLES || gl_mode==GL_TRIANGLE_STRIP))
+        g_indexed_uv.spots.draw={unsigned(offset/width),unsigned(count),0,width,0,gl_mode==GL_TRIANGLE_STRIP};
     const bool prepared=PrepareDrawCommon(&vs, &fs, &vao, nullptr, false, white_grid);
+    g_indexed_uv.spots.draw={};
     g_indexed_uv.draw_count=0;
     if (!prepared || !g_buffer_data[vao->ibo])
     {

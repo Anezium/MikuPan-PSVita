@@ -130,6 +130,8 @@ void MikuPan_RenderUntexturedTriangles3D(float *v, int n, int depth, MikuPan_GPU
     ++contrast_passes;
 }
 // This fixture has no borrowed surface. Exercise normal history capture.
+bool BlurEligible(bool) { return false; }
+bool MikuPan_VitaBlurCanPublish(bool) { return true; }
 bool MikuPan_VitaCaptureBlur(unsigned) { return false; }
 void MikuPan_VitaResumeBlur(bool) {}
 #include "screen_copy.inc"

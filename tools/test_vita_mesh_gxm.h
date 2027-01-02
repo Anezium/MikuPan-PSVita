@@ -90,6 +90,8 @@ static void MikuPan_SetGpuWeightedSkinningEnabled(int) {}
 static void MikuPan_SetGpuSkinningEnabled(int) {}
 static constexpr unsigned kMaxVaos = 3, kMaxBuffers = 8, kMaxTextures = 5;
 static VaoEntry g_vaos[kMaxVaos];
+static unsigned MikuPan_VitaFinderSkipMask;
+constexpr unsigned MIKUPAN_SKIP_SPOT_GROUPS=4096;
 static bool PipelineMarkers() { return false; }
 static Alpha::Decision *PendingMesh() { return nullptr; }
 static struct { bool used; size_t size; Alpha::Bounds uv; unsigned uv_stride; bool is_streaming, is_cdram; } g_buffers[kMaxBuffers];

@@ -134,5 +134,116 @@ static bool Outside(const Box &box, const float *mv, const Lights &s, const Cone
 {
     return Mask(box, mv, s, third, true) == 0;
 }
+struct Range
+{
+    unsigned first, count, base, width, stride;
+    bool strip;
+    bool same(const Range &r) const
+    {
+        return first==r.first && count==r.count && base==r.base && width==r.width &&
+               stride==r.stride && strip==r.strip;
+    }
+};
+
+struct Extent
+{
+    V3 lo{}, hi{};
+    bool used=false;
+    void add(V3 v)
+    {
+        if (!used) { lo=hi=v; used=true; return; }
+        if (v.x<lo.x) lo.x=v.x;
+        if (v.y<lo.y) lo.y=v.y;
+        if (v.z<lo.z) lo.z=v.z;
+        if (v.x>hi.x) hi.x=v.x;
+        if (v.y>hi.y) hi.y=v.y;
+        if (v.z>hi.z) hi.z=v.z;
+    }
+    Box box(unsigned stride) const { return {(lo+hi)*.5f,(hi-lo)*.5f,stride}; }
+};
+
+struct Groups
+{
+    Box whole{}, halves[2]{};
+    bool build(const void *vb, unsigned bytes, const void *ib, unsigned size, Range r)
+    {
+        if (!vb || !ib || (r.width!=2 && r.width!=4) || r.count<3 ||
+            (!r.strip && r.count%3) || r.stride<12 || bytes%r.stride ||
+            r.base>=bytes/r.stride || r.first>size/r.width || r.count>size/r.width-r.first)
+            return false;
+        auto at=[&](unsigned j,V3 &v) {
+            unsigned k=0;
+            memcpy(&k,static_cast<const uint8_t *>(ib)+(r.first+j)*r.width,r.width);
+            if (k>=bytes/r.stride-r.base) return false;
+            v=Read3(static_cast<const uint8_t *>(vb)+(k+r.base)*r.stride);
+            return Finite(v.x) && Finite(v.y) && Finite(v.z);
+        };
+        Extent total, group[2];
+        for (unsigned j=0;j<r.count;++j) {
+            V3 v;
+            if (!at(j,v)) return false;
+            total.add(v);
+        }
+        if (Norm1(total.lo)+Norm1(total.hi)>1e6f) return false;
+        whole=total.box(r.stride);
+        const auto d=whole.radius;
+        const auto axis=d.x>=d.y && d.x>=d.z ? &V3::x : d.y>=d.z ? &V3::y : &V3::z;
+        // Assign by centroid, then include all corners, including strip bridges.
+        for (unsigned j=0;j<=r.count-3;j+=r.strip ? 1 : 3) {
+            V3 a,b,c;
+            if (!at(j,a) || !at(j+1,b) || !at(j+2,c)) return false;
+            auto &e=group[(a+b+c).*axis > 3*whole.centre.*axis];
+            e.add(a); e.add(b); e.add(c);
+        }
+        for (int j=0;j<2;++j) halves[j]=group[j].used ? group[j].box(r.stride) : Box{};
+        return true;
+    }
+
+    template<class Lights>
+    unsigned refine(unsigned old,const float *mv,const Lights &s,bool specular) const
+    {
+        if (old!=3 || !whole.stride || specular || s.count!=2 || !mv ||
+            mv[3]!=0 || mv[7]!=0 || mv[11]!=0 || mv[15]!=1) return old;
+        unsigned keep=0;
+        for (const auto &box:halves) if (box.stride) {
+            keep |= Mask(box,mv,s);
+            if (keep==old) break;
+        }
+        return old & keep;
+    }
+};
+
+// Direct mapping bounds lookup and storage. Generations advance on release
+// and on every upload, including in-place writes and failed replacements.
+template<unsigned Buffers,unsigned Slots>
+struct Cache
+{
+    struct Entry {
+        unsigned vao,vb,ib,vg,ig,ag;
+        Range range;
+        Groups groups;
+    } entries[Slots]{};
+    uint32_t generation[Buffers]{}, arrays[Buffers]{};
+    bool immutable[Buffers]{};
+    Range draw{};
+    void advance(uint32_t &g)
+    {
+        if (!++g) for (auto &e:entries) e.vao=0;
+    }
+    void invalidate(unsigned id) { advance(generation[id]); immutable[id]=false; }
+    const Groups *lookup(unsigned vao,unsigned vb,unsigned ib,const void *v,unsigned bytes,
+                         const void *i,unsigned size,Range r)
+    {
+        if (!vao || vao>=Buffers || !vb || vb>=Buffers || !ib || ib>=Buffers) return nullptr;
+        auto &e=entries[(vao*31u+r.first)%Slots];
+        if (e.vao==vao && e.vb==vb && e.ib==ib && e.vg==generation[vb] &&
+            e.ig==generation[ib] && e.ag==arrays[vao] && e.range.same(r)) return &e.groups;
+        e.vao=0;
+        if (!e.groups.build(v,bytes,i,size,r)) return nullptr;
+        e.vao=vao; e.vb=vb; e.ib=ib; e.vg=generation[vb]; e.ig=generation[ib];
+        e.ag=arrays[vao]; e.range=r;
+        return &e.groups;
+    }
+};
 } // namespace SpotClip
 

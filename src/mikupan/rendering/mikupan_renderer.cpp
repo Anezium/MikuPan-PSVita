@@ -2337,6 +2337,10 @@ void MikuPan_EndFrame()
         render_back_msaa.texture.width,
         render_back_msaa.texture.height);
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // A deferred base, blend or End can still fail after provisional publication.
+    if (!MikuPan_VitaBlurCanPublish(false)) g_blur_frames[g_blur_capture_slot].valid=false;
+#endif
     g_blur_capture_slot ^= 1;
     g_blur_frames[g_blur_capture_slot].valid = false;
 

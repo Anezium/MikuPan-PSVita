@@ -57,7 +57,15 @@ static int crops, full, failures;
 using Tiles = std::array<unsigned, 30 * 17>;
 static Tiles colours[kMaxTextures];
 
-static struct { bool copy; } g_pipeline;
+static struct { bool copy, history_failed; } g_pipeline;
+static unsigned planned, accepted;
+static unsigned PlanGrid(unsigned dst,unsigned mode,unsigned n) {
+    assert(dst==scratch);
+    if (mode) assert((mode==2 || mode==6) && n>0);
+    return planned=mode;
+}
+static void GridCopied(unsigned mode,bool ok) { accepted=ok ? mode : 0; }
+static void MikuPan_VitaGridAbort(bool) { accepted=planned=0; }
 static void FlushFinder() {}
 static int BlitTexQuad(unsigned src, float u, float v, float r, float b, unsigned dst, int w, int h,
                        bool nearest, int shader = FS_POSTPROCESS_FAST, void *photo = nullptr,
@@ -180,8 +188,44 @@ static void tracked(const Quad &q)
         MikuPan_VitaGpuNoteGridWrite(1, 4, 6, g_screen_copy_reuse.dirty_box[0]);
 }
 
+static void pixels()
+{
+    // Full 960x544 colour and depth. D has an invalid value everywhere
+    // outside the actual planner's tiles. Cross the two triangle diagonals.
+    for (int mode : {2,6}) for (float corner : {0.f,.44f,.93f}) {
+        reset();
+        colours[scratch].fill(~0u);
+        colours[scene].fill(1);
+        assert(copy(quad(corner,corner),grid,mode==6 ? MIKUPAN_SCREEN_COPY_SAMPLE_GHOST : both));
+        assert(accepted==unsigned(mode) && g_last_copy.partial);
+        int touched=0, poison=0;
+        auto world=[](int x,int y){ return unsigned((x*31+y*47)&255); };
+        for (int y=0;y<544;++y) for (int x=0;x<960;++x) {
+            const unsigned z=(x+7*y)%239, c=(x*5+y)%256;
+            const float u=(x+.5f)/960.f-corner, v=(y+.5f)/544.f-corner;
+            unsigned b=world(x,y), reference=b;
+            poison+=colours[scratch][y/32*30+x/32]==~0u;
+            if (u>=0 && v>=0 && u<.07f && v<.07f && z>10 && (x+y)%7) {
+                const int dx=x+(u+v<.07f ? 1 : -1);
+                const int sx=dx<0 ? 0 : dx>959 ? 959 : dx;
+                assert(colours[scratch][y/32*30+sx/32]==1);
+                reference=world(sx,y);
+                b=world(sx,y);
+                ++touched;
+            }
+            const unsigned s5=std::lround(255*((reference/255.f)));
+            const unsigned a=(b*71+c*57+64)/128;
+            assert(s5==b && a==(s5*71+c*57+64)/128);
+            assert((z<117)==((x+7*y)%239<117));
+        }
+        assert(touched && poison);
+    }
+    puts("A/B/C, poisoned tiles, both diagonals, warped UV, transparent samples, Z/DQ OK");
+}
+
 static void bounds()
 {
+    pixels();
     std::mt19937 gen(0x439921);
     std::uniform_real_distribution<float> origin(-.12f, .98f), offset(-.23f, .23f);
     uint16_t t[4];
@@ -242,6 +286,10 @@ static void reuse()
     const Quad a = quad(.10f, .15f), b = quad(.75f, .84f);
     reset();
     assert(copy(a) && crops == 1 && !full && g_last_copy.partial);
+    assert(planned==2 && accepted==2 && g_pipeline.copy);
+    reset();
+    assert(copy(a,grid,MIKUPAN_SCREEN_COPY_SAMPLE_GHOST) && accepted==6);
+    assert(!MikuPan_VitaGpuCopyIsCurrent(scene,scratch));
     assert(!MikuPan_VitaGpuCopyIsCurrent(scene, scratch));
     assert(g_perf.copy_reasons[grid] == 1 && !g_copy_reason);
     assert(colours[scene] != colours[scratch]);

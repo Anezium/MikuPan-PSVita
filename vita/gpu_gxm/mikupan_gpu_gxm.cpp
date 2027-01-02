@@ -2189,6 +2189,7 @@ struct PipelineStorage
     Temporal::State temporal;
     Temporal::Intent intent;
     Temporal::Pair pair;
+    Temporal::Grid grid;
     bool history_failed = false;
     bool temporal_readonly = false;
     // Unsigned elapsed time is already one retry period at frame zero.
@@ -6589,6 +6590,7 @@ void MikuPan_GPUBeginFrame(void)
     g_pipeline.temporal.cancel();
     g_pipeline.intent={};
     g_pipeline.pair={};
+    g_pipeline.grid={};
     g_pipeline.history_failed=false;
     if (g_pipeline.copy) g_pipeline.finder.confirmed=false;
     if (PipelineMarkers())
@@ -6614,7 +6616,7 @@ void MikuPan_GPUBeginFrame(void)
 
 void MikuPan_GPUSetSkipDraw(int skip)
 {
-    if (skip) { FlushFinder(); g_pipeline.temporal.cancel(); }
+    if (skip) { FlushFinder(); g_pipeline.temporal.cancel(); g_pipeline.grid={}; g_pipeline.intent={}; }
     if (MikuPan_TraceFrame *trace = MikuPan_TraceCurrent())
     {
         /* The engine toggles skip-draw immediately around its hidden tick. */
@@ -6863,6 +6865,7 @@ static int FlushRenderPassWithTrace(TraceScene *trace, const SceGxmNotification 
     FlushFinder();
     if (g_in_scene || g_target==MIKUPAN_GPU_TARGET_MIRROR) g_pipeline.predicted=false;
     g_pipeline.temporal.cancel();
+    g_pipeline.grid={};
     if (g_skip_draw)
         return -1;
     // A clear-only texture pass must still overwrite last frame's pixels.
@@ -6888,6 +6891,7 @@ static int FlushRenderPassWithTrace(TraceScene *trace, const SceGxmNotification 
         g_grid_readonly_depth = g_scene_depthless = false;
 #endif
         g_pass_failed |= rc != 0;
+        if (g_pipeline.intent.armed && g_pass_failed) g_pipeline.history_failed=true;
         g_pass_completed = true;
         return rc;
     }
@@ -6933,6 +6937,7 @@ static bool DeferHallBase(unsigned history, SceGxmVertexProgram *vp, SceGxmFragm
 static void FlushHallBase()
 {
     const auto h=g_pipeline.hall;
+    const bool extended=g_pipeline.pair.current.id!=0;
     g_pipeline.hall={};
     g_pipeline.pair={};
     sceGxmSetViewport(g_ctx,480,480,272,-272,0,1);
@@ -6946,6 +6951,7 @@ static void FlushHallBase()
     if (!BindSamplerSlot(0,h.current,true) || sceGxmSetVertexStream(g_ctx,0,h.base) ||
         DrawGxm(SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,g_clear_quad_idx,6))
         g_pass_failed=true;
+    if (extended && g_pass_failed) g_pipeline.history_failed=true;
     InvalidateDrawCache();
     ApplyViewportAndClip();
 }
@@ -7071,9 +7077,14 @@ extern "C" void MikuPan_VitaBlurMirrorReturn(unsigned mirror, int result)
 extern "C" bool MikuPan_VitaBlurCanPublish(bool eligible)
 {
     auto &p=g_pipeline;
+    if (p.grid.mode && !eligible) p.grid={};
     if (p.intent.armed && (!eligible || !BlurMain() ||
         !p.intent.previous.same(BlurSurface(p.intent.previous.id)) ||
-        !p.intent.mirror.same(BlurSurface(p.intent.mirror.id)))) p.temporal.cancel();
+        !p.intent.mirror.same(BlurSurface(p.intent.mirror.id)))) {
+        p.temporal.cancel();
+        p.grid={};
+    }
+    if (p.intent.armed && g_pass_failed) p.history_failed=true;
     return !p.history_failed;
 }
 
@@ -7084,12 +7095,82 @@ extern "C" void MikuPan_VitaResumeBlur(bool copied)
     g_pipeline.temporal.resume = copied && !g_in_scene && !g_skip_draw;
 }
 
+// One partial S3 on the current borrowed image. Preserve the plan locally
+// across FlushRenderPassWithTrace, which deliberately cancels every borrow.
+static Temporal::Grid PlanGrid(unsigned dst, unsigned mode, unsigned indices)
+{
+    auto &p=g_pipeline;
+    const auto &i=p.intent;
+    if ((MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_GRID_HISTORY) || !i.slot.id ||
+        (mode!=2 && mode!=6) || !indices || indices>1536 || indices%3 ||
+        i.frame!=g_frame_index || !BlurMain() || !g_in_scene || p.copy ||
+        p.temporal.borrowed!=i.slot.id || !BlurColor(dst) ||
+        g_pending_clear_color || g_pending_clear_depth || !g_texture_write_serial ||
+        g_texture_write_serial>=UINT32_MAX-5) return {};
+    auto b=BlurSurface(g_scene_color_id), a=BlurSurface(i.slot.id), d=BlurSurface(dst);
+    if (!i.distinct(d) || (i.mirror.id && !i.mirror.separate(d))) {
+        p.history_failed=true;
+        return {};
+    }
+    if (!b.serial || b.address!=i.slot.address || a.address!=i.main.address ||
+        !i.previous.same(BlurSurface(i.previous.id)) || !i.depth.same(BlurSurface(g_scene_depth_id)))
+        return {};
+    return {b,a,d,mode,indices};
+}
+
+static void GridCopied(Temporal::Grid plan, bool success)
+{
+    if (!plan.mode) return;
+    auto &p=g_pipeline;
+    p.intent.armed=true;
+    if (!success || g_pass_failed) { p.history_failed=true; return; }
+    const auto d=BlurSurface(plan.scratch.id);
+    if (!g_in_scene && p.copy && plan.scene.same(BlurSurface(g_scene_color_id)) &&
+        d.address==plan.scratch.address && d.serial && d.serial!=plan.scratch.serial &&
+        d.serial==g_texture_write_serial && d.serial<UINT32_MAX-4) {
+        plan.scratch=d;
+        p.grid=plan;
+    }
+}
+
+extern "C" void MikuPan_VitaGridAbort(bool failed)
+{
+    auto &p=g_pipeline;
+    if (p.grid.mode && failed) p.history_failed=true;
+    p.grid={};
+}
+
+static void FinishGridDraw(int result, unsigned mode, unsigned count, bool expected)
+{
+    auto &p=g_pipeline;
+    auto &r=p.grid;
+    if (!r.mode) return;
+    if (result || g_pass_failed) { MikuPan_VitaGridAbort(true); return; }
+    const auto b=BlurSurface(g_scene_color_id);
+    if (r.drawn || r.indices!=count || r.mode!=mode || !expected || !BlurMain() ||
+        !g_in_scene || !p.copy || g_pending_clear_color || g_pending_clear_depth ||
+        !g_state.depth_test || g_state.depth_write || g_state.depth_func!=GL_LEQUAL ||
+        g_bound_tex[0]!=r.scratch.id || !r.scratch.same(BlurSurface(r.scratch.id)) ||
+        r.scene.address!=b.address || b.serial!=r.scratch.serial+1 ||
+        b.serial!=g_texture_write_serial) { r={}; return; }
+    r.scene=b;
+    r.drawn=true;
+}
+
 extern "C" bool MikuPan_VitaCaptureBlur(unsigned history)
 {
     auto &pass=g_pipeline.temporal;
-    if (!history || history!=pass.borrowed || !g_in_scene || g_pass_failed || g_skip_draw ||
+    auto &p=g_pipeline;
+    const auto receipt=p.grid;
+    p.grid={};
+    const auto &i=p.intent;
+    const bool grid=receipt.mode && history==i.slot.id && p.copy && BlurMain() &&
+        receipt.ready(i,g_frame_index,BlurSurface(g_scene_color_id),BlurSurface(history),
+            BlurSurface(receipt.scratch.id),BlurSurface(i.previous.id),BlurSurface(g_scene_depth_id),
+            g_texture_write_serial);
+    if (!history || (!grid && (history!=pass.borrowed || p.copy)) || !g_in_scene || g_pass_failed || g_skip_draw ||
         g_target!=MIKUPAN_GPU_TARGET_SCENE || g_target_color_id!=g_scene_color_id ||
-        g_pending_clear_color || g_pending_clear_depth || g_pipeline.copy || g_shader_override>=0 ||
+        g_pending_clear_color || g_pending_clear_depth || g_shader_override>=0 ||
         g_scissor_enabled || !g_clear_quad_idx) return false;
 
     // Reserve all fallible resources before ending S1. This is the same
@@ -7107,6 +7188,7 @@ extern "C" bool MikuPan_VitaCaptureBlur(unsigned history)
     if (!vp || !fp || !stream) return false;
     CopyToGpuMemory(stream,quad,sizeof(quad));
     auto transaction=pass;
+    if (grid) transaction.borrowed=history;
     const auto intent=g_pipeline.intent;
     if (FlushRenderPassWithTrace(nullptr)!=0) {
         if (intent.armed) g_pipeline.history_failed=true;
@@ -9391,7 +9473,8 @@ static bool GridCopyRects(uint16_t *tiles, const float (*boxes)[4], int count, i
 // depth pass, but cannot satisfy an ordinary copy, phase snapshot or the
 // dirty-grid optimisation, all of which require complete content.
 extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst,
-                                          int w, int h, const float (*boxes)[4], int count)
+                                          int w, int h, const float (*boxes)[4], int count,
+                                          unsigned mode, unsigned indices)
 {
     uint16_t tiles[4 * LastCopy::kMaxGridRects];
     if (!src || src >= kMaxTextures || !dst || dst >= kMaxTextures || src == dst ||
@@ -9417,8 +9500,11 @@ extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst,
         c.dst_serial == g_textures[dst].write_serial)
         return 0;
 
+    const auto plan=PlanGrid(dst,mode,indices);
+    if (g_pipeline.history_failed && mode) return -1;
     if (!BlitTexQuad(src, 0, 0, 1, 1, dst, w, h, false, FS_POSTPROCESS_FAST, nullptr, tiles))
     {
+        GridCopied(plan,false);
         g_last_copy = LastCopy{};
         return 0;
     }
@@ -9428,6 +9514,7 @@ extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst,
     g_copy_reason = 0;
     g_last_copy = {src, dst, w, h, g_textures[src].write_serial, g_textures[dst].write_serial};
     g_last_copy.partial = true;
+    GridCopied(plan,true);
     return 1;
 }
 #endif
@@ -9436,6 +9523,7 @@ bool MikuPan_GPUCopyTexture(unsigned int src_texture_id, unsigned int dst_textur
 {
     FlushFinder();
     g_pipeline.copy = true;
+    MikuPan_VitaGridAbort(false);
     ScopedCapture capture;
     const int copy_reason = g_copy_reason;
     g_copy_reason = 0;
@@ -9664,6 +9752,7 @@ void MikuPan_GPUSetFillLine(int enabled)
 void MikuPan_GPUSetViewport(int x, int y, int w, int h)
 {
     FlushFinder();
+    if (x || y || w!=g_logical_scene_w || h!=g_logical_scene_h) MikuPan_VitaGridAbort(false);
     g_viewport[0] = x;
     g_viewport[1] = y;
     g_viewport[2] = w;
@@ -9674,6 +9763,7 @@ void MikuPan_GPUSetViewport(int x, int y, int w, int h)
 void MikuPan_GPUSetScissor(int x, int y, int w, int h)
 {
     FlushFinder();
+    MikuPan_VitaGridAbort(false);
     g_scissor[0] = x;
     g_scissor[1] = y;
     g_scissor[2] = w;
@@ -9690,6 +9780,7 @@ void MikuPan_GPUDisableScissor(void)
 
 void MikuPan_GPUClearDepth(void)
 {
+    MikuPan_VitaGridAbort(false);
     FlushFinder();
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
     if (g_grid_readonly_depth || g_scene_depthless)
@@ -10253,7 +10344,7 @@ extern "C" void MikuPan_VitaFinishFinderEffects(const FinderClip::Aperture *a, i
 
 static bool HallState()
 {
-    if (!g_bound_vao || g_bound_vao>=kMaxVaos || g_pipeline.copy || !g_in_scene ||
+    if (!g_bound_vao || g_bound_vao>=kMaxVaos || (g_pipeline.copy && !g_pipeline.pair.copied) || !g_in_scene ||
         g_target!=MIKUPAN_GPU_TARGET_SCENE || g_target_color_id!=g_scene_color_id ||
         g_skip_draw || g_pass_failed || g_shader_override>=0 || g_scissor_enabled ||
         g_viewport[0] || g_viewport[1] || g_viewport[2]!=g_logical_scene_w ||
@@ -10298,7 +10389,10 @@ static bool TryHall(unsigned mode, int first, int count)
         ok=!DrawGxm(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,SCE_GXM_INDEX_FORMAT_U16,g_seq_indices,4);
     }
     InvalidateDrawCache();
-    if (!ok) return false;
+    if (!ok) {
+        if (p.pair.current.id) p.history_failed=true;
+        return false;
+    }
     p.hall={};
     p.pair={};
     MarkTextureWritten(g_scene_color_id);
@@ -10369,6 +10463,7 @@ void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_in
     g_indexed_uv.draw_count=0;
     if (!prepared || !g_buffer_data[vao->ibo])
     {
+        MikuPan_VitaGridAbort(true);
         g_pass_failed = true;
         return;
     }
@@ -10381,7 +10476,15 @@ void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_in
 #ifdef MIKUPAN_VITA_PERF_PROFILE
     const uint64_t dtg = SDL_GetPerformanceCounter();
 #endif
-    DrawGxm(PrimFromGL(gl_mode), fmt, idx_ptr, (unsigned int)count, vs);
+    const int result=DrawGxm(PrimFromGL(gl_mode), fmt, idx_ptr, (unsigned int)count, vs);
+    if (g_pipeline.grid.mode) {
+        const int mode=g_uniforms.uFlags2[3];
+        FinishGridDraw(result,mode,count,!indices && gl_mode==GL_TRIANGLES &&
+            gl_index_type==GL_UNSIGNED_SHORT && vs==VS_SPRITE && vao->pipeline_type==UV4_COLOUR4_POSITION4 &&
+            g_current_shader==HEAT_HAZE_SHADER && !g_sampler_nearest_override &&
+            g_state.blend_mode_low==MIKUPAN_GPU_BLEND_NORMAL && g_state.fixed_alpha<0 &&
+            (mode==6 ? fs==FS_HEAT_GHOST : mode==2 && (fs==FS_HEAT_DEFORM_COLOR || fs==FS_HEAT_HAZE)));
+    }
 #ifdef MIKUPAN_VITA_PERF_PROFILE
     PerfAddTicks(g_perf.draw_prep_ticks, dt0, dtg);
     PerfAddTicks(g_perf.draw_gxm_ticks, dtg, SDL_GetPerformanceCounter());

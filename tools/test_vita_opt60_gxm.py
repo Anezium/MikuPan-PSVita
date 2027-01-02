@@ -453,6 +453,14 @@ int main()
 '''
         self.compile_and_run("test_opt60_outside_all_spots", harness)
 
+    def test_grid_receipt(self):
+        draw = section(self.code, "void MikuPan_GPUDrawElements(", "PerfAddTicks(g_perf.draw_prep_ticks")
+        self.assertIn("FinishGridDraw", draw)
+        self.assertIn("const int result=DrawGxm", draw)
+        self.assertLess(draw.index("DrawGxm"), draw.index("FinishGridDraw(result"))
+        self.assertIn("g_pipeline.copy = true;", self.code)
+        self.assertEqual(self.code.count("g_pipeline.copy = false;"), 1)
+
     def test_mirror_transaction(self):
         mirror = (ROOT / "src/graphics/graph3d/mirror.cpp").read_text(encoding="utf-8")
         draw = section(mirror, "if (MirrorSceneChanged(camera))", "MirrorPrim((u_int *)")
@@ -514,7 +522,7 @@ using SceGxmIndexFormat = int;
 enum GxmVsId { VS_MESH, VS_COUNT };
 static bool ClipFinderMesh() { return false; }
 static unsigned MikuPan_VitaFinderSkipMask;
-enum { MIKUPAN_SKIP_MIRROR_HISTORY=1024 };
+enum { MIKUPAN_SKIP_MIRROR_HISTORY=1024, MIKUPAN_SKIP_GRID_HISTORY=2048 };
 static int g_viewport[]={0,0,791,448},g_logical_scene_w=791,g_logical_scene_h=448;
 static bool DeferHallBase(unsigned,int*,int*,void*) { return false; }
 static void RecordMeshDraw(int,unsigned) {}
@@ -745,6 +753,62 @@ static void captureFailures()
         }
     }
     puts("blur exchange, capture, target/ring/begin/end/texture/stream/draw failures OK");
+}
+static void gridHistory()
+{
+    static int surfaces[8];
+    for (int reason=0; reason<=22; ++reason) {
+        g_pipeline={};
+        start();
+        for (int j=1;j<8;++j) {
+            g_textures[j].data=surfaces+j;
+            g_textures[j].alloc_bytes=sizeof(int);
+            MarkTextureWritten(j);
+        }
+        MikuPan_VitaBlurIntent(7,5,&trace,2,9);
+        MikuPan_VitaPredictBlur(7,true,false,false,false,false);
+        geometry();
+        tile_z=42;
+        if (reason>=2 && reason<=4) g_textures[6].data=surfaces+(reason==2?7:reason==3?1:5);
+        if (reason==5) g_texture_write_serial=UINT32_MAX;
+        MikuPan_VitaFinderSkipMask=reason==6 ? 2048 : 0;
+        unsigned mode=reason==1 ? 2 : reason==7 ? 7 : 6;
+        auto plan=PlanGrid(6,mode,6);
+        assert(bool(plan.mode)==(reason<=1 || reason>7));
+        MikuPan_GPUFlushRenderPass();
+        assert(!g_pipeline.temporal.borrowed);
+        if (reason==5) g_texture_write_serial=1000;
+        if (!plan.mode) continue;
+        MarkTextureWritten(6);
+        g_pipeline.copy=true;
+        GridCopied(plan,reason!=8);
+        g_bound_tex[0]=6;
+        g_state.depth_write=reason==9;
+        g_state.depth_test=true;
+        g_state.depth_func=GL_LEQUAL;
+        g_current_shader=HEAT_HAZE_SHADER;
+        assert(BeginActiveScene());
+        if (reason!=10) FinishGridDraw(reason==11,mode,6,reason!=12);
+        if (reason==13) MarkTextureWritten(6);
+        if (reason==14) MarkTextureWritten(1);
+        if (reason==15) ++g_frame_index;
+        if (reason==16) MikuPan_VitaGridAbort(true);
+        if (reason==17) MikuPan_VitaGridAbort(false);
+        if (reason==18) g_textures[6].data=surfaces+7;
+        if (reason==19) g_texture_write_serial=UINT32_MAX;
+        if (reason==20) fault=End;
+        if (reason==21) FinishGridDraw(0,mode,6,true);
+        const bool ok=MikuPan_VitaBlurCanPublish(reason!=22) && MikuPan_VitaCaptureBlur(7);
+        assert(ok==(reason<=1) && g_pipeline.copy && !g_pipeline.grid.mode);
+        if (ok) {
+            assert(g_textures[7].data==surfaces+7 && g_textures[1].data==surfaces+1);
+            dq::Submit(); assert(dq::observed==42);
+        }
+        if (reason==8 || reason==11 || reason==16 || reason==20) assert(g_pipeline.history_failed);
+        fault=None;
+        MikuPan_GPUFlushRenderPass();
+    }
+    puts("post-grid single receipt, D/A/B/C, mode 2/6/7, stream, serial, wrap, Z and DQ OK");
 }
 static void mirrorHistory()
 {
@@ -1002,6 +1066,7 @@ int main()
     assert(!g_pipeline.temporal_readonly);
     captureFailures();
     mirrorHistory();
+    gridHistory();
 }
 '''
         self.compile_and_run("test_opt60_deferred_scene", harness)
@@ -1105,7 +1170,7 @@ int main() {
         float two[2][4] = {{.02f,.02f,.05f,.05f}, {.88f,.88f,.92f,.92f}};
         const uint32_t before_serial = g_textures[scratch].write_serial;
         fail_draw = 2;
-        assert(!MikuPan_VitaGpuTryGridCopy(scene, scratch, 960, 544, two, 2));
+        assert(!MikuPan_VitaGpuTryGridCopy(scene, scratch, 960, 544, two, 2,0,0));
         assert(draws == 2 && g_textures[scratch].write_serial != before_serial);
         fail_draw = 0;
     }
@@ -1139,7 +1204,7 @@ int main() {
     }
     reset();
     const int base = draws, start = begins;
-    assert(MikuPan_VitaGpuTryGridCopy(scene, scratch, 960, 544, eight, 8));
+    assert(MikuPan_VitaGpuTryGridCopy(scene, scratch, 960, 544, eight, 8,0,0));
     assert(draws == base + 8 && begins == start + 1 && begins == ends);
 }
 '''

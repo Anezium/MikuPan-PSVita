@@ -1450,7 +1450,9 @@ extern "C" void MikuPan_VitaGpuNoteScreenCopyPhaseReused(void);
 extern "C" void MikuPan_VitaGpuSetCopyReason(int reason);
 #ifdef MIKUPAN_VITA_GRID_TILE_COPY
 extern "C" int MikuPan_VitaGpuTryGridCopy(unsigned int src, unsigned int dst, int width, int height,
-                                          const float (*boxes)[4], int count);
+                                          const float (*boxes)[4], int count,
+                                          unsigned mode=0, unsigned indices=0);
+extern "C" void MikuPan_VitaGridAbort(bool failed);
 extern "C" void MikuPan_VitaGpuNoteGridWrite(unsigned int vao, int vertices, int indices, const float box[4]);
 #endif
 extern "C" void MikuPan_VitaGpuSceneNdcBoxToUv(const float ndc[4], float out[4]);
@@ -2423,6 +2425,9 @@ static int MikuPan_UpdateScreenCopyTextureIndexed(sceGsTex0 *tex,
         MikuPan_ScreenCopyAuraBridgeInvalidate(&g_screen_copy_phase);
     }
 
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+    MikuPan_VitaGridAbort(false);
+#endif
     // This scratch copy only feeds the calling draw, not a persistent capture.
     if (mikupan_hidden_game_tick)
     {
@@ -2667,15 +2672,20 @@ static int MikuPan_UpdateScreenCopyTextureIndexed(sceGsTex0 *tex,
             {
                 partial = MikuPan_VitaGpuTryGridCopy(source_texture, g_screen_copy_texture,
                                                      copy_w, copy_h, reuse->dirty_box,
-                                                     reuse->dirty_count) != 0;
+                                                     reuse->dirty_count,0,0) != 0;
             }
             if (live_scene && (grid || aura) && g_review_step == PHOTO_OFF &&
                 buffer && indices && vertex_count > 0 && index_count > 0)
             {
                 float samples[4];
                 MikuPan_ScreenCopyFootprint(buffer, vertex_count, sample, copy_w, copy_h, samples);
-                partial = MikuPan_VitaGpuTryGridCopy(source_texture, g_screen_copy_texture,
-                                                   copy_w, copy_h, &samples, 1) != 0;
+                const bool local=grid && !use_feedback && !source_override && tex->TBP0==0x1a40 &&
+                    source_texture==render_back_msaa.texture.id;
+                const int tiled=MikuPan_VitaGpuTryGridCopy(source_texture,g_screen_copy_texture,
+                    copy_w,copy_h,&samples,1,local ? (sample==MIKUPAN_SCREEN_COPY_SAMPLE_GHOST ? 6 : 2) : 0,
+                    index_count);
+                if (tiled<0) { MikuPan_ScreenCopyPhaseInvalidate(); return 0; }
+                partial=tiled!=0;
             }
 #endif
             if (!partial)
@@ -4118,6 +4128,9 @@ void MikuPan_RenderScreenCopyTriangles3DSTQIndexed(sceGsTex0 *tex, float *buffer
         if (!MikuPan_GPUPrepareIndexedStream(vertex_count * sizeof(float[12]),
                                               index_count * sizeof(uint16_t)))
         {
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+            MikuPan_VitaGridAbort(true);
+#endif
             MikuPan_RestoreParticleTriangleState();
             return;
         }

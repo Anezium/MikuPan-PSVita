@@ -40,6 +40,22 @@ struct Intent
     }
 };
 
+struct Grid
+{
+    Surface scene, spare, scratch;
+    unsigned mode=0, indices=0;
+    bool drawn=false;
+
+    bool ready(const Intent &i, uint32_t tick, Surface live, Surface other,
+               Surface d, Surface prev, Surface z, uint32_t serial) const
+    {
+        return mode && drawn && tick==i.frame && scene.same(live) && spare.same(other) &&
+               scratch.same(d) && i.previous.same(prev) && i.depth.same(z) &&
+               serial==scene.serial && serial && serial!=UINT32_MAX &&
+               scratch.serial && scratch.serial==serial-1;
+    }
+};
+
 struct Pair
 {
     Surface current, previous;

@@ -557,6 +557,7 @@ struct { int tex0_unit=0,tex1_unit=1; } g_fs_params[FS_HALL_BLUR_PAIR+1];
 struct Pipeline {
     struct { unsigned current; int *vp,*fp; void *base; } hall;
     Temporal::Pair pair;
+    bool history_failed=false;
     unsigned count=0,hblur_hits=0;
     bool queue=false,copy=false;
 } g_pipeline;
@@ -582,7 +583,7 @@ void MarkTextureWritten(unsigned) {}
 bool PipelineMarkers() { return true; }
 #include "hall_draw.inc"
 void test() {
-    for (failure=0;failure<=10;++failure) {
+    for (failure=0;failure<=16;++failure) {
         g_pipeline=Pipeline{};
         MikuPan_VitaFinderSkipMask=failure==1 ? MIKUPAN_HALL_SKIP_BLURPAIR : 0;
         const bool deferred=DeferHallBase(2,&g_ctx,&g_ctx,ring);
@@ -604,9 +605,23 @@ void test() {
         if (failure==7) g_pipeline.copy=true;
         if (failure==9) prev[7]=0;
         if (failure==10) prev[12]=.99f;
-        assert(TryHall(GL_TRIANGLES,0,6)==!failure);
-        assert(!g_pipeline.count && g_pipeline.hblur_hits==!failure);
-        if (failure) {
+        if (failure>=11) {
+            g_pipeline.copy=true;
+            g_pipeline.pair={BlurSurface(2),BlurSurface(3),g_frame_index,true};
+            for (int j=0;j<6;++j) {
+                auto p=prev+j*12;
+                p[8]=p[0] ? 1 : -1; p[9]=p[1] ? -1 : 1;
+                if (failure!=12) p[7]=1;
+            }
+            if (failure==13) ++g_pipeline.pair.previous.serial;
+            if (failure==14) ++g_pipeline.pair.current.address;
+            if (failure==15) ++g_pipeline.pair.frame;
+            if (failure==16) g_pipeline.pair.copied=false;
+        }
+        const bool hit=!failure || failure==11;
+        assert(TryHall(GL_TRIANGLES,0,6)==hit);
+        assert(!g_pipeline.count && g_pipeline.hblur_hits==hit);
+        if (!hit) {
             assert(g_pipeline.hall.current==(deferred ? 2u : 0u));
             continue;
         }

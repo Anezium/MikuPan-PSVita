@@ -1052,7 +1052,7 @@ static inline bool IsMeshVS(GxmVsId id)
 }
 
 static bool ClipFinderMesh();
-static void ApplyViewportAndClip();
+static inline void ApplyViewportAndClip();
 // The first real draw may share the write serial of a deferred clear.
 static uint32_t g_black_scene_serial = 0;
 // A target can span multiple GXM scenes. Latch any failure until the next bind.
@@ -1134,6 +1134,8 @@ enum GxmFsId
     FS_MOVIE_YUV,
     FS_HEAT_GHOST,
     FS_HALL_TEMPORAL_COMPOSITE,
+    FS_MESH_OPAQUE_SPOT1DU,
+    FS_MESH_CUTOUT_SPOT1DU,
     FS_COUNT
 };
 
@@ -1223,16 +1225,16 @@ static_assert(FS_MESH_OPAQUE_SPOT2 == 24 && FS_MESH_CUTOUT_SPOT2 == 25 &&
 static_assert(FS_MESH_OPAQUE_SPOT3DU == 38 && FS_MESH_CUTOUT_SPOT3DU == 39 &&
               FS_MESH_OPAQUE_SPOT3SU == 40 && FS_MESH_CUTOUT_SPOT3SU == 41 &&
               FS_POSTPROCESS_GRADE == 42 && FS_MOVIE_YUV == 43 &&
-              FS_HEAT_GHOST == 44 && FS_COUNT == 46,
+              FS_HEAT_GHOST == 44 && FS_MESH_OPAQUE_SPOT1DU == 46 && FS_MESH_CUTOUT_SPOT1DU == 47 && FS_COUNT == 48,
               "GxmFsId spot3 order is part of the fast-path bitmask contract");
 
 static constexpr uint64_t kOpaqueMeshFastFsMask =
-    GxmEnumBit(FS_MESH_OPAQUE_FAST) | GxmEnumBit(FS_MESH_OPAQUE_SPOT1) |
+    GxmEnumBit(FS_MESH_OPAQUE_SPOT1DU) | GxmEnumBit(FS_MESH_OPAQUE_FAST) | GxmEnumBit(FS_MESH_OPAQUE_SPOT1) |
     GxmEnumBit(FS_MESH_OPAQUE_SPOT) | GxmEnumBit(FS_MESH_OPAQUE_SPOT2) |
     GxmEnumBit(FS_MESH_OPAQUE_SPOT2DU) | GxmEnumBit(FS_MESH_OPAQUE_SPOT2SU) |
     GxmEnumBit(FS_MESH_OPAQUE_SPOT3DU) | GxmEnumBit(FS_MESH_OPAQUE_SPOT3SU);
 static constexpr uint64_t kCutoutMeshFsMask =
-    GxmEnumBit(FS_MESH_CUTOUT_FAST) | GxmEnumBit(FS_MESH_CUTOUT_SPOT1) |
+    GxmEnumBit(FS_MESH_CUTOUT_SPOT1DU) | GxmEnumBit(FS_MESH_CUTOUT_FAST) | GxmEnumBit(FS_MESH_CUTOUT_SPOT1) |
     GxmEnumBit(FS_MESH_CUTOUT_SPOT) | GxmEnumBit(FS_MESH_CUTOUT) |
     GxmEnumBit(FS_MESH_CUTOUT_SPOT2) | GxmEnumBit(FS_MESH_CUTOUT_SPOT2DU) |
     GxmEnumBit(FS_MESH_CUTOUT_SPOT2SU) | GxmEnumBit(FS_MESH_CUTOUT_SPOT3DU) |
@@ -1293,7 +1295,8 @@ static const char *kFsNames[FS_COUNT] = {
     "mesh_cutout_spot3su_f",
     "postprocess_grade_f",
     "movie_yuv_f",
-    "heat_ghost_f", "hall_temporal_composite_f"
+    "heat_ghost_f", "hall_temporal_composite_f",
+    "mesh_opaque_spot1du_f", "mesh_cutout_spot1du_f"
 };
 
 struct LoadedProgram
@@ -1401,6 +1404,7 @@ static bool g_finder_dither_boost_ready = false;
 static bool g_solid_color_ready = false;
 static bool g_spot2_ready = false;
 static bool g_color_spots_ready = false;
+static bool g_spot1du_ready = false;
 static bool g_spot3_ready = false;
 static bool g_color_spots3_ready = false;
 static bool g_grade_ready = false;
@@ -2500,6 +2504,7 @@ struct UniformImage
     bool gens_valid = false;
     bool mono_lights = false;
     bool mono_texel = false;
+    uint8_t diffuse_slot = 0;
     uint32_t fog_gen = 0;
     uint32_t surface_gen = 0;
     uint32_t lights_gen = 0;
@@ -3439,6 +3444,7 @@ struct MonoDraw
     unsigned color_slot = 4;
     bool lights = false;
     bool vertex_failed = false;
+    uint8_t diffuse_slot = 0;
 };
 
 static inline float MonoValue(const float *rgb)
@@ -3838,9 +3844,14 @@ static bool MeshBlendIsNoop(bool cutout_discards, bool local_opaque = false)
     return !t.has_semi_alpha && (cutout_discards || !t.has_cutout);
 }
 
+static inline bool IsSingleDiffuse(GxmFsId fs)
+{
+    return fs==FS_MESH_OPAQUE_SPOT1DU || fs==FS_MESH_CUTOUT_SPOT1DU;
+}
+
 static inline bool IsFastColorSpot(GxmFsId fs)
 {
-    return (unsigned int)(fs - FS_MESH_OPAQUE_SPOT2DU) <=
+    return IsSingleDiffuse(fs) || (unsigned int)(fs - FS_MESH_OPAQUE_SPOT2DU) <=
            (unsigned int)(FS_MESH_CUTOUT_SPOT2SU - FS_MESH_OPAQUE_SPOT2DU);
 }
 
@@ -3970,8 +3981,11 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                         return true;
                     return mono && PrepareMonoDraw(*mono, sh, g_uniforms.uFlags3[0], g_uniforms.uFlags2[0]);
                 };
-                if (diag && n_spots==2) diag->spot_mask=3;
-                if (no_special && n_spots && OutsideAllSpots(**out_spots,diag ? &diag->spot_mask : nullptr))
+                unsigned mask=3;
+                const bool outside=no_special && n_spots &&
+                    OutsideAllSpots(**out_spots,n_spots==2 ? &mask : nullptr);
+                if (diag && n_spots==2) diag->spot_mask=mask;
+                if (outside)
                     *out_fs = needs_cutout ? FS_MESH_CUTOUT_FAST : FS_MESH_OPAQUE_FAST;
                 else if (no_special && n_spots == 2 && g_spot2_ready &&
                     !MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_SPOT2))
@@ -3980,6 +3994,11 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                     {
                         if ((*out_spots)->has_specular)
                             *out_fs = needs_cutout ? FS_MESH_CUTOUT_SPOT2SU : FS_MESH_OPAQUE_SPOT2SU;
+                        else if (mono && g_spot1du_ready && (mask==1 || mask==2))
+                        {
+                            mono->diffuse_slot=mask-1;
+                            *out_fs=needs_cutout ? FS_MESH_CUTOUT_SPOT1DU : FS_MESH_OPAQUE_SPOT1DU;
+                        }
                         else
                             *out_fs = needs_cutout ? FS_MESH_CUTOUT_SPOT2DU : FS_MESH_OPAQUE_SPOT2DU;
                     }
@@ -4577,7 +4596,9 @@ static void PutMeshRgb(UniformImage &image, const GxmUniformParam &param,
         const uint32_t spots_gen = &spots == &g_cached_spots ? g_cached_spots_gen : 0U;
         const bool lights_same = fimg.mono_lights == mono.lights;
         const bool spots_same = fimg.gens_valid && lights_same &&
-                                fimg.spots == &spots && fimg.spots_gen == spots_gen;
+                                fimg.spots == &spots && fimg.spots_gen == spots_gen &&
+                                fimg.diffuse_slot == mono.diffuse_slot;
+        fimg.diffuse_slot=mono.diffuse_slot;
         fimg.mono_lights = mono.lights;
 
         const bool spot1 = fs == FS_MESH_OPAQUE_SPOT1 || fs == FS_MESH_CUTOUT_SPOT1;
@@ -4603,6 +4624,15 @@ static void PutMeshRgb(UniformImage &image, const GxmUniformParam &param,
             }
             if (!spots_same && spot3)
                 UploadThreeSpots(fimg, fp, spots);
+            else if (!spots_same && IsSingleDiffuse(fs))
+            {
+                const unsigned k=mono.diffuse_slot;
+                const float params[4]={spots.intens[k][0],spots.intens[k][1],spots.pow[k][0],0};
+                UniPut(fimg,fp.uSpotPos,4,spots.pos[k]);
+                UniPut(fimg,fp.uSpotDir,4,spots.dir[k]);
+                PutMeshRgb(fimg,fp.uSpotDiff,4,spots.diff[k]);
+                UniPut(fimg,fp.uSpotInt,4,params);
+            }
             else if (!spots_same && (spot1 || spot2))
                 UploadOneOrTwoSpots(fimg, fp, spots, spot1);
         }
@@ -5101,6 +5131,13 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
         fs = cutout ? FS_MESH_CUTOUT_SPOT : FS_MESH_OPAQUE_SPOT;
         fp = GetOrCreateFragmentProgram(
             fs, vs, eff_blend, g_state.blend_mode_low, g_state.color_mask, g_target_is_r8);
+    }
+    if (!fp && IsSingleDiffuse(fs))
+    {
+        g_spot1du_ready=false;
+        mono.diffuse_slot=0;
+        fs=cutout ? FS_MESH_CUTOUT_SPOT2DU : FS_MESH_OPAQUE_SPOT2DU;
+        fp=GetOrCreateFragmentProgram(fs,vs,eff_blend,g_state.blend_mode_low,g_state.color_mask,g_target_is_r8);
     }
     if (!fp && IsFastColorSpot(fs))
     {
@@ -10718,6 +10755,8 @@ int MikuPan_InitShaders()
                p.uSpotPos.p && p.uSpotDir.p && p.uSpotDiff.p && (diffuse || p.uSpotSpec.p) && p.uSpotInt.p;
     };
     g_spot2_ready = ok && spot2_valid(FS_MESH_OPAQUE_SPOT2) && spot2_valid(FS_MESH_CUTOUT_SPOT2);
+    g_spot1du_ready = ok && spot2_valid(FS_MESH_OPAQUE_SPOT1DU,true) &&
+        spot2_valid(FS_MESH_CUTOUT_SPOT1DU,true);
     g_color_spots_ready = g_spot2_ready &&
         spot2_valid(FS_MESH_OPAQUE_SPOT2DU, true) && spot2_valid(FS_MESH_CUTOUT_SPOT2DU, true) &&
         spot2_valid(FS_MESH_OPAQUE_SPOT2SU) && spot2_valid(FS_MESH_CUTOUT_SPOT2SU);

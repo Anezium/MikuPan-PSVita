@@ -1,5 +1,6 @@
 // Compiled by test_vita_mesh_shaders.py against the production GXM code.
 #include "test_vita_mesh_gxm.h"
+#include <random>
 
 alignas(16) static uint8_t ring[kUniRingSliceBytes * kRingSlots];
 static unsigned draws, checks, faults;
@@ -136,7 +137,7 @@ static void uniforms(const SceGxmProgram &p, const void *buf) {
     const auto &u = g_uniforms;
     const auto &l = g_lights;
     const bool world = string(p.name).find("mesh_0xA_") == 0 || string(p.name).find("_skin") != string::npos;
-    const bool pair = string(p.name).find("_spot2") != string::npos || string(p.name).find("_spot3") != string::npos;
+    const bool pair = string(p.name).find("_spot1du") != string::npos || string(p.name).find("_spot2") != string::npos || string(p.name).find("_spot3") != string::npos;
     const int par = std::clamp(l.uParCount[0], 0, 3), point = std::clamp(l.uPointCount[0], 0, 3);
     for (const auto &f : p.fields) {
         const string n = f.name;
@@ -252,6 +253,103 @@ static void draw(const string &v, const string &f, bool blend = false) {
 
 static void mesh_draw(int shape, const string &v, const string &f, bool cut = false, bool blend = false) {
     draw(vertex(shape, v), fragment(cut, f), blend);
+}
+
+#include "test_vita_mesh_parity.h"
+
+// parflat evaluates light zero unconditionally. Compare with the full vertex
+// after actual selection and buffer binding, including stale inactive lights.
+static void fuzz_parflat() {
+    unsigned pairs = 0;
+    for (unsigned seed : {6u, 163u, 907423u}) {
+        std::mt19937 rng(seed);
+        auto value = [&]() { return float(int(rng() % 8193) - 4096) / 2048.f; };
+        auto rgb = [&]() { return cg::float3{value(), value(), value()}; };
+        for (int shape : {0, 1, 2}) for (int n : {1, 2, 3}) for (bool cut : {false, true}) {
+            mesh(shape, cut);
+            g_textures[1].has_cutout = cut;
+            ++g_frame_index;
+            for (int i = 0; i < 128; ++i) {
+                auto l = lighting(n, 0);
+                for (int k = 0; k < 3; ++k) {
+                    l.uAmbient[k] = value();
+                    for (int j = 0; j < 3; ++j) {
+                        l.uParDir[j][k] = value();
+                        l.uParDiffuse[j][k] = value();
+                        l.uParHalfway[j][k] = value();
+                        l.uParSpecular[j][k] = j < n ? 0.f : value();
+                    }
+                }
+                // One source accepts either kind, two or three need a nonzero specular RGB.
+                if (n > 1 || (i & 1))
+                    l.uParSpecular[i % n][i % 3] = i & 2 ? .5f : -0.00001f;
+                lights(l);
+                float fog[] = {0, 1, value(), value()};
+                MikuPan_GPUSetVec4("uFog", fog);
+                cg::Vertex input{{rgb(), 1}, {rgb(), 0}, {value(), value()}, rgb()};
+                if (i % 8 == 0) input.aNormal = {{0, 0, 0}, 0};
+                if (i % 8 == 1) input.aNormal = {{1e-8f, -0.f, 0}, 0};
+                assert(g_vertex_variants);
+                g_vertex_variants = false;
+                mesh_draw(shape, "", "fast", cut);
+                auto full = cg::run(input);
+                g_vertex_variants = true;
+                mesh_draw(shape, "parflat", "fast", cut);
+                cg::compare(full, cg::run(input), true);
+                ++pairs;
+            }
+        }
+    }
+    printf("%u bit-exact parflat pairs (%s)\n", pairs, force_sdk ? "SDK" : "direct");
+}
+
+static void vertex_parity() {
+    // Both sides use the real patcher selection and uniform uploads. Run the
+    // reference before rebinding, since the SDK path reuses its reservation.
+    const cg::Vertex inputs[] = {
+        {{{0, 0, 0}, 1}, {{0, 0, 0}, 0}, {0, 1}, {0, 0, 0}},
+        {{{-2, 1, -3}, 1}, {{-1, 0, 0}, 0}, {-2, .5f}, {1, .2f, .8f}},
+        {{{.1f, 4, -2}, 1}, {{.1f, .2f, .9f}, 0}, {.2f, .7f}, {.1f, .3f, .5f}},
+        {{{4, -3, -8}, 1}, {{1e-8f, 0, 0}, 0}, {1, 3}, {1, 1, 1}},
+    };
+    const float fogs[][4] = {{0, 1, 1, 0}, {0, 1, -.25f, 2.f}, {0, 1, .5f, -2.f}};
+    unsigned pairs = 0;
+    for (int shape : {0, 1, 2}) for (bool flat : {false, true}) for (bool cut : {false, true}) {
+        mesh(shape, cut);
+        g_textures[1].has_cutout = cut;
+        const string fs = flat ? "fast" : "spot1";
+        for (int invalid : {-1, 4}) {
+            lights(lighting(invalid, flat ? 0 : 1));
+            mesh_draw(shape, "", fs, cut);
+        }
+        for (int n = 0; n <= 3; ++n) for (int spec = -1; spec < n * 3; ++spec) {
+            auto l = lighting(n, flat ? 0 : 1);
+            if (spec >= 0) l.uParSpecular[spec / 3][spec % 3] = .625f;
+            if (n < 3) l.uParSpecular[n][1] = 2; // Inactive tail must be ignored.
+            lights(l);
+            string variant = n == 0 ? (shape == 2 ? "amb" : "") :
+                             n >= 2 && spec < 0 ? "diff" : "par";
+            if (flat && n) variant += "flat";
+            for (const auto &fog : fogs) {
+                MikuPan_GPUSetVec4("uFog", fog);
+                assert(g_vertex_variants);
+                g_vertex_variants = false;
+                mesh_draw(shape, "", fs, cut);
+                cg::Varyings full[std::size(inputs)];
+                for (size_t i = 0; i < std::size(inputs); ++i) full[i] = cg::run(inputs[i]);
+                g_vertex_variants = true;
+                mesh_draw(shape, variant, fs, cut);
+                for (size_t i = 0; i < std::size(inputs); ++i) {
+                    cg::compare(full[i], cg::run(inputs[i]), flat && n);
+                    ++pairs;
+                }
+            }
+            l.uPointCount[0] = 1;
+            lights(l);
+            mesh_draw(shape, "", fs, cut);
+        }
+    }
+    printf("%u bit-exact vertex pairs (%s)\n", pairs, force_sdk ? "SDK" : "direct");
 }
 
 static void combinations() {
@@ -620,7 +718,23 @@ static void spot_bounds() {
     mesh(2, true);
     l.uSpotPos[1][2] = 30;
     lights(l);
-    mesh_draw(2, "diff", "spot2du"); // One cone reaches it. Keep the pair.
+    active={1};
+    mesh_draw(2, "diff", "spot1du");
+    // Move the same geometry between cones without changing the light generation.
+    l.uSpotPos[0][0]=-100; l.uSpotPos[1][0]=100;
+    l.uSpotPos[0][2]=30;
+    lights(l);
+    for (bool cut : {false,true}) for (int slot : {1,0,1,1,0}) {
+        mv[12]=l.uSpotPos[slot][0];
+        MikuPan_GPUSetMatrix4("modelView",mv);
+        g_textures[1].has_cutout=cut;
+        active={slot};
+        mesh_draw(2,"diff","spot1du",cut);
+    }
+    mv[12]=0;
+    MikuPan_GPUSetMatrix4("modelView",mv);
+    g_textures[1].has_cutout=false;
+    l=lighting(2,2);
     l.uSpotPos[1][2] = 0;
     lights(l);
     mesh_draw(2, "diffflat", "fast");
@@ -674,13 +788,20 @@ static void program_failures() {
         assert(MikuPan_InitShaders() == 0);
         const auto ordinary_fs = fragment(cut, flat ? "fast" : "spot1");
         draw(vs ? n : vertex(shape), vs ? ordinary_fs : n);
+        if (vs) {
+            fixture();
+            assert(MikuPan_InitShaders() == 0);
+            fault.failed_link = n; // Same fragment must still link against the full VS.
+            draw(vertex(shape), ordinary_fs);
+            assert(!g_vertex_variants);
+            ++faults;
+        }
         for (int i = -2; i < int(p.fields.size()); ++i) {
             if (i >= 0 && p.fields[i].kind == 0) continue;
             fixture();
             if (i == -2) fault.unloaded = n;
             else if (i == -1) fault.patch = n;
-            else if (n == "uBoneRows" || n == "uSkinParams") { continue; }
-        else {
+            else {
                 fault.missing_in = n;
                 fault.missing = p.fields[i].name;
             }
@@ -822,6 +943,12 @@ int main(int argc, char **argv) {
                     return 1;
                 }
             }
+        }
+        else if (suite == "parity") {
+            reset();
+            assert(MikuPan_InitShaders() == 0);
+            fuzz_parflat();
+            vertex_parity();
         }
         else if (suite == "programs") program_failures();
         else if (suite == "uniforms") uniform_failures();

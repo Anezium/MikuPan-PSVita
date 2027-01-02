@@ -38,6 +38,7 @@ set(SHADER_FILES
   mesh_0x2_parflat_v mesh_0xA_parflat_v mesh_0x12_parflat_v
   mesh_0x2_diff_v mesh_0xA_diff_v mesh_0x12_diff_v
   mesh_0x2_diffflat_v mesh_0xA_diffflat_v mesh_0x12_diffflat_v
+  mesh_opaque_spot1du_f mesh_cutout_spot1du_f
   mesh_opaque_spot2du_f mesh_cutout_spot2du_f
   mesh_opaque_spot2su_f mesh_cutout_spot2su_f
   mesh_opaque_spot3du_f mesh_cutout_spot3du_f

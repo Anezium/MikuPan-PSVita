@@ -59,7 +59,7 @@ struct SceGxmTexture { uint32_t id, min, mag, revision; };
 #include "gxm_types.inc"
 
 static struct {
-    string unloaded, missing_in, missing, patch, second_patch;
+    string unloaded, missing_in, missing, patch, second_patch, failed_link;
     int allocation, bind, reserve;
     bool no_reservation, fail_write, fail_stream, fail_sampler;
 } fault;
@@ -180,6 +180,7 @@ static int sceGxmShaderPatcherCreateVertexProgram(int, SceGxmShaderPatcherId p,
 static int sceGxmShaderPatcherCreateFragmentProgram(int, SceGxmShaderPatcherId p,
         int, int, const SceGxmBlendInfo *blend, const SceGxmProgram *link, SceGxmFragmentProgram **out) {
     if (fault.patch == p->name || fault.second_patch == p->name) return -1;
+    if (link && fault.failed_link == link->name) return -1;
     fp_store.push_back({p, link, *blend});
     *out = &fp_store.back();
     return 0;

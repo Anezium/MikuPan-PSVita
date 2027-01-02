@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the actual GXM mesh selector, patch cache and uniform uploads on a host.
 
-Run python3 tools/test_vita_mesh_shaders.py -v. Only the C++17 compiler and
-the checked-in shaders are needed. Set MIKUPAN_SANITIZE=address,undefined
+Run python3 tools/test_vita_mesh_shaders.py -v with Bash, a C++17 compiler and
+the checked-in shaders. Set MIKUPAN_SANITIZE=address,undefined
 for bounds and lifetime checks. The host mocks do not render any pixels.
 """
 
@@ -157,6 +157,46 @@ def screen_copy_fixture(destination, code):
     (destination / "depth_query.inc").write_text("\n".join(query), encoding="utf-8")
 
 
+def vertex_sources():
+    """Compile the shipped vertex arithmetic as C++ with the host Cg subset.
+
+    Only adapt the entry point, semantics and vector swizzles. Read uniforms
+    by name from the selected GXP's actual bound buffer, including array slots.
+    """
+    semantics = {"aPos": "POSITION", "aNormal": "NORMAL", "aUV": "TEXCOORD0", "aColor": "COLOR",
+                 "vPos": "POSITION", "vUV": "TEXCOORD0", "vLitColor": "TEXCOORD1",
+                 "vNormalVS": "TEXCOORD4", "vViewPos": "TEXCOORD5"}
+    functions, table = [], []
+    for path in sorted(SHADERS.glob("mesh_0x*_v.cg")):
+        if "_skin" in path.stem:
+            continue
+        source = path.read_text(encoding="utf-8")
+        helpers, main = source.split("void main(", 1)
+        params, body = main.split(")", 1)
+        bindings = []
+        for param in params.split(","):
+            decl, _, semantic = param.strip().partition(" : ")
+            if decl.startswith("uniform "):
+                _, kind, name = decl.split()
+                field = name.split("[")[0]
+                bindings.append(f'{kind} {name}; read_uniform("{field}", {field});')
+                continue
+            if " out " in decl:
+                kind, _, name = decl.split()
+                bindings.append(f"{kind} &{name} = output.{name};")
+            else:
+                kind, name = decl.split()
+                bindings.append(f"const {kind} {name} = input.{name};")
+            if semantics[name] != semantic:
+                raise ValueError(f"{path.name}: expected {semantics[name]} for {name}")
+        code = (f"namespace {path.stem} {{\n{helpers}\n"
+                "void run(const Vertex &input, Varyings &output) {\n"
+                + "\n".join(bindings) + "\n" + body + "\n}\n}")
+        functions.append(re.sub(r"\.(xyz|rgb)\b", ".xyz()", code))
+        table.append(f'{{"{path.stem}", {path.stem}::run}}')
+    return "\n".join(functions) + "\nconst Shader shaders[] = {\n" + ",\n".join(table) + "\n};"
+
+
 def generate(destination):
     code = GPU.read_text(encoding="utf-8")
     screen_copy_fixture(destination, code)
@@ -212,6 +252,7 @@ def generate(destination):
     elif "static inline bool IsMeshVS(" in code:
         body.insert(0, section(code, "static inline bool IsMeshVS(", "static inline int DrawGxm("))
     (destination / "gxm_renderer.inc").write_text("\n".join(body), encoding="utf-8")
+    (destination / "mesh_vertex.inc").write_text(vertex_sources(), encoding="utf-8")
 
 
 class MeshShaderTest(unittest.TestCase):
@@ -235,6 +276,19 @@ class MeshShaderTest(unittest.TestCase):
 
     def test_draws(self):
         subprocess.run([self.exe, "draws"], cwd=self.work, check=True)
+
+    def test_vertex_parity(self):
+        subprocess.run([self.exe, "parity"], cwd=self.work, check=True)
+
+    def test_release_preset(self):
+        # Capture the actual configure arguments without invoking the SDK.
+        script = ROOT / "tools/build-vita-release.sh"
+        args = subprocess.check_output(
+            ["bash", "-c", r'cmake() { printf "%s\n" "$@"; }; source /dev/stdin',
+             str(script), "EU", "out"], input=script.read_text(encoding="utf-8"), text=True)
+        flags = [s for s in args.splitlines() if s.startswith("-DMIKUPAN_VITA_SHORT_MESH_VS=")]
+        self.assertEqual(flags, ["-DMIKUPAN_VITA_SHORT_MESH_VS=ON"])
+        self.assertIn("-DMIKUPAN_REGION=EU", args.splitlines())
 
     def test_effects(self):
         subprocess.run([self.exe, "effects"], cwd=self.work, check=True)

@@ -39,8 +39,8 @@ struct MikuPan_PipelineInfo
     struct BufferRef { unsigned id = 1; } buffers[1];
     unsigned ibo = 2;
 };
-static MikuPan_PipelineInfo g_pipeline;
-static MikuPan_PipelineInfo *MikuPan_GetPipelineInfo(int) { return &g_pipeline; }
+static MikuPan_PipelineInfo g_effect_pipeline;
+static MikuPan_PipelineInfo *MikuPan_GetPipelineInfo(int) { return &g_effect_pipeline; }
 
 static struct {
     int vertex_count;

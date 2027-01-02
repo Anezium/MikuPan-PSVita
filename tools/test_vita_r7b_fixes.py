@@ -236,6 +236,8 @@ void InvalidateDrawCache() {}
 void PerfAddTicks(...) {}
 uint64_t SDL_GetPerformanceCounter() { return 0; }
 void MikuPan_GPUFlushRenderPass();
+void FlushFinder() {}
+struct { bool predicted; struct { void cancel() {} } temporal; } g_pipeline;
 int begins, ends, error;
 """ + section(src, "/* Active GXM scene tracking */", "/* Wrap-around allocation cursors") + r"""
 bool BeginActiveScene() {

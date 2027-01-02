@@ -26,6 +26,7 @@ OPAQUE_MUST_NOT_DISCARD.update({"untex_positive_f", "postprocess_invert128_f"})
 OPAQUE_MUST_NOT_DISCARD.update({"heat_pair_f"})
 OPAQUE_MUST_NOT_DISCARD.update({
     "hall_temporal_composite_f",
+    "mesh_opaque_spot1du_f",
     "mesh_opaque_spot2du_f",
     "mesh_opaque_spot2su_f",
     "mesh_opaque_spot3du_f",

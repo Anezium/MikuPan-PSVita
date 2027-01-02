@@ -17,28 +17,22 @@ float4 main(
     float4 source = tex2D(uTexture, vUV) * vColor;
     float3 color = source.rgb;
 
-    if (uPadFlags.x > 0.5f)
+    float feedback = saturate(uPs2Feedback.x);
+    if (uPadFlags.x > 0.5f && feedback > 0.001f)
     {
-        float strength = saturate(uPs2Feedback.x);
-        if (strength > 0.001f)
+        float ghost = clamp(uPs2Feedback.w * feedback, 0.0f, 0.20f);
+        if (uPadFlags.y > 0.5f && ghost > 0.0001f)
         {
-            if (uPadFlags.y > 0.5f)
-            {
-                float ghost = clamp(uPs2Feedback.w * strength, 0.0f, 0.20f);
-                if (ghost > 0.0001f)
-                {
-                    float2 texel = float2(1.0f, 1.0f) / max(uTextureSize.xy, float2(1.0f, 1.0f));
-                    float2 cuv = clamp(vUV, texel * 0.5f, float2(1.0f, 1.0f) - texel * 0.5f);
-                    float3 prev = tex2D(uAuxTexture, cuv).rgb;
-                    color = lerp(color, prev, ghost);
-                }
-            }
-            float burn = saturate(uPs2Feedback.y * strength);
-            color = lerp(color, color * color, burn);
-            float sat = lerp(1.0f, clamp(uPs2Feedback.z, 0.5f, 1.5f), strength);
-            float luma = dot(color, float3(0.299f, 0.587f, 0.114f));
-            color = lerp(float3(luma, luma, luma), color, sat);
+            float2 texel = float2(1.0f, 1.0f) / max(uTextureSize.xy, float2(1.0f, 1.0f));
+            float2 cuv = clamp(vUV, texel * 0.5f, float2(1.0f, 1.0f) - texel * 0.5f);
+            float3 prev = tex2D(uAuxTexture, cuv).rgb;
+            color = lerp(color, prev, ghost);
         }
+        float burn = saturate(uPs2Feedback.y * feedback);
+        color = lerp(color, color * color, burn);
+        float sat = lerp(1.0f, clamp(uPs2Feedback.z, 0.5f, 1.5f), feedback);
+        float luma = dot(color, float3(0.299f, 0.587f, 0.114f));
+        color = lerp(float3(luma, luma, luma), color, sat);
     }
 
     if (uFlags2.x > 0.5f)

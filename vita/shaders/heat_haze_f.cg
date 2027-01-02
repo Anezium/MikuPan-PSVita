@@ -16,49 +16,29 @@ half4 main(
 
     float2 src_uv;
     float2 dst_uv;
-    bool resolve_deform = false;
-    bool modulate_only = false;
     // The CPU uploads exact integers. Avoid a half-way float-to-integer pack on SGX.
     float mode = uFlags2.w;
+    bool resolve_deform = mode == 2.0f;
+    bool modulate_only = mode == 3.0f || mode == 4.0f || mode == 5.0f;
     float2 screen_uv = saturate(vWpos.xy / max(uRenderSize.xy, float2(1.0f, 1.0f)));
 
-    if (mode == 1.0f)
+    if (mode == 1.0f || mode == 4.0f)
     {
         src_uv = screen_uv;
         dst_uv = screen_uv;
     }
-    else if (mode == 2.0f)
+    else if (mode == 2.0f || mode == 5.0f)
     {
         src_uv = saturate(vUV);
-        dst_uv = screen_uv;
-        resolve_deform = true;
-    }
-    else if (mode == 3.0f)
-    {
-        src_uv = clamp(uFramebufferUvOffset.xy + vUV * uFramebufferUvScale.xy,
-                       uFramebufferUvOffset.xy,
-                       uFramebufferContentUvMax.xy);
-        dst_uv = src_uv;
-        modulate_only = true;
-    }
-    else if (mode == 4.0f)
-    {
-        src_uv = screen_uv;
-        dst_uv = screen_uv;
-        modulate_only = true;
-    }
-    else if (mode == 5.0f)
-    {
-        src_uv = saturate(vUV);
-        dst_uv = src_uv;
-        modulate_only = true;
+        dst_uv = resolve_deform ? screen_uv : src_uv;
     }
     else
     {
         src_uv = clamp(uFramebufferUvOffset.xy + vUV * uFramebufferUvScale.xy,
                        uFramebufferUvOffset.xy,
                        uFramebufferContentUvMax.xy);
-        dst_uv = clamp(uFramebufferUvOffset.xy + vDstUV * uFramebufferUvScale.xy,
+        dst_uv = mode == 3.0f ? src_uv :
+                 clamp(uFramebufferUvOffset.xy + vDstUV * uFramebufferUvScale.xy,
                        uFramebufferUvOffset.xy,
                        uFramebufferContentUvMax.xy);
     }

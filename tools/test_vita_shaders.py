@@ -45,7 +45,8 @@ class VitaShaderTest(unittest.TestCase):
     def test_compiled_files(self):
         for name, record in self.shaders.items():
             with self.subTest(shader=name):
-                cg = (SHADER_DIR / (name + ".cg")).read_bytes()
+                # The manifest hashes Git's LF sources, including on CRLF checkouts.
+                cg = (SHADER_DIR / (name + ".cg")).read_bytes().replace(b"\r\n", b"\n")
                 gxp = (SHADER_DIR / (name + ".gxp")).read_bytes()
                 self.assertEqual(hashlib.sha256(cg).hexdigest(), record["cg_sha256"])
                 self.assertEqual(hashlib.sha256(gxp).hexdigest(), record["gxp_sha256"])
@@ -60,7 +61,7 @@ class VitaShaderTest(unittest.TestCase):
         for name in OPAQUE_MUST_NOT_DISCARD:
             self.assertFalse(self.shaders[name]["discard"], name)
         for name in ("mesh_cutout_spot_f", "mesh_cutout_spot2_f", "sprite_cutout_f",
-                      "mesh_cutout_spot2du_f",
+                      "mesh_cutout_spot1du_f", "mesh_cutout_spot2du_f",
                       "mesh_cutout_spot2su_f",
                       "mesh_cutout_spot3du_f",
                       "mesh_cutout_spot3su_f"):

@@ -298,7 +298,11 @@ static void cones() {
             lights(l);
             const auto *s = ActiveSpots();
             assert(OutsideAllSpots(*s) == !hits && s->count == n);
-            mesh_draw(2, hits ? "diff" : "diffflat", hits ? full : "fast", cut);
+            if (n==2 && (hits==1 || hits==2)) {
+                active={hits-1};
+                mesh_draw(2,"diff","spot1du",cut);
+                active={0,1};
+            } else mesh_draw(2, hits ? "diff" : "diffflat", hits ? full : "fast", cut);
             g_target = MIKUPAN_GPU_TARGET_MIRROR;
             mesh_draw(2, "diff", full, cut);
             g_target = MIKUPAN_GPU_TARGET_WINDOW;

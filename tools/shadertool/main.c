@@ -175,6 +175,8 @@ static const ShaderSpec kShaders[] = {
     {"mesh_0x2_diffflat_v", SHARK_VERTEX_SHADER},
     {"mesh_0xA_diffflat_v", SHARK_VERTEX_SHADER},
     {"mesh_0x12_diffflat_v", SHARK_VERTEX_SHADER},
+    {"mesh_opaque_spot1du_f", SHARK_FRAGMENT_SHADER},
+    {"mesh_cutout_spot1du_f", SHARK_FRAGMENT_SHADER},
     {"mesh_opaque_spot2du_f", SHARK_FRAGMENT_SHADER},
     {"mesh_cutout_spot2du_f", SHARK_FRAGMENT_SHADER},
     {"mesh_opaque_spot2su_f", SHARK_FRAGMENT_SHADER},

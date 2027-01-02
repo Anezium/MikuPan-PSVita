@@ -11,25 +11,22 @@ float3 CalcPS2NonSpotLights(
 {
     float3 vc = vertexColor + uAmbient.rgb;
 
-    if (uLightCounts.x > 0.5f)
+    float NdotL = max(dot(N, uParDir[0].xyz), 0.0f);
+    float NdotH = max(dot(N, uParHalfway[0].xyz), 0.0f);
+    float s = NdotH * NdotH;
+    vc += uParDiffuse[0].rgb * NdotL + uParSpecular[0].rgb * (s * s);
+    if (uLightCounts.x > 1.5f)
     {
-        float NdotL = max(dot(N, uParDir[0].xyz), 0.0f);
-        float NdotH = max(dot(N, uParHalfway[0].xyz), 0.0f);
-        float s = NdotH * NdotH;
-        vc += uParDiffuse[0].rgb * NdotL + uParSpecular[0].rgb * (s * s);
-        if (uLightCounts.x > 1.5f)
+        NdotL = max(dot(N, uParDir[1].xyz), 0.0f);
+        NdotH = max(dot(N, uParHalfway[1].xyz), 0.0f);
+        s = NdotH * NdotH;
+        vc += uParDiffuse[1].rgb * NdotL + uParSpecular[1].rgb * (s * s);
+        if (uLightCounts.x > 2.5f)
         {
-            NdotL = max(dot(N, uParDir[1].xyz), 0.0f);
-            NdotH = max(dot(N, uParHalfway[1].xyz), 0.0f);
+            NdotL = max(dot(N, uParDir[2].xyz), 0.0f);
+            NdotH = max(dot(N, uParHalfway[2].xyz), 0.0f);
             s = NdotH * NdotH;
-            vc += uParDiffuse[1].rgb * NdotL + uParSpecular[1].rgb * (s * s);
-            if (uLightCounts.x > 2.5f)
-            {
-                NdotL = max(dot(N, uParDir[2].xyz), 0.0f);
-                NdotH = max(dot(N, uParHalfway[2].xyz), 0.0f);
-                s = NdotH * NdotH;
-                vc += uParDiffuse[2].rgb * NdotL + uParSpecular[2].rgb * (s * s);
-            }
+            vc += uParDiffuse[2].rgb * NdotL + uParSpecular[2].rgb * (s * s);
         }
     }
 

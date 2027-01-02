@@ -149,10 +149,11 @@ int g_enemy_out_capture_valid[3], g_enemy_out_capture_width[3], g_enemy_out_capt
 
 static void FlushFinder() {}
 static bool DrawSparseHud(const VaoEntry &, GxmVsId) { assert(false); return false; }
-static struct { unsigned grain, cursor, sampled[5]; bool busy[5]; } g_pipeline{};
+static struct { struct { unsigned current; } hall; unsigned grain, cursor, sampled[5]; bool busy[5]; } g_pipeline{};
 static unsigned g_frame_index;
 static bool CanQueueFinder() { assert(false); return false; }
-static void QueueFinder(unsigned, int, const float *) { assert(false); }
+static bool QueueFinder(unsigned, int, const float *) { assert(false); return false; }
+static bool TryHall(unsigned,int,int) { assert(false); return false; }
 #include "photo_negative.inc"
 
 void EffectCaptures() {

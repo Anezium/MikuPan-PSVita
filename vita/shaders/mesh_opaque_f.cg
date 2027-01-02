@@ -39,28 +39,23 @@ half4 main(
     }
 
     half3 lightCol = vLitColor.rgb;
-    if (uSpotCount.x > 0.5f)
+    for (int k = 0; (float)k < min(uSpotCount.x, 3.0f); k++)
     {
-        for (int k = 0; k < 3; k++)
+        float3 L = uSpotPos[k].xyz - vViewPos;
+        float dist2 = dot(L, L);
+        float inv_dist = rsqrt(max(dist2, 1e-6f));
+        half3 Ldir = (half3)(L * inv_dist);
+        half cd = max(dot(Ldir, uSpotDir[k].xyz), 0.0h);
+        half cos2 = cd * cd;
+        if (cos2 > (half)uSpotInt[k].x)
         {
-            if ((float)k >= uSpotCount.x)
-                break;
-            float3 L = uSpotPos[k].xyz - vViewPos;
-            float dist2 = dot(L, L);
-            float inv_dist = rsqrt(max(dist2, 1e-6f));
-            half3 Ldir = (half3)(L * inv_dist);
-            half cd = max(dot(Ldir, uSpotDir[k].xyz), 0.0h);
-            half cos2 = cd * cd;
-            if (cos2 > (half)uSpotInt[k].x)
-            {
-                half gate = saturate((cos2 - (half)uSpotInt[k].x) * (half)uSpotInt[k].y);
-                half NdotL = max(dot(vNormalVS, Ldir), 0.0h);
-                half intensity = min((half)(NdotL * uSpotPow[k].x * inv_dist), 1.0h);
-                half s2 = intensity * intensity;
-                half s4 = s2 * s2;
-                half spec = s4 * s4;
-                lightCol += (uSpotDiff[k].rgb * intensity + uSpotSpec[k].rgb * spec) * gate;
-            }
+            half gate = saturate((cos2 - (half)uSpotInt[k].x) * (half)uSpotInt[k].y);
+            half NdotL = max(dot(vNormalVS, Ldir), 0.0h);
+            half intensity = min((half)(NdotL * uSpotPow[k].x * inv_dist), 1.0h);
+            half s2 = intensity * intensity;
+            half s4 = s2 * s2;
+            half spec = s4 * s4;
+            lightCol += (uSpotDiff[k].rgb * intensity + uSpotSpec[k].rgb * spec) * gate;
         }
     }
 

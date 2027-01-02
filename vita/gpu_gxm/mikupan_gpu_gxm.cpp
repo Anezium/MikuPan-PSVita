@@ -22,6 +22,7 @@
 #include "../platform/vita_diag.h"
 #include "gxm_adaptive.h"
 #include "gxm_hud.h"
+#include "gxm_alpha.h"
 #include "gxm_temporal.h"
 #include "mikupan/finder_clip.h"
 #include "gxm_alloc.h"
@@ -960,6 +961,9 @@ static const unsigned char *FindEmbeddedGxp(const char *name, size_t *out_size)
     return nullptr;
 }
 
+static inline bool PipelineMarkers();
+static void RecordMeshDraw(SceGxmPrimitiveType prim, unsigned vertices);
+
 enum GxmVsId
 {
     VS_CLEAR = 0,
@@ -1060,6 +1064,7 @@ static inline int DrawGxm(SceGxmPrimitiveType prim, SceGxmIndexFormat format,
     const int rc = sceGxmDraw(g_ctx, prim, format, indices, count);
     if (rc != 0)
         g_pass_failed = true;
+    if (PipelineMarkers() && rc == 0 && IsMeshVS(vs)) RecordMeshDraw(prim,count);
     if (g_trace_mark_scenes && rc == 0)
     {
         ++g_trace_scene_draws;
@@ -1823,6 +1828,8 @@ struct BufferEntry
     /* Allocated size of the current persistent block (>= size). */
     size_t block_cap = 0;
     RetiredList *retired = nullptr;
+    Alpha::Bounds uv;
+    unsigned uv_stride = 0;
 };
 
 struct TextureEntry
@@ -1830,6 +1837,7 @@ struct TextureEntry
     bool used = false;
     bool has_cutout = false;
     bool has_semi_alpha = true;
+    Alpha::Grid alpha;
     int last_nearest = -1;
     SceGxmTexture gxm_tex;
     int width = 0;
@@ -2162,9 +2170,53 @@ struct PipelineStorage
     unsigned direct = 0, fallback_blur = 0, zro_hits = 0, zro_reopen = 0;
     unsigned fclip_hits = 0;
     uint64_t hud_px_saved = 0;
+    bool markers = false;
+    Alpha::Decision decision;
+    unsigned spots[4] = {}, triangles[4] = {}, blend[Alpha::Count] = {};
     struct HudEntry { unsigned id; Hud::Grid grid; } hud[256] = {};
 };
 static PipelineStorage &g_pipeline = *new PipelineStorage{};
+extern "C" void MikuPan_VitaEnablePipelineLog(bool enabled)
+{
+    g_pipeline.markers = enabled;
+}
+
+static inline bool PipelineMarkers() { return g_pipeline.markers; }
+static inline Alpha::Decision *PendingMesh()
+{
+    return PipelineMarkers() ? &g_pipeline.decision : nullptr;
+}
+
+static void RecordMeshDraw(SceGxmPrimitiveType prim, unsigned vertices)
+{
+    auto &p=g_pipeline;
+    const auto mask=p.decision.spot_mask;
+    if (mask<4)
+    {
+        ++p.spots[mask];
+        if (prim==SCE_GXM_PRIMITIVE_TRIANGLES) p.triangles[mask]+=vertices/3;
+        else if (prim==SCE_GXM_PRIMITIVE_TRIANGLE_STRIP && vertices>=3) p.triangles[mask]+=vertices-2;
+    }
+    if (p.decision.blend!=Alpha::Count) ++p.blend[p.decision.blend];
+}
+
+extern "C" void MikuPan_VitaLogPipeline(unsigned frame)
+{
+    if (!PipelineMarkers()) return;
+    auto &p=g_pipeline;
+    MikuPan_DiagLogDeferred("perf [DIAG] frame=%u spot_mask=00/01/10/11 draws=%u/%u/%u/%u "
+        "triangles=%u/%u/%u/%u mblend_saved=%u mblend_refuse=%u/%u/%u/%u/%u (mat/mode/semi/cut/notex) "
+        "hud_px_saved=%llu tblur_direct/fb=%u/%u zro_hits/reopen=%u/%u fclip_hits=%u",
+        frame,p.spots[0],p.spots[1],p.spots[2],p.spots[3],
+        p.triangles[0],p.triangles[1],p.triangles[2],p.triangles[3],p.blend[Alpha::Saved],
+        p.blend[0],p.blend[1],p.blend[2],p.blend[3],p.blend[4],
+        (unsigned long long)p.hud_px_saved,p.direct,p.fallback_blur,p.zro_hits,p.zro_reopen,p.fclip_hits);
+    memset(p.spots,0,sizeof(p.spots));
+    memset(p.triangles,0,sizeof(p.triangles));
+    memset(p.blend,0,sizeof(p.blend));
+    p.hud_px_saved=p.direct=p.fallback_blur=p.zro_hits=p.zro_reopen=p.fclip_hits=0;
+}
+
 static void ResolveFinder(const FinderClip::Rect *clip = nullptr);
 static inline void FlushFinder()
 {
@@ -3102,7 +3154,7 @@ static bool BeginActiveScene(bool depth_only_clear = false)
     }
     g_in_scene = true;
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
-    if (temporal_read_only && g_trace_mark_scenes) ++g_pipeline.zro_hits;
+    if (temporal_read_only && PipelineMarkers()) ++g_pipeline.zro_hits;
     g_grid_readonly_depth = grid_read_only;
     g_scene_depthless = depthless;
 #endif
@@ -3595,8 +3647,9 @@ static bool CanUseColorSpots(const PackedSpots &spots, int n)
  * 0 .. count-1 are ever read (UploadDrawUniforms uploads count * 4 floats, or
  * entry 0 for the SPOT1 programs, which need count == 1), so the cached
  * struct is never cleared between packs. */
-static bool OutsideAllSpots(const PackedSpots &spots)
+static bool OutsideAllSpots(const PackedSpots &spots, unsigned *mask = nullptr)
 {
+    if (mask && spots.count==2) *mask=3;
     if (spots.count == 3)
     {
         if (!spots.third_cone.cos_a || !g_spot_bounds || g_target != MIKUPAN_GPU_TARGET_SCENE)
@@ -3614,6 +3667,11 @@ static bool OutsideAllSpots(const PackedSpots &spots)
     const auto &b = g_spot_bounds[id];
     if (!b.stride || b.stride != StaticPositionStride(v.pipeline_type))
         return false;
+    if (mask && spots.count==2)
+    {
+        *mask=SpotClip::Mask(b,g_uniforms.modelView,spots);
+        return *mask==0;
+    }
     return spots.count == 3
         ? SpotClip::Outside(b, g_uniforms.modelView, spots, &spots.third_cone)
         : SpotClip::Outside(b, g_uniforms.modelView, spots);
@@ -3652,13 +3710,63 @@ static void Mat4MulColMajor(const float *a, const float *b, float *out)
     }
 }
 
+// Only static streams whose layout was verified at upload can prove a
+// smaller footprint. The whole texture remains the fallback for all others.
+static unsigned MeshUvSlot(const VaoEntry &v)
+{
+    if (!v.used) return 4;
+    switch (v.pipeline_type)
+    {
+#ifdef MIKUPAN_VITA_PACKED_PRESETS
+        case MIKUPAN_PACKED_PRESET_VAO: return 0;
+#endif
+        case POSITION3_NORMAL3_UV2_SOA: return 2;
+        case POSITION3_NORMAL3_UV2:
+        case POSITION4_NORMAL4_UV2: return 1;
+        default: return 4;
+    }
+}
+
+static bool LocalOpaque(const TextureEntry &tex, Alpha::Refusal *reason)
+{
+    if (g_state.blend_mode_low!=MIKUPAN_GPU_BLEND_NORMAL || !(g_state.fixed_alpha<0) ||
+        g_shader_override>=0 || g_target!=MIKUPAN_GPU_TARGET_SCENE)
+    {
+        if (reason) *reason=Alpha::Mode;
+        return false;
+    }
+    if (g_lights.uMaterialAlpha[0]!=1.f)
+    {
+        if (reason) *reason=Alpha::Material;
+        return false;
+    }
+    uint64_t mask=Alpha::all;
+    if (tex.alpha.non_opaque_mask!=Alpha::all && tex.alpha.non_opaque_mask &&
+        g_bound_vao && g_bound_vao<kMaxVaos)
+    {
+        const auto &v=g_vaos[g_bound_vao];
+        const auto slot=MeshUvSlot(v);
+        if (slot<4 && slot<v.num_buffers)
+        {
+            const unsigned id=v.buffers[slot];
+            if (id && id<kMaxBuffers && g_buffers[id].used &&
+                g_buffers[id].uv_stride==(slot==0?32u:8u))
+                mask=g_buffers[id].uv.mask(tex.width,tex.height,tex.repeat);
+        }
+    }
+    if (!(mask & tex.alpha.non_opaque_mask)) return true;
+    if (reason) *reason=(mask & tex.alpha.cutout_mask)?Alpha::Cut:Alpha::Semi;
+    return false;
+}
+
 /* Keep the existing near-opaque blend policy. The texture flags classify
  * source texels. With linear sampling even a binary mask can interpolate
  * alpha above the cutout discard threshold (0.004) and below one. Disabling
  * blending then makes those edge samples opaque. Keep semi-alpha textures,
  * GS FIX and nonstandard blend modes out of this approximation. */
-static bool MeshBlendIsNoop(bool cutout_discards)
+static bool MeshBlendIsNoop(bool cutout_discards, bool local_opaque = false)
 {
+    if (local_opaque) return true;
     if (!g_state.blend_enabled)
         return true;
     if (g_state.blend_mode_low != MIKUPAN_GPU_BLEND_NORMAL || g_state.fixed_alpha >= 0.0f)
@@ -3708,8 +3816,11 @@ static inline bool IsMeshFragmentProgram(GxmFsId fs)
 }
 
 static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots **out_spots,
-                           MonoDraw *mono = nullptr)
+                           MonoDraw *mono = nullptr, bool *certified = nullptr,
+                           Alpha::Decision *diag = nullptr)
 {
+    if (certified) *certified=false;
+    if (diag) *diag={};
     if (mono) *mono = {};
     *out_spots = &g_no_spots;
     const int sh = (g_shader_override >= 0 && g_shader_override < MAX_SHADER_PROGRAMS)
@@ -3779,7 +3890,11 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                 const unsigned int t0 = g_bound_tex[0];
                 const bool tex_valid = (t0 > 0 && t0 < kMaxTextures && g_textures[t0].used);
                 const bool tex_cutout = tex_valid ? g_textures[t0].has_cutout : false;
-                const bool needs_cutout = tex_cutout && (g_state.depth_write || !g_state.blend_enabled);
+                if (diag && g_state.blend_enabled && !tex_valid) diag->blend=Alpha::NoTexture;
+                const bool local=tex_valid && (tex_cutout || g_textures[t0].has_semi_alpha) &&
+                    LocalOpaque(g_textures[t0],diag && g_state.blend_enabled ? &diag->blend : nullptr);
+                if (certified) *certified=local;
+                const bool needs_cutout = tex_cutout && !local && (g_state.depth_write || !g_state.blend_enabled);
                 /* Black-and-white Prologue meshes no longer reject the fast/spot1
                  * shaders: those carry the B&W desaturation via the packed uBwAlpha
                  * uniform (uFlags2[0] / uFlags3[0] / uMaterialAlpha[0]), matching
@@ -3797,7 +3912,8 @@ static void SelectPrograms(GxmVsId *out_vs, GxmFsId *out_fs, const PackedSpots *
                         return true;
                     return mono && PrepareMonoDraw(*mono, sh, g_uniforms.uFlags3[0], g_uniforms.uFlags2[0]);
                 };
-                if (no_special && n_spots && OutsideAllSpots(**out_spots))
+                if (diag && n_spots==2) diag->spot_mask=3;
+                if (no_special && n_spots && OutsideAllSpots(**out_spots,diag ? &diag->spot_mask : nullptr))
                     *out_fs = needs_cutout ? FS_MESH_CUTOUT_FAST : FS_MESH_OPAQUE_FAST;
                 else if (no_special && n_spots == 2 && g_spot2_ready &&
                     !MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_SPOT2))
@@ -4739,7 +4855,7 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
         g_pipeline.temporal.resume = false;
         if (Temporal::reopen(g_grid_readonly_depth, true, g_skip_draw))
         {
-            if (g_trace_mark_scenes) ++g_pipeline.zro_reopen;
+            if (PipelineMarkers()) ++g_pipeline.zro_reopen;
             EndGridReadOnlyPass();
         }
     }
@@ -4773,7 +4889,9 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
     GxmFsId fs;
     const PackedSpots *spots = &g_no_spots;
     MonoDraw mono;
-    SelectPrograms(&vs, &fs, &spots, &mono);
+    bool certified=false;
+    auto *diag=PendingMesh();
+    SelectPrograms(&vs, &fs, &spots, &mono, &certified, diag);
     const GxmVsId original_vs = vs;
     const bool opaque_fast = IsOpaqueMeshFastFragmentProgram(fs);
     const bool cutout = IsCutoutMeshFragmentProgram(fs);
@@ -4856,8 +4974,18 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
         else ++g_perf.other_draws;
 
         vs = FastMeshVertex(original_vs, fs);
-        if (eff_blend && (opaque_fast || fs == FS_MESH_OPAQUE || cutout) && MeshBlendIsNoop(cutout))
-            eff_blend = 0;
+        if (eff_blend && (opaque_fast || fs == FS_MESH_OPAQUE || cutout))
+        {
+            if (MeshBlendIsNoop(cutout,certified))
+            {
+                if (diag) diag->blend=certified && !MeshBlendIsNoop(g_textures[g_bound_tex[0]].has_cutout &&
+                    g_state.depth_write) ? Alpha::Saved : Alpha::Count;
+                eff_blend = 0;
+            }
+            else if (diag && diag->blend==Alpha::Count)
+                diag->blend=g_state.fixed_alpha>=0 || g_state.blend_mode_low!=MIKUPAN_GPU_BLEND_NORMAL ?
+                    Alpha::Mode : Alpha::Material;
+        }
     }
     if (MikuPan_IsMirrorReflectionPass()) ++g_perf.mirror_draws;
 
@@ -6636,7 +6764,7 @@ extern "C" void MikuPan_VitaPredictBlur(unsigned history, bool same_camera, bool
 extern "C" void MikuPan_VitaResumeBlur(bool copied)
 {
     g_pipeline.temporal.cancel();
-    if (g_trace_mark_scenes) ++g_pipeline.fallback_blur;
+    if (PipelineMarkers()) ++g_pipeline.fallback_blur;
     g_pipeline.temporal.resume = copied && !g_in_scene && !g_skip_draw;
 }
 
@@ -6683,7 +6811,7 @@ extern "C" bool MikuPan_VitaCaptureBlur(unsigned history)
         if (!drawn) MikuPan_GPUFlushRenderPass();
         return drawn;
     });
-    if (ok && g_trace_mark_scenes) ++g_pipeline.direct;
+    if (ok && PipelineMarkers()) ++g_pipeline.direct;
     return ok;
 }
 
@@ -6963,6 +7091,7 @@ void MikuPan_GPUReleaseBuffer(unsigned int id)
     g_buffer_data[id] = nullptr;
     g_buffers[id] = BufferEntry{};
     g_buffer_gray_color[id] = false;
+    g_buffers[id].uv_stride = 0;
     if (g_spot_bounds) g_spot_bounds[id].stride = 0;
     if (g_live_buffers > 0)
         --g_live_buffers;
@@ -7291,6 +7420,7 @@ static bool TryUploadBuffer(unsigned int id, unsigned int size, const void *data
     DropMonoColors(g_buffers[id]);
     g_buffers[id].static_rgb = false;
     g_buffer_gray_color[id] = false;
+    g_buffers[id].uv_stride = 0;
     if (g_spot_bounds) g_spot_bounds[id].stride = 0;
     void *&current = g_buffer_data[id];
     BufferEntry &b = g_buffers[id];
@@ -7478,6 +7608,13 @@ int MikuPan_GPUUploadMeshBuffer(unsigned int id, unsigned int size, const void *
     if (mesh_vao && mesh_vao < kMaxVaos)
     {
         const auto &v = g_vaos[mesh_vao];
+        const unsigned slot=MeshUvSlot(v);
+        if (slot<4 && slot<v.num_buffers && v.buffers[slot]==id && !g_buffers[id].is_streaming)
+        {
+            auto &buffer=g_buffers[id];
+            buffer.uv_stride=slot==0?32:8;
+            buffer.uv.build(data,size,buffer.uv_stride);
+        }
         if (StaticColorBuffer(v) == id)
             g_buffer_gray_color[id] = StaticColorsAreGray(data, size);
         if (g_spot_bounds && v.used && v.num_buffers && v.buffers[0] == id)
@@ -7748,6 +7885,8 @@ static unsigned int CreateTextureInternal(int width, int height, const void *pix
             for (int y = 0; y < height; ++y)
                 CopyToGpuMemory(dst + (size_t)y * t.byte_stride, src + (size_t)y * src_pitch, row_bytes);
         }
+        if (!is_r8 && !is_render_target)
+            t.alpha.scan(width,height,UploadAlpha{src,src_pitch,indexed});
         if (!is_r8 && !is_render_target && any_cutout)
             CacheHud(id,width,height,{src,src_pitch,indexed});
         t.has_cutout = is_r8 ? false : any_cutout;
@@ -8018,6 +8157,12 @@ static void UploadTextureRGBA8(unsigned int id, int width, int height,
     else if (!t.is_r8)
         ScanRgba8AlphaFlags(src, src_pitch, width, height, &t.has_cutout, &t.has_semi_alpha);
 
+    t.alpha={};
+    if (!t.is_r8 && !t.is_render_target)
+    {
+        if (known_opaque) t.alpha={0,0};
+        else t.alpha.scan(width,height,UploadAlpha{src,src_pitch,nullptr});
+    }
     if (!t.is_r8 && !t.is_render_target && t.has_cutout)
         CacheHud(id,width,height,{src,src_pitch,nullptr});
 
@@ -9382,7 +9527,7 @@ static bool DrawSparseHud(const VaoEntry &vao, GxmVsId vs)
         g_dc.streams[0]=g_buffer_data[buffer];
         return false;
     }
-    if (g_trace_mark_scenes)
+    if (PipelineMarkers())
     {
         float saved=area;
         for (int j=0;j<count;j+=6)
@@ -9713,7 +9858,7 @@ static void ResolveFinder(const FinderClip::Rect *clip)
                                 clip->left, clip->top, clip->right, clip->bottom);
         if (DrawArraysInternal(d.mode, 0, d.count, d.count == 6 ? d.color : nullptr) == FS_COUNT)
             g_pass_failed = true;
-        else if (clip && g_trace_mark_scenes) ++p.fclip_hits;
+        else if (clip && PipelineMarkers()) ++p.fclip_hits;
         if (clip) ApplyViewportAndClip();
         swap_image();
         stream = saved;

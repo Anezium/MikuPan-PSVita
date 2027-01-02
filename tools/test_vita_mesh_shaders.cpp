@@ -470,6 +470,23 @@ static void raster() {
     MikuPan_GPUSetRenderState3D();
     g_textures[1].has_semi_alpha = true;
     mesh_draw(2, "diff", "spot2du", true, true);
+    // Real selector and blend state, including the atlas false positive.
+    auto &tex=g_textures[1];
+    tex.width=tex.height=128;
+    const float uv[]={.1f,.1f,.2f,.2f};
+    g_buffers[2].uv.build(uv,sizeof(uv),8);
+    g_buffers[2].uv_stride=8;
+    tex.alpha={1ull<<63,1ull<<63};
+    mesh_draw(2,"diff","spot2du",false,false);
+    l.uMaterialAlpha[0]=std::nextafter(1.f,0.f);
+    lights(l);
+    mesh_draw(2,"diff","spot2du",true,true);
+    l.uMaterialAlpha[0]=1;
+    lights(l);
+    tex.alpha.non_opaque_mask |= 1; // alpha 254 in the local region
+    mesh_draw(2,"diff","spot2du",true,true);
+    tex.alpha={};
+    g_buffers[2].uv_stride=0;
     g_textures[1].has_semi_alpha = false;
     l.uMaterialAlpha[0] = std::nextafter(.98f, 0.f);
     lights(l);

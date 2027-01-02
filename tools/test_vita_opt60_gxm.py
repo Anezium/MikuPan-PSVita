@@ -479,6 +479,7 @@ enum MikuPan_GPUTarget { MIKUPAN_GPU_TARGET_WINDOW, MIKUPAN_GPU_TARGET_SCENE,
 #define MIKUPAN_VITA_GRID_READ_DEPTH_ONLY 1
 #include "gxm_temporal.h"
 static struct { Temporal::State temporal; unsigned zro_hits; bool copy; } g_pipeline;
+static bool PipelineMarkers() { return false; }
 static void FlushFinder() {}
 using TraceScene = int;
 using SceGxmNotification = int;
@@ -489,6 +490,7 @@ using SceGxmSyncObject = int;
 using SceGxmPrimitiveType = int;
 using SceGxmIndexFormat = int;
 enum GxmVsId { VS_MESH, VS_COUNT };
+static void RecordMeshDraw(int,unsigned) {}
 enum { kDispW = 960, kDispH = 544, kMaxTextures = 8,
     MIKUPAN_VITA_SECT_ROOM_3D, MIKUPAN_VITA_SECT_CHARA_3D,
     SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED = 0, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED,
@@ -1339,7 +1341,7 @@ int main()
         self.assertIn("SpotClip::Outside(b, g_uniforms.modelView, spots)", code)
         select = section(code, "static void SelectPrograms",
                          "[[gnu::noinline]] static void ApplyRasterState")
-        self.assertIn("if (no_special && n_spots && OutsideAllSpots(**out_spots))\n                    *out_fs = needs_cutout ? FS_MESH_CUTOUT_FAST : FS_MESH_OPAQUE_FAST;", select)
+        self.assertIn("if (no_special && n_spots && OutsideAllSpots(**out_spots,diag ? &diag->spot_mask : nullptr))\n                    *out_fs = needs_cutout ? FS_MESH_CUTOUT_FAST : FS_MESH_OPAQUE_FAST;", select)
         self.assertEqual(select.count("*out_spots = &g_no_spots;"), 1)
         self.assertNotIn("raw_spots", select)
         self.assertIn("const uint32_t spots_gen = &spots == &g_cached_spots ? g_cached_spots_gen : 0U;", code)
@@ -1354,9 +1356,9 @@ int main()
         for reverted in ("g_filtered_spots", "FilterMeshSpots"):
             self.assertNotIn(reverted, code)
 
-        outside = section(self.bounds, "template<class Lights>\nstatic bool Outside",
+        outside = section(self.bounds, "template<class Lights>\nstatic unsigned Mask",
                           "} // namespace SpotClip")
-        self.assertIn("if (!box.stride || s.count < 1 || s.count > 2 || !mv) return false;", outside)
+        self.assertIn("if (!box.stride || s.count < 1 || s.count > 2 || !mv) return all;", outside)
         self.assertIn("for (int j = s.count - 1; j >= 0; --j)", outside)
         self.assertNotIn("ActiveMask", self.bounds)
         self.assertNotIn("MakeViewBox", self.bounds)

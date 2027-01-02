@@ -84,40 +84,50 @@ static inline float Support(V3 n, V3 r, V3 x, V3 y, V3 z)
 // the whole set. The optional third cone is supplied only by three-light
 // packs. Callers with storage for a pair cannot opt in via count alone.
 template<class Lights>
-static bool Outside(const Box &box, const float *mv, const Lights &s, const Cone *third = nullptr)
+static unsigned Mask(const Box &box, const float *mv, const Lights &s, const Cone *third = nullptr)
 {
+    const unsigned all = third ? 7u : s.count==1 ? 1u : 3u;
+    unsigned mask = 0;
     if (third)
     {
         if (!box.stride || s.count != 3 || !mv ||
             sizeof(s.pos) < 3 * sizeof(s.pos[0]) || sizeof(s.dir) < 3 * sizeof(s.dir[0]))
-            return false;
+            return all;
     }
-    else if (!box.stride || s.count < 1 || s.count > 2 || !mv) return false;
+    else if (!box.stride || s.count < 1 || s.count > 2 || !mv) return all;
     const V3 c = box.centre, r = box.radius;
     const V3 x = Read3(mv), y = Read3(mv+4), z = Read3(mv+8), t = Read3(mv+12);
     const V3 p = x*c.x + y*c.y + z*c.z + t;
     const float span = Norm1(x)*(fabsf(c.x)+r.x) + Norm1(y)*(fabsf(c.y)+r.y) +
                        Norm1(z)*(fabsf(c.z)+r.z) + Norm1(t);
-    if (!Finite(span) || span > 1e7f) return false;
+    if (!Finite(span) || span > 1e7f) return all;
     for (int j = s.count - 1; j >= 0; --j)
     {
         const Cone cone = j == 2 ? *third : s.cone[j];
-        if (!cone.cos_a) return false;
+        if (!cone.cos_a || !Finite(cone.cos_a) || !Finite(cone.sin_a)) return all;
         const V3 light = Read3(s.pos[j]);
         const float l = Norm1(light);
-        if (!Finite(l) || l > 1e7f) return false;
+        if (!Finite(l) || l > 1e7f) return all;
         const V3 v = light - p;
         const V3 d = Read3(s.dir[j]);
+        if (!Finite(Norm1(d))) return all;
         const float h = Dot(d, v);
         const float guard = 1.f + .003f * (span + l);
         if (h < -guard && -h > guard + Support(d, r, x, y, z)) continue;
         const V3 radial = v - d*h;
         const float len = sqrtf(Dot(radial, radial));
-        if (!(len > guard)) return false;
+        if (!Finite(len)) return all;
+        if (!(len > guard)) { mask |= 1u<<j; continue; }
         const V3 n = radial*cone.cos_a - d*(len*cone.sin_a);
-        if (!(Dot(n, v) > guard*len + Support(n, r, x, y, z))) return false;
+        if (!(Dot(n, v) > guard*len + Support(n, r, x, y, z))) mask |= 1u<<j;
     }
-    return true;
+    return mask;
+}
+
+template<class Lights>
+static bool Outside(const Box &box, const float *mv, const Lights &s, const Cone *third = nullptr)
+{
+    return Mask(box,mv,s,third)==0;
 }
 } // namespace SpotClip
 

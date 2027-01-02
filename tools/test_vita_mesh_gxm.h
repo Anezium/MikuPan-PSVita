@@ -2,6 +2,7 @@
 // caches, attribute mapping, raster state and uniform cache come from the port.
 #pragma once
 #include <algorithm>
+#include "gxm_alpha.h"
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -89,7 +90,9 @@ static void MikuPan_SetGpuWeightedSkinningEnabled(int) {}
 static void MikuPan_SetGpuSkinningEnabled(int) {}
 static constexpr unsigned kMaxVaos = 3, kMaxBuffers = 8, kMaxTextures = 5;
 static VaoEntry g_vaos[kMaxVaos];
-static struct { bool used; size_t size; } g_buffers[kMaxBuffers];
+static bool PipelineMarkers() { return false; }
+static Alpha::Decision *PendingMesh() { return nullptr; }
+static struct { bool used; size_t size; Alpha::Bounds uv; unsigned uv_stride; bool is_streaming; } g_buffers[kMaxBuffers];
 static RenderState g_state;
 static unsigned g_scene_color_id=1, g_target_color_id=7;
 static int g_viewport[4]={0,0,960,544}, g_scissor_enabled;
@@ -102,6 +105,8 @@ static struct TextureEntry {
     uint32_t last_used_frame;
     bool is_tiled, is_depth, is_r8, is_render_target;
     unsigned char *data;
+    Alpha::Grid alpha;
+    bool repeat;
 } g_textures[kMaxTextures];
 static struct {
     unsigned uniform_uploads, uni_fallback, opaque_fast_draws, opaque_draws, cutout_draws,

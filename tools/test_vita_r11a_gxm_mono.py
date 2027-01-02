@@ -561,8 +561,11 @@ def generate(work):
         mesh.declaration(code, "struct TextureEntry"),
         "static BufferEntry g_buffers[kMaxBuffers];",
         "static TextureEntry g_textures[kMaxTextures];",
+        '#include "gxm_hud.h"',
+        'static struct { struct { unsigned id; Hud::Grid grid; } hud[256]; } g_pipeline;',
+
     ])
-    driver = driver.replace("static struct { bool used; size_t size; } g_buffers[kMaxBuffers];", resources)
+    driver = driver.replace("static struct { bool used; size_t size; Alpha::Bounds uv; unsigned uv_stride; bool is_streaming; } g_buffers[kMaxBuffers];", resources)
     driver = driver.replace(mesh.section(driver, "static struct TextureEntry {", "} g_textures[kMaxTextures];")
                             + "\n} g_textures[kMaxTextures];", "")
     driver = driver.replace("return t == mock_strided ? SCE_GXM_TEXTURE_LINEAR_STRIDED : 0;",
@@ -580,7 +583,8 @@ def generate(work):
         function(code, "AllocRing"),
         mesh.section(code, "static void RestartStreamRing(", "// The two light sections"),
         mesh.section(code, "/* Classify RGBA8 alpha", "unsigned int MikuPan_GPUCreateTextureFromSurface"),
-        mesh.section(code, "void MikuPan_GPUReleaseTexture(unsigned int id)", "/* --- GPU YUV420p movie path"),
+        mesh.section(code, "void MikuPan_GPUReleaseTexture(unsigned int id)", 'extern "C" unsigned MikuPan_VitaGrainTexture'),
+        mesh.section(code, "void MikuPan_GPUUploadTextureRGBA8(unsigned int id,", "/* --- GPU YUV420p movie path"),
         "static void shutdownCopies() {", mesh.section(shutdown, "DropAllMonoCopies();",
                                                       "g_cached_spots_valid = false;"), "}",
         grid, TESTS,

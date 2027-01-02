@@ -369,6 +369,8 @@ static void SetVitaStartupPath(char (&path)[N], const char *fallback)
 #endif
 
 #ifdef MIKUPAN_USE_GXM_BACKEND
+extern "C" void MikuPan_VitaEnablePipelineLog(bool enabled);
+extern "C" void MikuPan_VitaLogPipeline(unsigned frame);
 extern "C" void MikuPan_GxmConsumePerfDetail(char *out, size_t out_sz, int frames);
 extern "C" void MikuPan_GxmLogHeaps(const char *tag);
 extern "C" unsigned int MikuPan_GxmTakeLateFlips(void);
@@ -514,6 +516,7 @@ static int RunGame(int argc, char **argv)
             wall_us.reserve(sample_capacity);
             const uint64_t perf_freq = SDL_GetPerformanceFrequency();
 #if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+            MikuPan_VitaEnablePipelineLog(cfg.gpu_scene_markers != 0);
             const bool trace_enabled = cfg.frame_trace || MikuPan_AutotestWantsTrace();
             const bool trace_ok = trace_enabled && MikuPan_TraceInit(perf_freq, cfg.gpu_scene_markers);
             if (trace_ok)
@@ -521,7 +524,7 @@ static int RunGame(int argc, char **argv)
             else if (trace_enabled)
                 MikuPan_DiagLog("frametrace allocation failed");
             else if (cfg.gpu_scene_markers)
-                MikuPan_DiagLog("gpu_scene_markers inactive without frame tracing");
+                MikuPan_DiagLog("gpu_scene_markers counters only (no frame tracing)");
 #endif
             MikuPan_DiagStartDeferred();
 #ifdef MIKUPAN_VITA_UPDATER
@@ -613,6 +616,10 @@ static int RunGame(int argc, char **argv)
                     win_frames = 0;
                 }
 
+#if defined(__vita__) && defined(MIKUPAN_USE_GXM_BACKEND)
+                if (cfg.gpu_scene_markers && f && f % 300 == 0)
+                    MikuPan_VitaLogPipeline(f);
+#endif
                 uint32_t cur_epoch = MikuPan_PowerGetResumeEpoch();
                 if (cur_epoch != seen_resume_epoch)
                 {

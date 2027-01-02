@@ -47,7 +47,8 @@ struct { bool used, is_streaming; unsigned size; } g_buffers[2]={{},{true,true,1
 int streams[4], g_current_shader, g_sampler_nearest_override, g_uniforms, g_shader_override=-1;
 void *g_buffer_data[2], *g_ctx;
 bool g_skip_draw, g_pending_clear_color, g_pending_clear_depth, g_scissor_enabled, g_pass_failed;
-bool g_in_scene=true, g_trace_mark_scenes=true, clipped, expect_clip;
+bool g_in_scene=true, clipped, expect_clip;
+bool PipelineMarkers() { return true; }
 unsigned g_target=1, g_target_color_id=1, g_scene_color_id=1;
 int g_scene_w=960,g_scene_h=544,g_viewport[4]={0,0,791,448};
 int g_logical_scene_w=791,g_logical_scene_h=448, draws;
@@ -194,10 +195,95 @@ static void temporal()
     std::puts("Hall three scenes, cut, finder, pause, skip, capture, mirror, rollback and late DQ OK");
 }
 
+#include "gxm_alpha.h"
+#include "gxm_spot_bounds.h"
+#include <limits>
+#include <random>
+
+static void localAlpha()
+{
+    using namespace Alpha;
+    Grid tex;
+    uint8_t pixels[128][128];
+    memset(pixels,255,sizeof(pixels));
+    auto upload=[&]{ tex.scan(128,128,[&](int x,int y){return pixels[y][x];}); };
+    pixels[0][127]=0;
+    upload();
+    assert(tex.non_opaque_mask==128 && tex.cutout_mask==128);
+    float uv[][2]={{0,0},{.125f,.125f},{.16f,.19f}};
+    Bounds b;
+    b.build(uv,sizeof(uv),8);
+    assert(!(b.mask(128,128,false)&tex.non_opaque_mask));
+    assert(b.mask(128,128,true)&tex.non_opaque_mask);
+    pixels[0][127]=255;
+    pixels[0][21]=254; // one texel beyond the vertex
+    upload();
+    assert(!tex.cutout_mask && (b.mask(128,128,false)&tex.non_opaque_mask));
+    pixels[0][21]=255; upload();
+    assert(!tex.non_opaque_mask);
+    for (float invalid:{-1.f,1.1f,INFINITY,NAN}) {
+        uv[0][1]=invalid;
+        b.build(uv,sizeof(uv),8);
+        assert(b.mask(128,128,true)==~uint64_t(0));
+    }
+    for (unsigned seed:{11u,13u,61u}) {
+        std::mt19937 rng(seed);
+        for (int j=0;j<8000;++j) {
+            for (auto &point:uv) for (float &v:point) v=(rng()%1001)/1000.f;
+            const int w=1+rng()%512,h=1+rng()%512;
+            b.build(uv,sizeof(uv),8);
+            for (bool repeat:{true,false}) {
+                uint64_t covered=b.mask(w,h,repeat);
+                for (int k=0;k<=8;k++) for (int m=0;m<=8-k;m++) {
+                    int xy[2];
+                    for (int d=0;d<2;d++)
+                        xy[d]=int(floorf((uv[0][d]*k+uv[1][d]*m+uv[2][d]*(8-k-m))/8*(d?h:w)-.5f));
+                    for (int a=0;a<4;a++) {
+                        auto wrap=[&](int i,int n) { return repeat?(i+n)%n:i<0?0:i>=n?n-1:i; };
+                        int x=wrap(xy[0]+(a&1),w),y=wrap(xy[1]+(a>>1),h);
+                        assert(covered&(uint64_t(1)<<(x*8/w+8*(y*8/h))));
+                    }
+                }
+            }
+        }
+    }
+    std::puts("alpha 254, reupload, wrap, clamp and 24000 triangle footprints OK");
+}
+
+static void spots()
+{
+    using namespace SpotClip;
+    struct Lights { int count=2; Cone cone[2]; float pos[2][4],dir[2][4]; } s{};
+    float mv[16]{}, point[3]{}, intens[]={.8f,1}, power[]={1}, rgb[]={1,1,1};
+    mv[0]=mv[5]=mv[10]=mv[15]=1;
+    Box box;
+    Build(box,point,sizeof(point),12);
+    for (int j=0;j<2;j++) {
+        s.dir[j][2]=1;
+        s.cone[j]=Prepare(s.dir[j],intens,power,rgb,rgb);
+    }
+    for (unsigned mask=0;mask<4;mask++) {
+        s.pos[0][2]=(mask&1)?40:-40;
+        s.pos[1][2]=(mask&2)?50:-50;
+        assert(Mask(box,mv,s)==mask && Outside(box,mv,s)==(mask==0));
+    }
+    s.pos[0][2]=-40;
+    for (float bad:{NAN,INFINITY,-INFINITY}) {
+        s.pos[1][0]=bad;
+        assert(Mask(box,mv,s)==3);
+        s.pos[1][0]=0;
+        mv[0]=bad; assert(Mask(box,mv,s)==3); mv[0]=1;
+        s.dir[1][0]=bad; assert(Mask(box,mv,s)==3); s.dir[1][0]=0;
+    }
+    std::puts("spot masks 00/01/10/11, different origins and nonfinite fallback OK");
+}
+
 int main()
 {
     finder();
     Deferred::test();
     hud();
     temporal();
+    localAlpha();
+    spots();
 }

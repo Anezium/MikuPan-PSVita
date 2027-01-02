@@ -869,7 +869,7 @@ static void prologue(unsigned mode, unsigned mask)
 static void gridHistory()
 {
     static int surfaces[8];
-    for (int reason=0; reason<=33; ++reason) {
+    for (int reason=0; reason<=34; ++reason) {
         g_pipeline={};
         start();
         for (int j=1;j<8;++j) {
@@ -923,9 +923,10 @@ static void gridHistory()
         if (reason==28) g_skip_draw=true;
         if (reason==29) MarkTextureWritten(2);
         if (reason==30) g_pass_failed=true;
+        if (reason==34) MarkTextureWritten(3); // unrelated target still consumes a serial
         g_seq_indices=indices;
         const bool ok=MikuPan_VitaBlurCanPublish(reason!=22) && MikuPan_VitaCaptureBlur(7);
-        assert(ok==(reason<=1 || reason>30) && g_pipeline.copy && !g_pipeline.grid.mode);
+        assert(ok==(reason<=1 || (reason>30 && reason<34)) && g_pipeline.copy && !g_pipeline.grid.mode);
         if (ok) {
             assert(g_textures[7].data==surfaces+7 && g_textures[1].data==surfaces+1);
             consumePair(true,reason>30 ? reason-30 : 0);

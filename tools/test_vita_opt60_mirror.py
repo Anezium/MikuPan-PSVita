@@ -1669,6 +1669,14 @@ def check(root):
 
 
 class VitaOpt60MirrorTest(unittest.TestCase):
+    def test_common_draw_revalidates_after_scene_changes(self):
+        src = (Path(__file__).resolve().parents[1] / "vita/gpu_gxm/mikupan_gpu_gxm.cpp").read_text(encoding="utf-8")
+        prep = src[src.index("static bool PrepareDrawCommon("):]
+        for op in ("BeginActiveScene()", "SelectPrograms(", "sceGxmSetVertexStream(",
+                   "sceGxmSetVertexProgram(", "sceGxmSetFragmentProgram(", "BindSamplerSlot("):
+            self.assertLess(prep.index(op), prep.index("MeshUniformsBound("))
+        self.assertIn("g_dc.vs_uniforms = nullptr;", src[src.index("static void InvalidateDrawCache()"):src.index("struct UniformImage")])
+
     def test_same_frame_vn_and_pose_reuse(self):
         check(Path(__file__).resolve().parents[1])
 

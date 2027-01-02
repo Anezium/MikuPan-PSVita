@@ -2481,6 +2481,10 @@ struct DrawStateCache
     const void *streams[4];
     const void *vs_uniforms;
     const void *fs_uniforms;
+    unsigned mesh_target;
+    // Snapshot the flag words, including independently set lanes outside
+    // surface_gen. Reuse requires both live bindings in this scene.
+    unsigned char mesh_flags[5][16];
     uint32_t tex_valid;
     unsigned int tex_id[kCachedTexUnits];
     int8_t tex_nearest[kCachedTexUnits];
@@ -4647,6 +4651,43 @@ static void PutMeshRgb(UniformImage &image, const GxmUniformParam &param,
     }
 }
 
+static inline bool SpecializedMesh(GxmVsId vs, GxmFsId fs)
+{
+    return IsMeshVS(vs) && !IsSkinVS(vs) &&
+           (fs == FS_MESH_OPAQUE_FAST || fs == FS_MESH_CUTOUT_FAST ||
+            fs == FS_MESH_OPAQUE_SPOT1 || fs == FS_MESH_CUTOUT_SPOT1 ||
+            IsSpotPair(fs) || IsSpotTriple(fs));
+}
+
+static inline bool MeshUniformsBound(GxmVsId vs, GxmFsId fs,
+                                     const SceGxmVertexProgram *vp, const SceGxmFragmentProgram *fp,
+                                     const PackedSpots &spots, const MonoDraw &mono)
+{
+    if ((MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_BOUND_UNIFORMS) || g_pass_failed ||
+        g_lights_exposed || g_dc.vp != vp || g_dc.fp != fp ||
+        g_dc.mesh_target != g_target_color_id || &spots != &g_cached_spots ||
+        !g_cached_spots_valid || g_cached_spots_gen != g_spots_gen)
+        return false;
+    const auto bound = [](const UniformImage &img, const void *ptr) {
+        return ptr && ptr == img.gpu_copy && img.gpu_frame == g_frame_index &&
+               img.inited && img.size && img.gens_valid && !img.dirty && !img.write_failed;
+    };
+    const auto &v = g_vs_uni[vs];
+    const auto &f = g_fs_uni[fs];
+    return bound(v, g_dc.vs_uniforms) && bound(f, g_dc.fs_uniforms) &&
+           v.matrices_gen == g_matrices_gen && v.lights_gen == g_lights_gen &&
+           v.matrices_shadow_recv == (g_uniforms.uFlags1[1] == 1) &&
+           v.fog_gen == g_fog_gen && f.fog_gen == g_fog_gen && f.surface_gen == g_surface_gen &&
+           v.mono_lights == mono.lights && f.mono_lights == mono.lights &&
+           f.mono_texel == (mono.sampler != nullptr) && f.diffuse_slot == mono.diffuse_slot &&
+           f.spots == &spots && f.spots_gen == g_cached_spots_gen &&
+           !memcmp(g_dc.mesh_flags[0], g_uniforms.uFlags0, 16) &&
+           !memcmp(g_dc.mesh_flags[1], g_uniforms.uFlags1, 16) &&
+           !memcmp(g_dc.mesh_flags[2], g_uniforms.uFlags2, 16) &&
+           !memcmp(g_dc.mesh_flags[3], g_uniforms.uFlags3, 16) &&
+           !memcmp(g_dc.mesh_flags[4], g_uniforms.uPadFlags, 16);
+}
+
 [[gnu::noinline]] static bool UploadDrawUniforms(GxmVsId vs, GxmFsId fs, const PackedSpots &spots,
                                                 const float *solid_color, const MonoDraw &mono)
 {
@@ -5459,7 +5500,9 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
     if (fparams.tex2_unit >= 0 && !BindSamplerSlot(fparams.tex2_unit, g_bound_tex[2], false))
         return false;
 
-    if (!UploadDrawUniforms(vs, fs, *spots, solid_color, mono))
+    const bool specialized = SpecializedMesh(vs, fs);
+    const bool reuse_uniforms = specialized && MeshUniformsBound(vs, fs, vp, fp, *spots, mono);
+    if (!reuse_uniforms && !UploadDrawUniforms(vs, fs, *spots, solid_color, mono))
     {
         if (!IsHeatVariant(fs))
             return false;
@@ -5473,6 +5516,15 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
         g_dc.fs_uniforms = nullptr;
         if (!UploadDrawUniforms(vs, fs, *spots, solid_color, mono))
             return false;
+    }
+    if (specialized && !reuse_uniforms)
+    {
+        g_dc.mesh_target = g_target_color_id;
+        memcpy(g_dc.mesh_flags[0], g_uniforms.uFlags0, 16);
+        memcpy(g_dc.mesh_flags[1], g_uniforms.uFlags1, 16);
+        memcpy(g_dc.mesh_flags[2], g_uniforms.uFlags2, 16);
+        memcpy(g_dc.mesh_flags[3], g_uniforms.uFlags3, 16);
+        memcpy(g_dc.mesh_flags[4], g_uniforms.uPadFlags, 16);
     }
 #if defined(MIKUPAN_VITA_PERF_PROFILE) || defined(MIKUPAN_VITA_QA)
     ++g_program_draws[fs];

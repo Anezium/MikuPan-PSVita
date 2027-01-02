@@ -208,6 +208,58 @@ static void transitions() {
     start();
     upload();
     for (int i = 0; i < 43; ++i) drawFs(FS_MESH_OPAQUE_SPOT2DU);
+    assert(mesh_hits == 42);
+    auto &v = g_vs_uni[last_vs];
+    auto &f = g_fs_uni[FS_MESH_OPAQUE_SPOT2DU];
+    assert(v.gpu_copy && f.gpu_copy);
+    const auto hit = [&] {
+        return MeshUniformsBound(last_vs, FS_MESH_OPAQUE_SPOT2DU, gpu.vs, gpu.fs,
+                                 g_cached_spots, last_mono);
+    };
+    assert(hit());
+#define MISS(field, change) do { auto old = field; field = change; assert(!hit()); field = old; assert(hit()); } while(0)
+    MISS(g_dc.vp, nullptr);
+    MISS(g_dc.fp, nullptr);
+    MISS(g_dc.vs_uniforms, nullptr);
+    MISS(g_dc.fs_uniforms, nullptr);
+    MISS(g_target_color_id, 99);
+    MISS(g_frame_index, g_frame_index+1);
+    MISS(g_pass_failed, true);
+    MISS(g_lights_exposed, true);
+    MISS(g_matrices_gen, g_matrices_gen+1);
+    MISS(g_lights_gen, g_lights_gen+1);
+    MISS(g_fog_gen, g_fog_gen+1);
+    MISS(g_surface_gen, g_surface_gen+1);
+    MISS(g_cached_spots_gen, g_cached_spots_gen+1);
+    MISS(g_spots_gen, g_spots_gen+1);
+    MISS(g_cached_spots_valid, false);
+    MISS(last_mono.diffuse_slot, 1);
+    MISS(last_mono.lights, !last_mono.lights);
+    MISS(last_mono.sampler, nullptr);
+    MISS(v.matrices_shadow_recv, true);
+    MISS(f.spots, nullptr);
+    MISS(f.fog_gen, f.fog_gen+1);
+    MISS(f.mono_lights, !f.mono_lights);
+    for(auto *img : {&v,&f}) {
+        MISS(img->dirty, true);
+        MISS(img->write_failed, true);
+        MISS(img->gpu_frame, img->gpu_frame+1);
+        MISS(img->gpu_copy, nullptr);
+        MISS(img->inited, false);
+        MISS(img->gens_valid, false);
+        MISS(img->size, 0);
+    }
+    for(int k=0;k<4;++k) {
+        MISS(g_uniforms.uFlags0[k], 19);
+        MISS(g_uniforms.uFlags1[k], 19);
+        MISS(g_uniforms.uFlags2[k], 19);
+        MISS(g_uniforms.uFlags3[k], 19);
+        MISS(g_uniforms.uPadFlags[k], 19);
+    }
+    MISS(MikuPan_VitaFinderSkipMask, 1u<<17);
+#undef MISS
+    InvalidateDrawCache();
+    assert(!hit());
     assert(g_program_draws[FS_MESH_OPAQUE_SPOT2DU] == 43 && !g_program_draws[FS_MESH_OPAQUE_SPOT2]);
     auto &p = g_pair_detail;
     assert(!(p.unavailable | p.params | p.texel | p.light | p.vertex));
@@ -547,6 +599,13 @@ def generate(work):
     for flag in ("uFlags2", "uFlags3"):
         text = text.replace("int " + flag + "[4]", "float " + flag + "[4]")
     types.write_text(text, encoding="utf-8")
+    renderer = work / "gxm_renderer.inc"
+    body = renderer.read_text(encoding="utf-8")
+    anchor = "if (!reuse_uniforms && !UploadDrawUniforms("
+    assert anchor in body
+    body = body.replace("static bool PrepareDrawCommon(", "static unsigned mesh_hits; static GxmVsId last_vs; static MonoDraw last_mono;\nstatic bool PrepareDrawCommon(")
+    body = body.replace(anchor, "mesh_hits += reuse_uniforms; last_vs=vs; last_mono=mono; " + anchor)
+    renderer.write_text(body, encoding="utf-8")
     driver = perf_driver(code)
     # The shared mock knows only the older 3/4-stream preset layouts.
     driver = driver.replace('if (string(p->name).find("mesh_") == 0 &&', r'''

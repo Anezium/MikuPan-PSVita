@@ -147,9 +147,57 @@ static void hud()
     std::puts("HUD coverage, UV, flips, bilinear edges and >50% omitted OK");
 }
 
+#include "gxm_temporal.h"
+
+static void temporal()
+{
+    using namespace Temporal;
+    for (unsigned failure=0;failure<9;++failure)
+    {
+        State pass;
+        int main=1, history=2, scenes=1;
+        auto swap=[&]{ int tmp=main; main=history; history=tmp; };
+        const bool predict=failure!=1 && failure!=2 && failure!=3 && failure!=4;
+        pass.begin(42,predict,swap);
+        assert(main==(predict?2:1));
+        main=99; // S1, read through the stable main texture handle
+        if (failure==5 || failure==6) pass.cancel(); // mirror / intermediate photo
+        if (failure==7) { pass.cancel(); assert(main==99); continue; } // no request
+        const bool ok=pass.capture(42,swap,[&]{
+            ++scenes;
+            assert(history==99);
+            if (failure==8) return false;
+            main=history;
+            return true;
+        });
+        if (!ok) {
+            assert(main==99);
+            history=main;
+            scenes+=2;
+        }
+        assert(main==99 && history==99 && ok==(failure==0));
+        if (ok) { ++scenes; assert(scenes==3); } // includes window
+        pass.resume=true;
+        assert(pass.readOnly(true,false,false)); // late DQ still needs Z
+        assert(!pass.readOnly(false,false,false));
+        assert(!pass.readOnly(true,true,false));
+        assert(!pass.readOnly(true,false,true));
+        assert(!reopen(true,false,false) && reopen(true,true,false) && !reopen(true,true,true));
+    }
+    for (int j=0;j<7;j++)
+    {
+        bool flags[7]{};
+        flags[j]=true;
+        assert(!eligible(!flags[0],!flags[1],flags[2],flags[3],flags[4],flags[5],flags[6]));
+    }
+    assert(eligible(true,true,false,false,false,false,false));
+    std::puts("Hall three scenes, cut, finder, pause, skip, capture, mirror, rollback and late DQ OK");
+}
+
 int main()
 {
     finder();
     Deferred::test();
     hud();
+    temporal();
 }

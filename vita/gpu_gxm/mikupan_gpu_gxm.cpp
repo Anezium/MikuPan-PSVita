@@ -22,6 +22,7 @@
 #include "../platform/vita_diag.h"
 #include "gxm_adaptive.h"
 #include "gxm_hud.h"
+#include "gxm_temporal.h"
 #include "mikupan/finder_clip.h"
 #include "gxm_alloc.h"
 #include "gxm_spot_bounds.h"
@@ -2157,6 +2158,8 @@ struct PipelineStorage
     bool cdram = false;
     uint32_t sampled[kRingSlots] = {};
     bool busy[kRingSlots] = {};
+    Temporal::State temporal;
+    unsigned direct = 0, fallback_blur = 0, zro_hits = 0, zro_reopen = 0;
     unsigned fclip_hits = 0;
     uint64_t hud_px_saved = 0;
     struct HudEntry { unsigned id; Hud::Grid grid; } hud[256] = {};
@@ -3063,14 +3066,19 @@ static bool BeginActiveScene(bool depth_only_clear = false)
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
     // A queued probe must join this pass at present, even if its first
     // draw is a fullscreen effect. Avoid repeated split/reload misses.
-    const bool depthless = ds && g_target == MIKUPAN_GPU_TARGET_SCENE &&
+    const bool temporal_read_only = ds && g_pipeline.temporal.readOnly(
+        g_target == MIKUPAN_GPU_TARGET_SCENE && g_target_color_id == g_scene_color_id &&
+        g_target_depth_id == g_scene_depth_id,
+        depth_only_clear || g_pending_clear_color || g_pending_clear_depth, false);
+    g_pipeline.temporal.resume = false;
+    const bool depthless = !temporal_read_only && ds && g_target == MIKUPAN_GPU_TARGET_SCENE &&
         g_target_color_id == g_scene_color_id && g_target_depth_id == g_scene_depth_id &&
         !depth_only_clear && !g_pending_clear_color && !g_pending_clear_depth &&
         !DrawNeedsDepth() && !dq::HasPendingWork() &&
         g_frame_index - g_depthless_miss >= kGridDepthRetryFrames;
     if (depthless)
         ds = nullptr;
-    const bool grid_read_only = ds && !depth_only_clear && CanReadGridDepth();
+    const bool grid_read_only = temporal_read_only || (ds && !depth_only_clear && CanReadGridDepth());
 #else
     const bool grid_read_only = false;
 #endif
@@ -3094,6 +3102,7 @@ static bool BeginActiveScene(bool depth_only_clear = false)
     }
     g_in_scene = true;
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
+    if (temporal_read_only && g_trace_mark_scenes) ++g_pipeline.zro_hits;
     g_grid_readonly_depth = grid_read_only;
     g_scene_depthless = depthless;
 #endif
@@ -4725,8 +4734,15 @@ static bool PrepareDrawCommon(GxmVsId *out_vs, GxmFsId *out_fs, VaoEntry **out_v
         return false;
 #ifdef MIKUPAN_VITA_GRID_READ_DEPTH_ONLY
     // Match ApplyRasterState. Setters alone must not end the pass.
-    if (g_grid_readonly_depth && g_state.depth_test && g_state.depth_write && !g_skip_draw)
-        EndGridReadOnlyPass();
+    if (g_state.depth_write && !g_skip_draw)
+    {
+        g_pipeline.temporal.resume = false;
+        if (Temporal::reopen(g_grid_readonly_depth, true, g_skip_draw))
+        {
+            if (g_trace_mark_scenes) ++g_pipeline.zro_reopen;
+            EndGridReadOnlyPass();
+        }
+    }
 #endif
 #ifdef MIKUPAN_VITA_PERF_PROFILE
     bool scene_ok;
@@ -6259,6 +6275,7 @@ void MikuPan_GPUBeginFrame(void)
         g_gpu_skin_pending = -1;
         ApplyGpuSkinningState(req);
     }
+    g_pipeline.temporal.cancel();
     g_pipeline.copy = false;
     g_opaque_grid = {};
     g_trace_room_meshes = g_trace_char_meshes = 0;
@@ -6278,7 +6295,7 @@ void MikuPan_GPUBeginFrame(void)
 
 void MikuPan_GPUSetSkipDraw(int skip)
 {
-    if (skip) FlushFinder();
+    if (skip) { FlushFinder(); g_pipeline.temporal.cancel(); }
     if (MikuPan_TraceFrame *trace = MikuPan_TraceCurrent())
     {
         /* The engine toggles skip-draw immediately around its hidden tick. */
@@ -6524,6 +6541,7 @@ void MikuPan_GPUEndFrame(void)
 static int FlushRenderPassWithTrace(TraceScene *trace, const SceGxmNotification *photo)
 {
     FlushFinder();
+    g_pipeline.temporal.cancel();
     if (g_skip_draw)
         return -1;
     // A clear-only texture pass must still overwrite last frame's pixels.
@@ -6586,6 +6604,89 @@ void MikuPan_GPUBeginRenderPass(void)
     }
 }
 
+static void ExchangeHistory(unsigned history)
+{
+    // Both are private, equally sized RGBA8 tiled render targets. Move
+    // descriptors, storage and RT ownership together, never the main depth.
+    std::swap(g_textures[g_scene_color_id],g_textures[history]);
+    InvalidateGxmTextureCacheId(g_scene_color_id);
+    InvalidateGxmTextureCacheId(history);
+    MarkTextureWritten(g_scene_color_id);
+    MarkTextureWritten(history);
+    g_last_copy = {};
+    g_black_scene_serial = 0;
+}
+
+extern "C" void MikuPan_VitaPredictBlur(unsigned history, bool same_camera, bool finder,
+                                         bool paused, bool photo, bool mirror)
+{
+    if (!Temporal::eligible(history!=0,same_camera,finder,paused,photo,mirror,g_skip_draw) ||
+        history>=kMaxTextures || !g_scene_color_id || history==g_scene_color_id ||
+        g_in_scene || !g_pending_clear_color || !g_pending_clear_depth || g_pipeline.copy ||
+        g_target!=MIKUPAN_GPU_TARGET_SCENE || g_target_color_id!=g_scene_color_id ||
+        !g_scene_depth_id || g_target_depth_id!=g_scene_depth_id || g_shader_override>=0) return;
+    auto &dst=g_textures[history], &main=g_textures[g_scene_color_id];
+    if (!dst.used || !main.used || !dst.is_render_target || !main.is_render_target ||
+        !dst.is_tiled || !main.is_tiled || dst.width!=g_scene_w || dst.height!=g_scene_h ||
+        dst.is_r8 || main.is_r8 || !EnsureRenderTargetCreated(&dst) ||
+        !EnsureRenderTargetCreated(&main)) return;
+    g_pipeline.temporal.begin(history,true,[&]{ ExchangeHistory(history); });
+}
+
+extern "C" void MikuPan_VitaResumeBlur(bool copied)
+{
+    g_pipeline.temporal.cancel();
+    if (g_trace_mark_scenes) ++g_pipeline.fallback_blur;
+    g_pipeline.temporal.resume = copied && !g_in_scene && !g_skip_draw;
+}
+
+extern "C" bool MikuPan_VitaCaptureBlur(unsigned history)
+{
+    auto &pass=g_pipeline.temporal;
+    if (!history || history!=pass.borrowed || !g_in_scene || g_pass_failed || g_skip_draw ||
+        g_target!=MIKUPAN_GPU_TARGET_SCENE || g_target_color_id!=g_scene_color_id ||
+        g_pending_clear_color || g_pending_clear_depth || g_pipeline.copy || g_shader_override>=0 ||
+        g_scissor_enabled || !g_clear_quad_idx) return false;
+
+    // Reserve all fallible resources before ending S1. This is the same
+    // unblended copy program and vertex order as BlitTexQuad, but the
+    // destination stays open for the previous frame, lamp and DQ.
+    auto *vp=GetOrCreateVertexProgram(VS_SPRITE,UV4_COLOUR4_POSITION4);
+    auto *fp=GetOrCreateFragmentProgram(FS_POSTPROCESS_FAST,VS_SPRITE,0,0,SCE_GXM_COLOR_MASK_ALL,false);
+    static constexpr float quad[4][12]={
+        {0,0,0,0, 1,1,1,1, -1, 1,0,1},
+        {1,0,0,0, 1,1,1,1,  1, 1,0,1},
+        {1,1,0,0, 1,1,1,1,  1,-1,0,1},
+        {0,1,0,0, 1,1,1,1, -1,-1,0,1}
+    };
+    void *stream=AllocRing(sizeof(quad),16);
+    if (!vp || !fp || !stream) return false;
+    CopyToGpuMemory(stream,quad,sizeof(quad));
+    auto transaction=pass;
+    if (FlushRenderPassWithTrace(nullptr)!=0) return false;
+    const bool ok=transaction.capture(history,[&]{ ExchangeHistory(history); },[&]{
+        pass.resume=true;
+        if (!BeginActiveScene()) return false;
+        sceGxmSetViewport(g_ctx,g_scene_w*.5f,g_scene_w*.5f,g_scene_h*.5f,-g_scene_h*.5f,0,1);
+        sceGxmSetRegionClip(g_ctx,SCE_GXM_REGION_CLIP_OUTSIDE,0,0,g_scene_w-1,g_scene_h-1);
+        sceGxmSetCullMode(g_ctx,SCE_GXM_CULL_NONE);
+        sceGxmSetFrontPolygonMode(g_ctx,SCE_GXM_POLYGON_MODE_TRIANGLE_FILL);
+        sceGxmSetFrontDepthFunc(g_ctx,SCE_GXM_DEPTH_FUNC_ALWAYS);
+        sceGxmSetFrontDepthWriteEnable(g_ctx,SCE_GXM_DEPTH_WRITE_DISABLED);
+        sceGxmSetVertexProgram(g_ctx,vp);
+        sceGxmSetFragmentProgram(g_ctx,fp);
+        const bool drawn=BindSamplerSlot(0,history,true) &&
+            !sceGxmSetVertexStream(g_ctx,0,stream) &&
+            !DrawGxm(SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,g_clear_quad_idx,6);
+        InvalidateDrawCache();
+        ApplyViewportAndClip();
+        if (!drawn) MikuPan_GPUFlushRenderPass();
+        return drawn;
+    });
+    if (ok && g_trace_mark_scenes) ++g_pipeline.direct;
+    return ok;
+}
+
 void MikuPan_GPUResolveSceneForSampling(void)
 {
     EnsureSceneClear();
@@ -6606,6 +6707,7 @@ void MikuPan_GPUResolveSceneForPresent(void)
      * restores its own state. If the pass was already ended, the scene target
      * is reopened (depth is force-loaded) only when depth queries are
      * waiting. */
+    FlushFinder();
     EnsureSceneClear();
     dq::SnapshotSceneViewport();
     if (dq::HasWork() && g_target == MIKUPAN_GPU_TARGET_SCENE && g_target_has_depth &&

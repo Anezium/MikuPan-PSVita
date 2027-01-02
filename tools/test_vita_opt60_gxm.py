@@ -464,7 +464,8 @@ int main()
         flush = section(code, "static int FlushRenderPassWithTrace(TraceScene *trace, const SceGxmNotification *photo)\n{",
                         "int MikuPan_GPUFinishOffscreenPass")
         flush = flush.replace("const SceGxmNotification *photo)", "const SceGxmNotification *photo = nullptr)")
-        passes = section(code, "void MikuPan_GPUBeginRenderPass(void)", "/* Physical scene size")
+        passes = (section(code, "void MikuPan_GPUBeginRenderPass(void)", "static void ExchangeHistory")
+                  + "\n" + section(code, "void MikuPan_GPUResolveSceneForSampling(void)", "/* Physical scene size"))
         targets = section(code, "void MikuPan_GPUClearDepth(void)", "void MikuPan_GPUBindTextureSlot")
         blit = section(code, "    if (src_id == g_scene_color_id && !EnsureSceneClear())",
                        "    // A speculative copy")
@@ -476,6 +477,9 @@ int main()
 enum MikuPan_GPUTarget { MIKUPAN_GPU_TARGET_WINDOW, MIKUPAN_GPU_TARGET_SCENE,
     MIKUPAN_GPU_TARGET_MIRROR, MIKUPAN_GPU_TARGET_SHADOW, MIKUPAN_GPU_TARGET_SCREEN_COPY };
 #define MIKUPAN_VITA_GRID_READ_DEPTH_ONLY 1
+#include "gxm_temporal.h"
+static struct { Temporal::State temporal; unsigned zro_hits; bool copy; } g_pipeline;
+static void FlushFinder() {}
 using TraceScene = int;
 using SceGxmNotification = int;
 using SceGxmRenderTarget = int;
@@ -739,7 +743,16 @@ int main()
     dq::pending = true;
     MikuPan_GPUResolveSceneForPresent();
     assert(dq::probes == 1 && dq::observed == 73 && !g_in_scene && z == 73);
+    // A temporal copy must keep Z attached even before DQ is queued.
+    g_pipeline.temporal.resume = true;
+    g_frame_index += kGridDepthRetryFrames;
+    assert(BeginActiveScene() && attached == &z && g_grid_readonly_depth);
+    assert(depth_load && depth_store == SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+    tile_z = -2; // must not reach backing storage
+    MikuPan_GPUFlushRenderPass();
+    assert(z == 73);
     // Hall: already queued probes share the resumed pass through present.
+    g_pipeline.temporal.resume = true;
     g_frame_index += kGridDepthRetryFrames;
     dq::pending = true;
     const int before = g_perf.scenes_begun;
@@ -1312,7 +1325,7 @@ int main()
         begin = section(code, "static bool BeginActiveScene(bool depth_only_clear = false)",
                         "static void SetUniformIfPresent")
         self.assertIn("const bool mirror_discard = (g_target == MIKUPAN_GPU_TARGET_MIRROR);", begin)
-        self.assertIn("const bool grid_read_only = ds && !depth_only_clear && CanReadGridDepth();", begin)
+        self.assertIn("const bool grid_read_only = temporal_read_only || (ds && !depth_only_clear && CanReadGridDepth());", begin)
         self.assertIn("if (depthless)\n        ds = nullptr;", begin)
         self.assertIn("sceGxmDepthStencilSurfaceSetForceStoreMode(", begin)
         self.assertIn("(mirror_discard || grid_read_only) ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED", begin)

@@ -57,6 +57,8 @@ static int crops, full, failures;
 using Tiles = std::array<unsigned, 30 * 17>;
 static Tiles colours[kMaxTextures];
 
+static struct { bool copy; } g_pipeline;
+static void FlushFinder() {}
 static int BlitTexQuad(unsigned src, float u, float v, float r, float b, unsigned dst, int w, int h,
                        bool nearest, int shader = FS_POSTPROCESS_FAST, void *photo = nullptr,
                        const uint16_t *tiles = nullptr)

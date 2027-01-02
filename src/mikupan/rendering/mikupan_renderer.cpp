@@ -11,6 +11,12 @@
 #include "graphics/graph3d/sgsu.h"
 #include "graphics/graph3d/sgcam.h"
 #include "main/glob.h"
+#ifdef MIKUPAN_USE_GXM_BACKEND
+#include "enums.h"
+#include "ingame/menu/pause.h"
+#include "ingame/info/inf_disp.h"
+#include "ingame/photo/pht_make.h"
+#endif
 #include "mikupan/gameplay/mikupan_effect_compat.h"
 #include "mikupan/gameplay/mikupan_graph3d_compat.h"
 #include "mikupan/gameplay/mikupan_photo_capture.h"
@@ -1631,6 +1637,13 @@ void MikuPan_CaptureGhostFrame(void)
     g_ghost_frame = frame;
 }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+extern "C" void MikuPan_VitaPredictBlur(unsigned texture, bool same_camera, bool finder,
+                                         bool paused, bool photo, bool mirror);
+extern "C" bool MikuPan_VitaCaptureBlur(unsigned texture);
+extern "C" void MikuPan_VitaResumeBlur(bool copied);
+#endif
+
 unsigned int MikuPan_RequestPreviousBlurFrame(void)
 {
     if (!nowcamera)
@@ -1651,7 +1664,17 @@ unsigned int MikuPan_RequestPreviousBlurFrame(void)
 
         // Capture before the first temporal blur so its result cannot accumulate.
         int copied = 0;
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        if (SameBlurCamera(previous,view) && MikuPan_VitaCaptureBlur(current.texture))
+            copied = 1;
+        else
+        {
+            MikuPan_CopyCurrentSceneToTexture(current.texture, &copied);
+            MikuPan_VitaResumeBlur(copied != 0);
+        }
+#else
         MikuPan_CopyCurrentSceneToTexture(current.texture, &copied);
+#endif
         current.camera = view.camera;
         current.camera_type = view.camera_type;
         current.camera_number = view.camera_number;
@@ -2190,6 +2213,21 @@ void MikuPan_BeginRenderedTick(void)
 #endif
     MikuPan_SetViewportCached(0, 0, render_back_msaa.texture.width, render_back_msaa.texture.height);
     MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE, 1);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    const auto &current = g_blur_frames[g_blur_capture_slot];
+    const auto &previous = g_blur_frames[g_blur_capture_slot ^ 1];
+    if (!current.valid && current.texture && previous.valid && nowcamera
+#ifdef MIKUPAN_VITA_GRID_TILE_COPY
+        && !InformationDispMayDrawFinder() // includes cooldown and pending shots
+#endif
+    )
+        MikuPan_VitaPredictBlur(current.texture, SameBlurCamera(previous,CurrentBlurCamera()),
+            plyr_wrk.mode != PMODE_NORMAL || ingame_wrk.mode != INGAME_MODE_NOMAL,
+            in_pause || pause_wrk.mode != PAUSE_MODE_NO_REQ || (ingame_wrk.stts & 0x20),
+            photo_wrk.mode != PHOTO_MODE_NO_REQ || pic_save_flag || plyr_wrk.ap_timer ||
+                MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed(),
+            g_mirror_reflection_pass || g_mirror_texture_valid);
+#endif
     MikuPan_GPUBeginRenderPass();
 }
 

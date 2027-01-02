@@ -15,7 +15,7 @@ enum { GL_TRIANGLE_STRIP, MIKUPAN_GPU_TARGET_SCREEN_COPY,
        GL_TRIANGLES, GL_LINE_STRIP, SCE_GXM_PRIMITIVE_LINES, SCE_GXM_INDEX_FORMAT_U16,
        SCE_GXM_INDEX_FORMAT_U32, SCE_GXM_COLOR_MASK_ALL, MIKUPAN_GPU_BLEND_NORMAL,
        MIKUPAN_GPU_TARGET_SCENE, SPRITE_SHADER, UV4_COLOUR4_POSITION4, COLOUR4_POSITION4 };
-enum GxmFsId { FS_SPRITE_FAST, FS_SPRITE, FS_COUNT };
+enum GxmFsId { FS_SPRITE_FAST, FS_SPRITE, FS_SPRITE_CUTOUT, FS_COUNT };
 using GxmVsId = int;
 struct SceGxmNotification { volatile unsigned *address; uint32_t value; };
 struct VaoEntry { int pipeline_type; unsigned buffers[1]; bool used = true; };
@@ -108,6 +108,8 @@ int MikuPan_GetShaderOverride() { return g_shader_override; }
 int MikuPan_GPUGetCurrentShader() { return g_current_shader; }
 unsigned MikuPan_VitaGpuTextureWriteSerial(unsigned texture) { return g_textures[texture].write_serial; }
 
+static void FlushFinder() {}
+static bool DrawSparseHud(const VaoEntry &, GxmVsId) { assert(false); return false; }
 #include "photo_fade.inc"
 
 void reset() {

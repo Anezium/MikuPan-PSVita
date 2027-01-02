@@ -31,6 +31,8 @@ static bool BeginActiveScene() {
 """
 
 DRAW = r"""
+static void FlushFinder() {}
+static bool DrawSparseHud(const VaoEntry &, GxmVsId) { assert(false); return false; }
 enum { GL_LINE_STRIP, GL_TRIANGLE_STRIP, GL_TRIANGLES, SCE_GXM_PRIMITIVE_LINES,
        SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, SCE_GXM_INDEX_FORMAT_U32 };
 static struct { int draw_arrays_calls, total_vertices; } g_stats;

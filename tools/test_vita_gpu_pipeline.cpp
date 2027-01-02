@@ -1,4 +1,6 @@
 #include <cassert>
+#include <cstring>
+#include <utility>
 #include <cmath>
 #include <initializer_list>
 #include <cstdio>
@@ -28,7 +30,126 @@ static void finder()
     std::puts("finder guards and 360/510 native tiles OK");
 }
 
+// Exercise the real deferred submissions with two consecutive uploads on
+// the same texture handle. The simulated driver checks order and restoration.
+namespace Deferred
+{
+using MikuPan_GPUUniformBlock = int;
+using SceGxmTexture = int;
+struct RenderState { bool depth_write; } g_state;
+struct { int raster_has_depth; } g_dc;
+struct { SceGxmTexture gxm_tex; int last_nearest; } g_textures[2];
+constexpr unsigned kMaxBuffers=2, kMaxVaos=2, MIKUPAN_GPU_TARGET_SCENE=1;
+constexpr int SCE_GXM_REGION_CLIP_OUTSIDE=3, FS_COUNT=8;
+unsigned g_bound_vao=1, g_bound_tex[1]={1};
+struct { bool used; unsigned num_buffers, buffers[1]; } g_vaos[2]={{},{true,1,{1}}};
+struct { bool used, is_streaming; unsigned size; } g_buffers[2]={{},{true,true,192}};
+int streams[4], g_current_shader, g_sampler_nearest_override, g_uniforms, g_shader_override=-1;
+void *g_buffer_data[2], *g_ctx;
+bool g_skip_draw, g_pending_clear_color, g_pending_clear_depth, g_scissor_enabled, g_pass_failed;
+bool g_in_scene=true, g_trace_mark_scenes=true, clipped, expect_clip;
+unsigned g_target=1, g_target_color_id=1, g_scene_color_id=1;
+int g_scene_w=960,g_scene_h=544,g_viewport[4]={0,0,791,448};
+int g_logical_scene_w=791,g_logical_scene_h=448, draws;
+void MarkTextureWritten(unsigned id) { assert(id==1); }
+void InvalidateGxmTextureCacheId(unsigned id) { assert(id==1); }
+void ApplyViewportAndClip() { assert(clipped); clipped=false; }
+void sceGxmSetRegionClip(void *,int mode,int l,int t,int r,int b)
+{
+    assert(!clipped && mode==3 && l==96 && t==32 && r==863 && b==511);
+    clipped=true;
+}
+int DrawArraysInternal(unsigned mode,int first,int count,const float *color)
+{
+    assert(mode==7 && !first && !g_state.depth_write && clipped==expect_clip);
+    assert(g_buffer_data[1]==streams+draws && g_uniforms==draws);
+    if (draws<2) assert(count==4 && !color && g_textures[1].gxm_tex==10+draws);
+    else assert(count==6 && color && color[0]==.25f);
+    ++draws;
+    return 0;
+}
+#include "finder.inc"
+void test()
+{
+    const auto a=FinderClip::Opening(791,448,75.5f,0,640,448,28);
+    for (int reason=0;reason<4;reason++)
+    {
+        g_pipeline={};
+        draws=0;
+        expect_clip=reason==0;
+        MikuPan_VitaQueueFinderEffects(true);
+        float color[4]={.25f};
+        for (int j=0;j<3;j++)
+        {
+            g_buffer_data[1]=streams+j;
+            g_uniforms=j;
+            if (j<2) g_textures[1]={10+j,0};
+            assert(CanQueueFinder());
+            QueueFinder(7,j==2?6:4,j==2?color:nullptr);
+        }
+        assert(!CanQueueFinder() && draws==0);
+        g_buffer_data[1]=streams+3;
+        g_uniforms=42;
+        MikuPan_VitaQueueFinderEffects(false);
+        g_pipeline.copy=reason==1;
+        MikuPan_VitaFinishFinderEffects(reason==2?nullptr:&a,reason==3?640:791,448);
+        assert(!clipped && !g_pass_failed && !g_pipeline.count && draws==3);
+        assert(g_pipeline.fclip_hits==(expect_clip?3u:0u));
+        assert(g_uniforms==42 && g_buffer_data[1]==streams+3 && g_textures[1].gxm_tex==11);
+    }
+    std::puts("deferred grain descriptors, contrast, clip restore and full-size fallback OK");
+}
+}
+#include "gxm_hud.h"
+
+static void hud()
+{
+    using namespace Hud;
+    Grid grid{};
+    for (int y=0;y<512;y++) for (int x=0;x<512;x++)
+        if (x<18 || y<18 || x>=494 || y>=494) grid.add(x,y,512,512);
+    for (int flip=0;flip<4;flip++) for (float crop : {0.f, .017f}) {
+        Vertex a[4]{};
+        for (int j=0;j<4;j++) {
+            a[j].u=((j^flip)&1)?1-crop:crop;
+            a[j].v=((j^flip)&2)?1-crop:crop;
+            a[j].x=(j&1)?.8f:-.75f;
+            a[j].y=(j&2)?-.875f:.95f;
+            a[j].w=1; a[j].z=.375f; a[j].rgba[3]=.75f;
+        }
+        Vertex out[24];
+        int n=split(grid,a,out);
+        assert(n>0 && n<=24);
+        int saved=0;
+        for (int y=0;y<512;y++) for (int x=0;x<512;x++) {
+            const double s=(x+.5)/512, t=(y+.5)/512;
+            const double px=a[0].x+s*(double(a[3].x)-a[0].x);
+            const double py=a[0].y+t*(double(a[3].y)-a[0].y);
+            const double u=a[0].u+s*(double(a[3].u)-a[0].u);
+            const double v=a[0].v+t*(double(a[3].v)-a[0].v);
+            int hits=0;
+            for (int j=0;j<n;j+=6) {
+                auto &l=out[j], &r=out[j+5];
+                if (px<l.x || px>=r.x || py>l.y || py<=r.y) continue;
+                hits++;
+                assert(fabs(l.u+(px-l.x)*(double(r.u)-l.u)/(double(r.x)-l.x)-u)<2e-7);
+                assert(fabs(l.v+(py-l.y)*(double(r.v)-l.v)/(double(r.y)-l.y)-v)<2e-7);
+                assert(l.z==.375f && r.w==1 && r.rgba[3]==.75f);
+            }
+            if (u*512<19 || v*512<19 || u*512>493 || v*512>493) assert(hits==1);
+            assert(hits<=1);
+            saved+=hits==0;
+        }
+        assert(saved>=512*512/2);
+        a[1].y+=.01f;
+        assert(!split(grid,a,out));
+    }
+    std::puts("HUD coverage, UV, flips, bilinear edges and >50% omitted OK");
+}
+
 int main()
 {
     finder();
+    Deferred::test();
+    hud();
 }

@@ -21,6 +21,7 @@
 #include "../platform/power_cb.h"
 #include "../platform/vita_diag.h"
 #include "gxm_adaptive.h"
+#include "gxm_hud.h"
 #include "mikupan/finder_clip.h"
 #include "gxm_alloc.h"
 #include "gxm_spot_bounds.h"
@@ -2157,6 +2158,8 @@ struct PipelineStorage
     uint32_t sampled[kRingSlots] = {};
     bool busy[kRingSlots] = {};
     unsigned fclip_hits = 0;
+    uint64_t hud_px_saved = 0;
+    struct HudEntry { unsigned id; Hud::Grid grid; } hud[256] = {};
 };
 static PipelineStorage &g_pipeline = *new PipelineStorage{};
 static void ResolveFinder(const FinderClip::Rect *clip = nullptr);
@@ -7516,6 +7519,43 @@ struct GxmIndexedImage
     bool packed;
 };
 
+// Indexed uploads are zero-padded outside the source image, as in
+// GxmIndexedEdge. Read only the original CPU data, never the GXM texture.
+struct UploadAlpha
+{
+    const uint8_t *src;
+    size_t pitch;
+    const GxmIndexedImage *image;
+
+    unsigned operator()(int x, int y) const
+    {
+        if (!image) return src[y*pitch + x*4 + 3];
+        if (x>=image->width || y>=image->height) return 0;
+        const auto *row=src+y*pitch;
+        const unsigned index=image->packed ? (row[x/2]>>((x&1)*4))&15 : row[x];
+        return image->palette[index]>>24;
+    }
+};
+
+static void CacheHud(unsigned id, int w, int h, UploadAlpha alpha)
+{
+    if (w<128 || h<128) return;
+    auto &entry=g_pipeline.hud[id%256];
+    entry={id,{}};
+    for (int y=0;y<h;++y)
+    {
+        auto &row=entry.grid.rows[32*y/h];
+        if (row==UINT32_MAX) continue;
+        for (int cell=0;cell<32;++cell)
+        {
+            if (row & (1u<<cell)) continue;
+            const int end=((cell+1)*w+31)/32;
+            for (int x=(cell*w+31)/32;x<end;++x)
+                if (alpha(x,y)) { row|=1u<<cell; break; }
+        }
+    }
+}
+
 static unsigned int CreateTextureInternal(int width, int height, const void *pixels, int pitch,
                                           int repeat, bool is_r8, bool is_render_target,
                                           const GxmIndexedImage *indexed = nullptr)
@@ -7606,6 +7646,8 @@ static unsigned int CreateTextureInternal(int width, int height, const void *pix
             for (int y = 0; y < height; ++y)
                 CopyToGpuMemory(dst + (size_t)y * t.byte_stride, src + (size_t)y * src_pitch, row_bytes);
         }
+        if (!is_r8 && !is_render_target && any_cutout)
+            CacheHud(id,width,height,{src,src_pitch,indexed});
         t.has_cutout = is_r8 ? false : any_cutout;
         t.has_semi_alpha = is_r8 ? false : any_semi;
     }
@@ -7779,6 +7821,7 @@ void MikuPan_GPUReleaseTexture(unsigned int id)
     if (id == 0 || id >= kMaxTextures || !g_textures[id].used)
         return;
     TextureEntry &t = g_textures[id];
+    if (g_pipeline.hud[id%256].id==id) g_pipeline.hud[id%256].id=0;
     DropMonoSampler(t);
     if (t.rt)
     {
@@ -7853,6 +7896,7 @@ static void UploadTextureRGBA8(unsigned int id, int width, int height,
     if (width != t.width || height != t.height || !t.data)
         return;
     DropMonoSampler(t);
+    if (g_pipeline.hud[id%256].id==id) g_pipeline.hud[id%256].id=0;
     t.static_rgba = false; // subsequent uploads, including movie frames, are dynamic
     InvalidateGxmTextureCacheId(id);
     if (g_trace_mark_scenes)
@@ -7871,6 +7915,9 @@ static void UploadTextureRGBA8(unsigned int id, int width, int height,
     }
     else if (!t.is_r8)
         ScanRgba8AlphaFlags(src, src_pitch, width, height, &t.has_cutout, &t.has_semi_alpha);
+
+    if (!t.is_r8 && !t.is_render_target && t.has_cutout)
+        CacheHud(id,width,height,{src,src_pitch,nullptr});
 
     /* Up to two frames of draws that sample this texture may still be queued
      * on the GPU, so writing t.data in place tears FMV frames and other
@@ -9205,6 +9252,45 @@ void MikuPan_GPUSetSkinPalette(const void *palette, int bones, unsigned long lon
     g_skin_palette_hash = (palette && bones > 0) ? (uint64_t)hash : 0ULL;
 }
 
+// Use the original cutout program and raster state. The stream ring is
+// uncached user RAM. Never inspect a persistent (possibly CDRAM) stream.
+static bool DrawSparseHud(const VaoEntry &vao, GxmVsId vs)
+{
+    const unsigned id=g_bound_tex[0], buffer=vao.buffers[0];
+    const auto &entry=g_pipeline.hud[id%256];
+    if (!id || entry.id!=id || g_state.fill_line || g_shader_override>=0 ||
+        g_target!=MIKUPAN_GPU_TARGET_SCENE || vao.pipeline_type!=UV4_COLOUR4_POSITION4 ||
+        !g_buffers[buffer].is_streaming || g_buffers[buffer].size!=sizeof(Hud::Vertex)*4)
+        return false;
+    Hud::Vertex a[4], vertices[24];
+    memcpy(a,g_buffer_data[buffer],sizeof(a));
+    const float area=fabsf((a[3].x-a[0].x)*(a[3].y-a[0].y))*g_scene_w*g_scene_h*.25f;
+    if (!(area>=16384 && area<=4.f*g_scene_w*g_scene_h)) return false;
+    const int count=Hud::split(entry.grid,a,vertices);
+    if (!count) return false;
+    const size_t bytes=count*sizeof(Hud::Vertex);
+    auto *dst=AllocRing(bytes,16);
+    if (!dst) return false;
+    CopyToGpuMemory(dst,vertices,bytes);
+    if (sceGxmSetVertexStream(g_ctx,0,dst)) return false;
+    g_dc.streams[0]=dst;
+    if (DrawGxm(SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,g_seq_indices,count,vs))
+    {
+        if (sceGxmSetVertexStream(g_ctx,0,g_buffer_data[buffer])) return true;
+        g_dc.streams[0]=g_buffer_data[buffer];
+        return false;
+    }
+    if (g_trace_mark_scenes)
+    {
+        float saved=area;
+        for (int j=0;j<count;j+=6)
+            saved-=fabsf((vertices[j+5].x-vertices[j].x)*(vertices[j+5].y-vertices[j].y))
+                   *g_scene_w*g_scene_h*.25f;
+        if (saved>0) g_pipeline.hud_px_saved+=uint64_t(saved);
+    }
+    return true;
+}
+
 static GxmFsId DrawArraysInternal(unsigned int gl_mode, int first, int count,
                                   const float *solid_color, bool photo_band = false)
 {
@@ -9278,6 +9364,10 @@ static GxmFsId DrawArraysInternal(unsigned int gl_mode, int first, int count,
 #endif
     if (!PrepareDrawCommon(&vs, &fs, &vao, solid_color, photo_band))
         return FS_COUNT;
+
+    if (fs == FS_SPRITE_CUTOUT && gl_mode == GL_TRIANGLE_STRIP && !first && count == 4 &&
+        g_seq_indices && DrawSparseHud(*vao,vs))
+        return fs;
 
     /* GL_LINE_STRIP expansion if debug/bbox lines use it. */
     if (gl_mode == GL_LINE_STRIP && count >= 2)

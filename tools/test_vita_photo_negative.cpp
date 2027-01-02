@@ -34,7 +34,7 @@ enum { GL_TRIANGLE_STRIP, GL_TRIANGLES, GL_LINE_STRIP, SCE_GXM_PRIMITIVE_LINES,
 enum { SCE_GXM_COLOR_MASK_R = 2, SCE_GXM_COLOR_MASK_G = 4, SCE_GXM_COLOR_MASK_B = 8,
        SCE_GXM_COLOR_MASK_ALL = 15 };
 enum GxmFsId { FS_POSTPROCESS, FS_POSTPROCESS_FAST, FS_POSTPROCESS_NEGATIVE, FS_POSTPROCESS_BAND,
-               FS_POSTPROCESS_GRADE, FS_COUNT };
+               FS_POSTPROCESS_GRADE, FS_SPRITE_CUTOUT, FS_COUNT };
 using GxmVsId = int;
 struct VaoEntry { int pipeline_type; unsigned buffers[1]; bool used; } g_vaos[kMaxVaos];
 struct { size_t size; bool used; } g_buffers[kMaxBuffers];
@@ -147,6 +147,12 @@ void MikuPan_FlushTexturedSpriteBatch() {}
 unsigned g_enemy_out_capture_texture_id[3];
 int g_enemy_out_capture_valid[3], g_enemy_out_capture_width[3], g_enemy_out_capture_height[3];
 
+static void FlushFinder() {}
+static bool DrawSparseHud(const VaoEntry &, GxmVsId) { assert(false); return false; }
+static struct { unsigned grain, cursor, sampled[5]; bool busy[5]; } g_pipeline{};
+static unsigned g_frame_index;
+static bool CanQueueFinder() { assert(false); return false; }
+static void QueueFinder(unsigned, int, const float *) { assert(false); }
 #include "photo_negative.inc"
 
 void EffectCaptures() {

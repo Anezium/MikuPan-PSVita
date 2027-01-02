@@ -507,8 +507,15 @@ static void aura()
     }
 }
 
+#include "ghost_vertices.inc"
 int main(int argc, char **argv)
 {
+    for (unsigned mask : {0u, 1u<<19}) for (bool clipped : {false,true}) {
+        ghost_pass(true,false,false,clipped,mask);
+        ghost_pass(false,false,false,clipped,mask);
+        ghost_pass(true,true,false,clipped,mask);
+        ghost_pass(true,false,true,clipped,mask);
+    }
     assert(argc == 2);
     if (!std::strcmp(argv[1], "bounds")) bounds();
     else if (!std::strcmp(argv[1], "reuse")) reuse();

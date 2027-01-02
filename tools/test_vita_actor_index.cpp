@@ -21,7 +21,8 @@ struct uint32x4x4_t { uint32x4_t val[4]; };
 template<class T> static T load(const void *src) { T v; memcpy(&v, src, sizeof(v)); return v; }
 template<class T> static void store(void *dst, T v) { memcpy(dst, &v, sizeof(v)); }
 static auto vld1q_u32_x4(const unsigned *p) { return load<uint32x4x4_t>(p); }
-static auto vld1q_u8(const unsigned char *p) { return load<uint8x16_t>(p); }
+static unsigned source_loads;
+static auto vld1q_u8(const unsigned char *p) { ++source_loads; return load<uint8x16_t>(p); }
 static auto vld1q_u8_x2(const unsigned char *p) { return load<uint8x16x2_t>(p); }
 static auto vget_low_u32(uint32x4_t x) { return uint32x2_t{x[0],x[1]}; }
 static auto vget_high_u32(uint32x4_t x) { return uint32x2_t{x[2],x[3]}; }
@@ -41,6 +42,8 @@ static auto vreinterpretq_u32_u8(uint8x16_t x) { return load<uint32x4_t>(&x); }
 #define vst1q_u8_x4 store
 #define vst1q_u8_x2 store
 #endif
+static unsigned MikuPan_VitaFinderSkipMask;
+constexpr unsigned MIKUPAN_SKIP_ACTOR_GRID = 1u << 19;
 #define MIKUPAN_VITA_INDEX_ACTORS 1
 #define MIKUPAN_MESH_BUFFER_CAPACITY (64 * 1024)
 #include "cache.inc"
@@ -188,7 +191,21 @@ static void verify(int failure)
             assert(writes == stable);
             ++generation;
             normal_buffer[16 * 6 + 15] ^= 0x80; // last normal W only
+            if (failure == 7) failBuffer = e->vbo[0];
+#if !defined(__ARM_NEON) && !defined(__ARM_NEON__)
+            source_loads = 0;
+#endif
             submit(e, false, true);
+            if (failure == 7) {
+                assert(retries == 2 && !g_indexed_actor_bytes);
+                failBuffer = 0;
+                MikuPan_MeshCache_InvalidateSgd(owners);
+                assert(buffers.empty() && vaos.empty());
+                return;
+            }
+#if !defined(__ARM_NEON) && !defined(__ARM_NEON__)
+            assert(source_loads == (MikuPan_VitaFinderSkipMask ? 36u : 18u));
+#endif
             assert(writes == stable + 1);
             // Split one old pair on a new pose generation. The cached UVs must survive a later RAM edit.
             ++generation;
@@ -209,7 +226,10 @@ static void verify(int failure)
 int main()
 {
     MikuPan_MeshCache_Init();
-    for (int failure = -2; failure <= 6; ++failure) verify(failure);
+    for (unsigned mask : {0u, MIKUPAN_SKIP_ACTOR_GRID}) {
+        MikuPan_VitaFinderSkipMask = mask;
+        for (int failure = -2; failure <= 7; ++failure) verify(failure);
+    }
     MikuPan_MeshCache_Shutdown();
     puts("Indexed actors, UV seams, winding, pose changes, expansion and retries passed");
 }

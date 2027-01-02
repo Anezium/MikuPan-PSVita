@@ -157,6 +157,8 @@ namespace scalar {
 #define SG_SKIN_USE_NEON 1
 #define __vita__ 1
 unsigned char ps2_virtual_ram[8192];
+unsigned MikuPan_VitaFinderSkipMask;
+constexpr unsigned MIKUPAN_SKIP_ACTOR_GRID = 1u << 19;
 constexpr int SG_SKIN_PS2_RAM_BYTES = sizeof(ps2_virtual_ram);
 struct SgCOORDUNIT { float other[9]; sceVu0FMATRIX lwmtx; int pad[11]; };
 struct MikuPan_IndexedActor { unsigned *pairs; int count; unsigned char *pose; bool resident; };

@@ -25,6 +25,46 @@ def section(text, begin, end):
     return text[start:text.index(end, start)].rstrip() + "\n"
 
 
+open_grid = r"""
+    constexpr unsigned MIKUPAN_SKIP_ACTOR_GRID=1u<<19, EF_ENEFIRE=0, EF_NEGA=1;
+    unsigned MikuPan_VitaFinderSkipMask=mask;
+    (void)MikuPan_VitaFinderSkipMask; (void)MIKUPAN_SKIP_ACTOR_GRID;
+    struct EFFECT_CONT { struct { unsigned char uc8[1]; } dat; void *pnt[2]; } fire{}, eff{}, efcnt[2]{};
+    struct Enemy { int d_pd, d_pd2, nee_col; float nee_rate; EFFECT_CONT *nee; } ene_wrk[1]{};
+    auto &en=ene_wrk[0];
+    en.nee=&fire; en.nee_rate=primary_fire ? 1.f : 0.f;
+    fire.pnt[1]=&en.nee_col;
+    efcnt[EF_NEGA].dat.uc8[0]=negative;
+    auto *deform=&eff;
+    eff.pnt[1]=secondary ? &en.d_pd2 : &en.d_pd;
+    float uv[289][2]{}, gl_ndc[289][3]{}, (*src_uv)[2]=uv;
+    unsigned char gl_clip[289]{}, use_alpha[289]{};
+    float aprate=.75f;
+    const int total=289, pnumw=16;
+    auto PrepareGhostGrid=[](int,int,float (*)[2],float (*)[3],unsigned char*) {};
+    auto SampleEnemyFire=[](const EFFECT_CONT*,float (*)[2],float (*light)[3],int n) {
+        for(int i=0;i<n;++i) for(float &v:light[i]) v+=.25f;
+    };
+    auto FilterGhostLight=[](int,int n,float (*)[3],float (*soft)[2]) {
+        for(int i=0;i<n;++i) for(float &v:soft[i]) v+=.5f;
+    };
+"""
+check_grid = r"""
+    assert(ghost);
+    const bool lit=primary_fire && !negative && !secondary;
+    for(int i=0;i<total;++i) {
+        if(clipped && i%5==1) continue;
+        float v[12];
+        memset(v,0x55,sizeof v);
+        use_alpha[i]=i%129;
+        write_vertex(v,i);
+        for(int j=2;j<=6;++j) assert(v[j]==(lit ? (j<4 ? .5f : .25f) : 0.f));
+        assert(v[7]==(unsigned char)(use_alpha[i]*aprate)/128.f);
+        if (!mask && !lit) assert(light[i][0]==.25f && soft[i][0]==.5f);
+    }
+"""
+
+
 def generate(work):
     render = SRC / "mikupan/rendering"
     info = (render.parents[1] / "ingame/info/inf_disp.cpp").read_text(encoding="utf-8")
@@ -70,7 +110,13 @@ def generate(work):
         + "static void dispatch(int num)\n{\n    int i, j;\n    Effect *ec;\n"
         + ordered[ordered.rindex(last_loop):]
     )
-    for name, code in (("grid_types", types), ("grid_gpu", api),
+    obj = (SRC / "graphics/graph2d/effect_obj.cpp").read_text(encoding="utf-8")
+    grid = (section(obj, "static inline void WritePartsVertex", "static inline bool PartsDeformNeedsProjection")
+            + "static void ghost_pass(bool primary_fire, bool negative, bool secondary, bool clipped, unsigned mask) {\n"
+            + open_grid
+            + section(obj, "        static float warped[289]", "#ifdef __vita__\n        if (full)")
+            + check_grid + "}\n")
+    for name, code in (("ghost_vertices", grid), ("grid_types", types), ("grid_gpu", api),
                        ("grid_draws", draws), ("grid_phase", dispatch)):
         (work / (name + ".inc")).write_text(code, encoding="utf-8")
 

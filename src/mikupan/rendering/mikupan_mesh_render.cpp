@@ -7,6 +7,7 @@
 #endif
 #include "graphics/graph3d/sgsu.h"
 #ifdef MIKUPAN_VITA_INDEX_ACTORS
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "mikupan/mikupan_memory.h"
 #include <arm_neon.h>
 #endif
@@ -1774,7 +1775,41 @@ static __attribute__((noinline)) bool GatherIndexedActor(MikuPan_IndexedActor *a
         uint64_t first, previous;
         memcpy(&first, ps2_virtual_ram + it[0], sizeof(first));
         memcpy(&previous, dst, sizeof(previous));
-        if (first == previous)
+        if (first == previous && !(MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_ACTOR_GRID))
+        {
+            // Keep the clean prefix in the private CPU pose. Commit the
+            // first unequal pair from registers, then gather just the tail.
+            while (it != end)
+            {
+                const bool pair = end - it >= 4;
+                const auto *ram = ps2_virtual_ram;
+                const uint8x16x2_t a = {{vld1q_u8(ram + it[0]), vld1q_u8(ram + it[1])}};
+                const auto prev = vld1q_u8_x2(dst);
+                auto diff = vorrq_u8(veorq_u8(a.val[0], prev.val[0]), veorq_u8(a.val[1], prev.val[1]));
+                uint8x16x2_t b{};
+                if (pair)
+                {
+                    b.val[0] = vld1q_u8(ram + it[2]);
+                    b.val[1] = vld1q_u8(ram + it[3]);
+                    const auto next = vld1q_u8_x2(dst + 32);
+                    diff = vorrq_u8(diff, vorrq_u8(veorq_u8(b.val[0], next.val[0]),
+                                                   veorq_u8(b.val[1], next.val[1])));
+                }
+                const auto d = vreinterpretq_u32_u8(diff);
+                const auto lanes = vorr_u32(vget_low_u32(d), vget_high_u32(d));
+                const bool changed = vget_lane_u32(vpmax_u32(lanes, lanes), 0) != 0;
+                if (changed)
+                {
+                    vst1q_u8_x2(dst, a);
+                    if (pair) vst1q_u8_x2(dst + 32, b);
+                }
+                it += pair ? 4 : 2;
+                dst += pair ? 64 : 32;
+                if (changed) break;
+                if (it == end) return true;
+            }
+        }
+        else if (first == previous)
         {
             uint8x16_t pos = vdupq_n_u8(0), normal = pos;
             const unsigned char *old = dst;

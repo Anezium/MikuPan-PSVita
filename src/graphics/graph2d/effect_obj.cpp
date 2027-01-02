@@ -1405,6 +1405,11 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
         // Never warp cache.uv in place. Consecutive sheets can share its projection.
         static float warped[289][2], light[289][3], soft[289][2];
         bool ghost = false;
+#ifdef __vita__
+        bool use_light = (MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_ACTOR_GRID) != 0;
+#else
+        bool use_light = true;
+#endif
         for (const auto& enemy : ene_wrk)
         {
             const bool primary = deform->pnt[1] == &enemy.d_pd;
@@ -1416,13 +1421,18 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
             ghost = true;
             memcpy(warped, src_uv, total * sizeof(warped[0]));
             src_uv = warped;
-            memset(light, 0, total * sizeof(light[0]));
-            memset(soft, 0, total * sizeof(soft[0]));
             PrepareGhostGrid(pnumw + 1, total, src_uv, gl_ndc, gl_clip);
             const auto *fire = static_cast<const EFFECT_CONT *>(enemy.nee);
-            if (primary && fire && fire->dat.uc8[0] == EF_ENEFIRE &&
+            const bool lit = primary && fire && fire->dat.uc8[0] == EF_ENEFIRE &&
                 fire->pnt[1] == &enemy.nee_col && enemy.nee_rate > 0.0f &&
-                !efcnt[EF_NEGA].dat.uc8[0])
+                !efcnt[EF_NEGA].dat.uc8[0];
+            use_light |= lit;
+            if (use_light)
+            {
+                memset(light, 0, total * sizeof(light[0]));
+                memset(soft, 0, total * sizeof(soft[0]));
+            }
+            if (lit)
             {
                 SampleEnemyFire(fire, src_uv, light, total);
                 FilterGhostLight(pnumw + 1, total, light, soft);
@@ -1434,11 +1444,16 @@ void MakePartsDeformPacket(int pnumw, int pnumh, sceVu0FVECTOR *vt, sceVu0FMATRI
             const float alpha = use_alpha[idx] * aprate;
             WritePartsVertex(v, src_uv[idx], gl_ndc[idx], alpha / 128.0f);
             if (!ghost) return;
-            v[2] = soft[idx][0];
-            v[3] = soft[idx][1];
-            v[4] = light[idx][0];
-            v[5] = light[idx][1];
-            v[6] = light[idx][2];
+            if (use_light)
+            {
+                v[2] = soft[idx][0];
+                v[3] = soft[idx][1];
+                v[4] = light[idx][0];
+                v[5] = light[idx][1];
+                v[6] = light[idx][2];
+            }
+            else
+                v[4] = v[5] = v[6] = 0.0f; // WritePartsVertex already zeroed 2 and 3.
             v[7] = (u_char)alpha / 128.0f;
         };
 

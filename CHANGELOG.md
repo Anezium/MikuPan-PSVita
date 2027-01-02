@@ -2,6 +2,26 @@
 
 All notable changes to **Project Zero (Fatal Frame) for PS Vita** (`PZEROEU01`) are documented here.
 
+## v2.5.0 (`APP_VER 02.50`)
+
+### Player highlights
+
+- **60 FPS (Experimental)** runs faster in the entrance hall and through the Camera Obscura. At native 960 × 544 on PS Vita, the hall improved from 46.95 to 59.54 FPS and the viewfinder from 49.40 to 59.94 FPS.
+- The doorway, corridor and two mirror views (A and B) held 59.94–60.00 FPS. Frame rate still varies by scene. The close-up mirror view improved from 49.40 to 57.09 FPS and the apparition from 50.53 to 55.77 FPS.
+
+These measurements compare development builds at fixed camera positions. The hall and viewfinder use the initial baseline, while the close-up mirror and apparition use a later build. The final VPK has not been benchmarked separately.
+
+### Technical details
+
+- Static memory use (`.bss`) fell from 44.45 to 43.24 MiB (45,344,448 B, down 1.20 MiB). Startup checks GXM resources and verifies GPU clock changes. With a 41 MHz starting clock, the GPU sequence is 41 → 111 → 222 → 41 MHz, including restoration on exit.
+- `io_stream` validates file sizes when reopening files after the console wakes from sleep.
+- The renderer skips work behind the viewfinder mask and reuses lighting and mesh state. Of 80 GXP programs, 60 ship as files and 20 are embedded in `eboot.bin`, keeping the 102-file OTA inventory.
+- `heat_haze_f` retains all six modes and uses one texture read in mode 5. Its 89 USSE instructions now use no `onceonly` modifiers. `heat_ghost_f` is byte-identical to v2.4.1.
+
+### Upgrade notes
+
+- Update from the title screen or install the VPK over your existing bubble. Compact and uncompressed installations need no conversion or recooking. Keep your saves, photo albums, settings, Xbox costumes and any installed `ChineseText.bin` or `JapaneseText.bin` packs. The VPK does not include these optional packs.
+
 ## v2.4.1 (`APP_VER 02.41`)
 
 ### Player highlights

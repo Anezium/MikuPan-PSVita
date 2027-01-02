@@ -57,8 +57,8 @@ pack or the text-only ZIP. See the [build instructions](../REBUILD.md#japanese-t
 * Package the approved LiveArea files. Run
   `python3 -B tools/audit_vita_release.py --release-dir ../release` before publishing.
   Clients on `v1.1.0`/`v1.1.1` expect the original 102-file VPK inventory.
-  Keep the 60 standalone GXM shaders in the VPK and embed the other 11
-  in `eboot.bin` so all 71 programs fit that inventory. Clients from `v1.2.0`
+  Keep the 60 standalone GXM shaders in the VPK and embed the other 20
+  in `eboot.bin` so all 80 programs fit that inventory. Clients from `v1.2.0`
   also validate changes under `shaders/*.gxp`, `resources/**` and
   `sce_sys/livearea/contents/*`.
 * Before uploading, run the [offline upgrade test](../REBUILD.md#selected-host-checks)

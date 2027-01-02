@@ -7411,7 +7411,11 @@ extern "C" bool MikuPan_VitaCaptureBlur(unsigned history)
     }
     const bool ok=transaction.capture(history,[&]{ ExchangeHistory(history); },[&]{
         pass.resume=true;
-        if (!BeginActiveScene()) return false;
+        if (!BeginActiveScene()) {
+            // Target creation can fail before BeginActiveScene consumes resume.
+            pass.resume=false;
+            return false;
+        }
         sceGxmSetViewport(g_ctx,g_scene_w*.5f,g_scene_w*.5f,g_scene_h*.5f,-g_scene_h*.5f,0,1);
         sceGxmSetRegionClip(g_ctx,SCE_GXM_REGION_CLIP_OUTSIDE,0,0,g_scene_w-1,g_scene_h-1);
         sceGxmSetCullMode(g_ctx,SCE_GXM_CULL_NONE);

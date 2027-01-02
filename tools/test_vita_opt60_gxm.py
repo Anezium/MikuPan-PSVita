@@ -575,7 +575,7 @@ static void TraceSceneBegin(uint64_t) {}
 static void MikuPan_DiagLog(const char *, ...) {}
 static bool MikuPan_VitaSectionIsOpen(int) { return false; }
 static bool IsMeshVS(GxmVsId v) { return v == VS_MESH; }
-enum Fault { None, End, Texture, Stream, Draw, Ring, Target };
+enum Fault { None, End, Texture, Stream, Draw, Ring, Target, ResumeTarget };
 static Fault fault;
 static int sceGxmDraw(int, int, int, const void *, unsigned) { return fault == Draw ? -1 : 0; }
 static int depth_load, clear_colors, clear_depths, scene_ends;
@@ -597,7 +597,7 @@ static int EndGxmScene(uint64_t, int, const int *, TraceScene *, const int *) {
     ++scene_ends;
     return fault == End ? -1 : 0;
 }
-static bool EnsureRenderTargetCreated(TextureEntry *) { return fault != Target; }
+static bool EnsureRenderTargetCreated(TextureEntry *) { return fault != Target && fault != ResumeTarget; }
 enum { VS_SPRITE, UV4_COLOUR4_POSITION4, FS_POSTPROCESS_FAST, SCE_GXM_COLOR_MASK_ALL,
        SCE_GXM_REGION_CLIP_OUTSIDE, SCE_GXM_CULL_NONE, SCE_GXM_POLYGON_MODE_TRIANGLE_FILL,
        SCE_GXM_DEPTH_FUNC_ALWAYS, SCE_GXM_DEPTH_WRITE_DISABLED, SCE_GXM_PRIMITIVE_TRIANGLES,
@@ -740,7 +740,7 @@ static bool blurHud(bool predict)
 static void captureFailures()
 {
     static int main_rt, history_rt;
-    for (Fault f : {None, End, Texture, Stream, Draw, Ring, Target}) {
+    for (Fault f : {None, End, Texture, Stream, Draw, Ring, Target, ResumeTarget}) {
         for (bool begin : {false, true}) {
             if (begin && f != None) continue;
             start();
@@ -764,7 +764,7 @@ static void captureFailures()
             assert(ok == (f == None && !begin));
             const bool early = f == Ring || f == Target;
             assert(g_in_scene == (early || ok));
-            assert(g_pass_failed == (begin || f == End || f == Draw));
+            assert(g_pass_failed == (begin || f == End || f == Draw || f == ResumeTarget));
             const int swaps = f == Target ? 0 : early || f == End ? 1 : ok ? 2 : 3;
             assert(invalidations[1] == a + swaps && invalidations[7] == b + swaps);
             assert(g_textures[1].rt == (swaps % 2 ? &history_rt : &main_rt));

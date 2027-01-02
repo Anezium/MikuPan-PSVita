@@ -102,6 +102,141 @@ int DrawArraysInternal(unsigned mode,int first,int count,const float *color)
     return 0;
 }
 #include "finder.inc"
+
+// Run the production mask, fade, clip and rearm paths. Only the pad sample,
+// player transition and unrelated HUD/driver services are simulated.
+namespace Tick
+{
+enum { PMODE_FINDER=1, INGAME_MODE_NOMAL=0, INGAME_MODE_MENU=2, PAUSE_MODE_NO_REQ=0,
+       PHOTO_MODE_NO_REQ=0, MIKUPAN_FINDER_VIEWPORT_MASK_BLACK=0, MIKUPAN_FINDER_VIEWPORT_MASK_BLUR=1,
+       MIKUPAN_FINDER_SKIP_SURROUND=1, MIKUPAN_FINDER_SKIP_3DCLIP=2, MIKUPAN_DEPTH_ALWAYS=1,
+       MIKUPAN_GPU_BLEND_NORMAL=1, PL_FNDR_PK2_ADDRESS=1, PL_LIFE_PK2_ADDRESS=2 };
+struct { int mode, hp, ap_timer, fp[2]; } plyr_wrk;
+struct { int mode, stts; } ingame_wrk;
+struct { int mode; } pause_wrk, photo_wrk;
+struct { int movie_on; } ev_wrk;
+struct { int plyr_hp; } info_wrk;
+struct { float red_bar; } new_inf;
+struct { int disp_pause, fndr_dsp_flg, fndr_fade_alp, fndr_mode_tmr, fndr_fade_tmr,
+             phot_shot, stts_dsp_flg, stts_fade_tmr; } inf_dsp;
+struct { struct { int finder_viewport_mask_mode; } renderer; } mikupan_configuration;
+struct { int flags, push[16]; } pad[1];
+struct sceGsTex0 { int TBP0, TW, TH; };
+int in_pause, pic_save_flag, MikuPan_VitaFinderSkipMask, g_target_depth_id=1, g_scene_depth_id=1;
+int now[16], bak[16], *key_now[16], *key_bak[16];
+bool shoulder, mikupan_hidden_game_tick, g_mirror_reflection_pass, g_mirror_texture_valid;
+bool MikuPan_KeyProfileUsesFinderShoulderToggle() { return shoulder; }
+bool MikuPan_VitaFinderDiagSkip(int) { return false; }
+int MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed() { return 0; }
+struct { int flow=3; } eff_blur, eff_focus;
+struct Effect { struct { int uc8[1]; } dat; };
+Effect efcnt[64], efcnt_cnt[64], efcntm[48], efcntm_cnt[48];
+int change_efbank;
+enum { EF_DEFORM=1, EF_BLUR_N, EF_BLUR_B, EF_BLUR_W, EF_FOCUS, EF_OVERLAP,
+       EF_PDEFORM, EF_ENEIN, EF_PBLUR, EF_ENEFIRE, EF_ENEOUT };
+int MikuPan_GetRenderResolutionWidth() { return 791; }
+int MikuPan_GetRenderResolutionHeight() { return 448; }
+void MikuPan_GetPS2Viewport(int,int,float *x,float *y,float *w,float *h,float *s)
+{ *x=75.5f; *y=0; *w=640; *h=448; *s=1; }
+void SttsFade() {}
+void FndrInit() {}
+void InformationDispWrkSet() {}
+void SetSprFile(int) {}
+int MikuPan_GetHostAddress(int i) { return i; }
+int MikuPan_ClampInt(int i,int,int) { return i; }
+float MikuPan_ClampFloat(float f,float,float) { return f; }
+float MikuPan_ConvertScaleColor(int a) { return a/128.f; }
+void MikuPan_FlushTexturedSpriteBatch() {}
+void MikuPan_RenderFinderViewportBlurTriangles3D(sceGsTex0*,float*,int,int,int) { assert(false); }
+float opacity;
+void MikuPan_RenderUntexturedTriangles3D(float *v,int,int,int) { opacity=v[3]; }
+void MikuPan_RenderOpaqueFinderMaskTriangles(float *v,int n)
+{
+    assert(n==24);
+    for (int j=0;j<n;++j) assert(v[j*8+3]==1);
+    opacity=1;
+    MikuPan_VitaGpuDrawSolidTriangles(v,n);
+}
+void InformationPredictFinder();
+void MikuPan_PredictFinderBeforeDraw();
+#define __vita__ 1
+#define MIKUPAN_USE_GXM_BACKEND 1
+#define BUILD_EU_VERSION 1
+#include "tick.inc"
+#undef BUILD_EU_VERSION
+#undef MIKUPAN_USE_GXM_BACKEND
+#undef __vita__
+
+void test()
+{
+    enum Case { Stable, Photo, Cross, Exit, Release, Pressure, Pause, Disconnect, Damage, Movie, PausedHud };
+    const char *names[]={"stable","photo","cross","exit","release","pressure","start","disconnect","damage","movie","paused-hud"};
+    int errors=0;
+    for (bool alternate : {false,true}) for (int c=Stable;c<=PausedHud;c++) {
+        shoulder=alternate;
+        for (int i=0;i<16;++i) {
+            key_now[i]=&now[i]; key_bak[i]=&bak[i]; now[i]=bak[i]=0;
+        }
+        pad[0]={}; pad[0].flags=1;
+        pad[0].push[5]=pad[0].push[9]=7;
+        plyr_wrk={PMODE_FINDER,100,0,{}};
+        inf_dsp={0,1,100,10,10,0,0,0};
+        ev_wrk={}; pause_wrk={}; photo_wrk={};
+        g_pipeline={};
+        auto &scene=g_pipeline.finder;
+        scene.rect={96,32,863,511};
+        scene.confirmed=true;
+        scene.next();
+        g_in_scene=false;
+        g_pending_clear_color=g_pending_clear_depth=true;
+        // vfunc/PadSyncCallback supplied these logical keys at the previous tick's end.
+        if (c==Photo) now[shoulder?7:10]=1;
+        if (c==Cross) now[5]=1;
+        if (c==Exit) now[shoulder?10:7]=1;
+        if (c==Release) bak[shoulder?10:7]=20;
+        if (c==Pressure) {
+            bak[shoulder?10:7]=20;
+            now[shoulder?10:7]=21;
+            pad[0].push[shoulder?9:5]=6;
+        }
+        if (c==Pause) now[12]=1;
+        if (c==Disconnect) pad[0].flags=0;
+        if constexpr (earlyPrediction) InformationPredictFinder();
+        // EiMain -> GameMain -> InGameMain. The same sample drives player logic.
+        if constexpr (!earlyPrediction) MikuPan_PredictFinderBeforeDraw();
+        // gra3dDraw: successful full clear, then first scene mesh.
+        g_pending_clear_color=g_pending_clear_depth=false;
+        g_in_scene=scene.cleared=true;
+        bool used=ClipFinderMesh();
+        if (used) ApplyViewportAndClip();
+        // PauseMain / PlyrCtrlMain and event logic run only after the mesh.
+        if (c==Photo || c==Cross) { plyr_wrk.ap_timer=120; photo_wrk.mode=1; }
+        if (c==Exit || c==Release || c==Pressure || c==Damage) plyr_wrk.mode=0;
+        if (c==Damage) plyr_wrk.hp=50;
+        if (c==Movie) ev_wrk.movie_on=4;
+        if (c==Pause || c==Disconnect) pause_wrk.mode=1;
+        if (c==PausedHud) inf_dsp.disp_pause=1;
+        opacity=0;
+        InformationDispMain();
+        const bool exposed=used && opacity!=1;
+        scene.next();
+        const bool ok=!exposed && used==(c==Stable || c>=Damage) && scene.armed==(c==Stable) &&
+            (!(c==Photo || c==Cross) || opacity==0) &&
+            (!(c==Exit || c==Release || c==Pressure) || (opacity>0 && opacity<1)) &&
+            (c!=Damage || inf_dsp.fndr_fade_alp==90) && (c!=Movie || !inf_dsp.fndr_dsp_flg);
+        std::fprintf(stderr,"%s profile=%d %s clip=%d mask=%.3f exposed=%d next=%d\n",
+                     ok?"PASS":"FAIL",shoulder,names[c],used,opacity,exposed,scene.armed);
+        errors+=!ok;
+    }
+    assert(!errors && !earlyPrediction);
+    for (int blur=0;blur<=3;++blur) for (int focus=0;focus<=3;++focus) {
+        eff_blur.flow=blur;
+        eff_focus.flow=focus;
+        assert(FinderHasSceneEffects()==(blur!=3 || focus!=3));
+    }
+}
+}
+
 void test()
 {
     const auto a=FinderClip::Opening(791,448,75.5f,0,640,448,28);
@@ -135,8 +270,9 @@ void test()
         auto opening=a;
         if (reason==4) opening.left=opening.right=0;
         if (reason==5) opening.top=opening.bottom=448;
+        if (!reason) g_pipeline.hall.current=1;
         MikuPan_VitaFinishFinderEffects(reason==2?nullptr:&opening,reason==3?640:791,448);
-        assert(!clipped && !g_pass_failed && !g_pipeline.count && draws==3);
+        assert(!clipped && !g_pass_failed && !g_pipeline.count && !g_pipeline.hall.current && draws==3);
         assert(!g_pipeline.finder.confirmed);
         float mask[24][8]={};
         for (auto &v:mask) v[3]=1;
@@ -309,7 +445,7 @@ void MarkTextureWritten(unsigned) {}
 bool PipelineMarkers() { return true; }
 #include "hall_draw.inc"
 void test() {
-    for (failure=0;failure<=7;++failure) {
+    for (failure=0;failure<=8;++failure) {
         g_pipeline=Pipeline{};
         float prev[72]={},contrast[48]={},grain[48]={};
         for (int j=0;j<6;j++) {
@@ -345,6 +481,7 @@ void test() {
         if (failure==2) prev[8]=0;
         if (failure==3) contrast[0]=0;
         if (failure==7) g_pipeline.copy=true;
+        if (failure==8) for (int i=0;i<6;++i) contrast[i*8+3]=0;
         assert(TryHall(GL_TRIANGLE_STRIP,0,4)==!failure);
         assert(g_pipeline.count==(failure ? 2u : 0u) && g_pipeline.hfuse_hits==!failure);
         assert(g_sampler_nearest_override==1);
@@ -607,10 +744,11 @@ static void hall()
 
 int main()
 {
-    HallTest::test();
     hall();
     finder();
+    Deferred::Tick::test();
     Deferred::test();
+    HallTest::test();
     hud();
     SparseHud::test();
     temporal();

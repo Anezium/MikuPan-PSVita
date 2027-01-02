@@ -2205,6 +2205,13 @@ void MikuPan_Clear()
     }
 }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+void MikuPan_PredictFinderBeforeDraw(void)
+{
+    if (!g_mirror_reflection_pass && !g_mirror_texture_valid) InformationPredictFinder();
+}
+#endif
+
 void MikuPan_BeginRenderedTick(void)
 {
 #ifdef __vita__
@@ -2215,7 +2222,6 @@ void MikuPan_BeginRenderedTick(void)
     MikuPan_SetViewportCached(0, 0, render_back_msaa.texture.width, render_back_msaa.texture.height);
     MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE, 1);
 #ifdef MIKUPAN_USE_GXM_BACKEND
-    if (!g_mirror_reflection_pass && !g_mirror_texture_valid) InformationPredictFinder();
     const auto &current = g_blur_frames[g_blur_capture_slot];
     const auto &previous = g_blur_frames[g_blur_capture_slot ^ 1];
     if (!current.valid && current.texture && previous.valid && nowcamera

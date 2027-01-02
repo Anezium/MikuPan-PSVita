@@ -22,7 +22,7 @@ inline bool rectangle(const float *v, bool solid)
         if (!solid && (p[0]!=float(right) || p[1]!=float(bottom))) return false;
         for (int j=0;j<4;j++) if (q[j-4]!=a[j-4]) return false;
     }
-    return solid ? (v[0]>=0 && v[0]<=1 && v[0]==v[1] && v[0]==v[2] && a[0]<=-1 && a[1]>=1) :
+    return solid ? (v[0]>=0 && v[0]<=1 && v[0]==v[1] && v[0]==v[2] && v[3]==1 && a[0]<=-1 && a[1]>=1) :
                    (v[4]==1 && v[5]==1 && v[6]==1 && v[7]>.004f && v[7]<=1);
 }
 

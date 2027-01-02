@@ -462,6 +462,10 @@ void InGameMain()
         }
         
         NakasuHazeSet();
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        // Use the current pad state before 3D. Player and pause logic run later.
+        if (!mikupan_hidden_game_tick) MikuPan_PredictFinderBeforeDraw();
+#endif
         gra3dDraw();
 #ifdef __vita__
         /* The fallen-leaf simulation rewinds and refills the vertex buffer

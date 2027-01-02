@@ -2189,6 +2189,7 @@ static Ig2Timers ig2;
 #ifdef MIKUPAN_USE_GXM_BACKEND
 bool FinderHasSceneEffects()
 {
+    if (HasActiveBlurOrFocus()) return true;
     const auto *fixed = change_efbank ? efcnt : efcnt_cnt;
     const auto *sorted = change_efbank ? efcntm : efcntm_cnt;
     for (int j=0; j<64; ++j)

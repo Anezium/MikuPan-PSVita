@@ -28,6 +28,7 @@
 #include "ingame/menu/item.h"
 #include "ingame/plyr/plyr_ctl.h"
 #include "main/glob.h"
+#include "os/key_cnf.h"
 #include "os/eeiop/eese.h"
 #include "os/eeiop/cdvd/eecdvd.h"
 #include "outgame/btl_mode/btl_mode.h"
@@ -145,6 +146,7 @@ bool InformationDispMayDrawFinder(void)
 
 #ifdef MIKUPAN_USE_GXM_BACKEND
 extern "C" void MikuPan_VitaFinishFinderEffects(const FinderClip::Aperture *, int, int);
+extern "C" bool MikuPan_VitaFinder3dClippedThisFrame();
 bool FinderHasSceneEffects();
 extern "C" void MikuPan_VitaPredictFinder(FinderClip::Aperture aperture, int w, int h);
 bool InformationDispCanClip(bool deform)
@@ -164,6 +166,22 @@ bool InformationDispCanClip(bool deform)
 void InformationPredictFinder()
 {
     if (!InformationDispCanClip(false) || FinderHasSceneEffects()) return;
+
+    // Logical (remapped) actions. PlyrPhotoChk accepts Cross and whichever
+    // of R1/Circle isn't the finder toggle. PauseMain also handles pad loss.
+    if (CROSS_PRESSED() == 1 || R1_PRESSED() == 1 || CIRCLE_PRESSED() == 1 ||
+        START_PRESSED() == 1 || !(pad[0].flags & 1)) return;
+
+    // PlyrFinderModeChk also exits on release after a long hold. In EU a
+    // pressure below 7 counts as a release even with a nonzero key counter.
+    const bool shoulder = MikuPan_KeyProfileUsesFinderShoulderToggle();
+    const int toggle = shoulder ? 10 : 7;
+    bool released = *key_now[toggle] == 0;
+#ifdef BUILD_EU_VERSION
+    released = released || pad[0].push[shoulder ? 9 : 5] < 7;
+#endif
+    if (*key_bak[toggle] > 19 && released) return;
+
     const int w=MikuPan_GetRenderResolutionWidth(), h=MikuPan_GetRenderResolutionHeight();
     if (w<=0 || h<=0) return;
     float x,y,vw,vh,scale;
@@ -179,6 +197,10 @@ void InformationDispMain()
 
     if (inf_dsp.disp_pause != 0)
     {
+#ifdef MIKUPAN_USE_GXM_BACKEND
+        if (MikuPan_VitaFinder3dClippedThisFrame())
+            MikuPan_DrawFinderViewportMask(100, 28.0f, 1);
+#endif
         return;
     }
 
@@ -193,6 +215,13 @@ void InformationDispMain()
         FndrInit();
     }
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+    // A hit or event can remove the finder after the mesh pass. Cover the
+    // omitted tiles once, without changing fade timers or rearming the clip.
+    if (MikuPan_VitaFinder3dClippedThisFrame() && !InformationDispCanClip(false))
+        MikuPan_DrawFinderViewportMask(100, 28.0f, 1);
+    else
+#endif
     if (inf_dsp.fndr_dsp_flg != 0)
     {
 #ifdef __vita__
@@ -737,7 +766,7 @@ static void MikuPan_DrawFinderViewportMask(u_char alpha, float padding_pixels, i
         {
 #ifdef MIKUPAN_USE_GXM_BACKEND
             MikuPan_FlushTexturedSpriteBatch();
-            MikuPan_VitaFinishFinderEffects(InformationDispCanClip(false) ? &aperture : nullptr,
+            MikuPan_VitaFinishFinderEffects(!force_solid && InformationDispCanClip(false) ? &aperture : nullptr,
                                             render_w, render_h);
 #endif
             MikuPan_RenderOpaqueFinderMaskTriangles(vertices, vertex);

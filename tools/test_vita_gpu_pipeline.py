@@ -20,6 +20,37 @@ def hud_definitions(gpu):
                       function(gpu, "MikuPan_GPUReleaseTexture"), function(gpu, "DrawSparseHud")))
 
 
+def tick_definitions(gpu):
+    def source(name):
+        return (ROOT / "src" / name).read_text(encoding="utf-8")
+
+    info = source("ingame/info/inf_disp.cpp")
+    renderer = source("mikupan/rendering/mikupan_renderer.cpp")
+    game = function(source("ingame/ingame.cpp"), "InGameMain")
+    tick = function(source("main/main.cpp"), "MikuPan_RunGameTick")
+    assert tick.index("EiMain();") < tick.index("GameMain();")
+    assert game.index("gra3dDraw();") < game.index("PlyrCtrlMain();") < game.index("gra2dDraw(GRA2D_CALL_IG3)")
+    # Follow the actual call site, including the old pre-input prediction.
+    early = "InformationPredictFinder();" in function(renderer, "MikuPan_BeginRenderedTick")
+    if not early:
+        assert game.index("MikuPan_PredictFinderBeforeDraw();") < game.index("gra3dDraw();")
+        yield function(renderer, "MikuPan_PredictFinderBeforeDraw")
+    yield f"constexpr bool earlyPrediction = {int(early)};"
+    yield "\n".join(line for line in source("main/glob.h").splitlines() if "_PRESSED()" in line)
+    for name in ("MikuPan_VitaPredictFinder", "ClipFinderMesh", "MikuPan_VitaFinder3dClippedThisFrame"):
+        if name in gpu:
+            yield function(gpu, name)
+    screen = source("graphics/graph2d/effect_scr.cpp")
+    if "HasActiveBlurOrFocus" in screen:
+        yield function(screen, "HasActiveBlurOrFocus")
+    yield function(source("graphics/graph2d/effect.cpp"), "FinderHasSceneEffects")
+    for name in ("InformationDispCanClip", "InformationPredictFinder", "FndrFade", "InformationDispModeCtrl",
+                 "MikuPan_AddFinderMaskQuad", "MikuPan_AddFinderBlurQuad", "MikuPan_DrawFinderViewportMask"):
+        yield function(info, name)
+    main = function(info, "InformationDispMain")
+    yield main[:main.index("    // Keep HUD state")] + "#endif\n    (void)fndr_mx; (void)fndr_my;\n}"
+
+
 class Pipeline(unittest.TestCase):
     def test_pipeline(self):
         with tempfile.TemporaryDirectory() as work:
@@ -32,6 +63,7 @@ class Pipeline(unittest.TestCase):
             gpu = (ROOT / "vita/gpu_gxm/mikupan_gpu_gxm.cpp").read_text(encoding="utf-8")
             cg = (ROOT / "vita/shaders/hall_temporal_composite_f.cg").read_text(encoding="utf-8")
             (Path(work) / "hall.inc").write_text(cg.split("// Fragment")[0].replace("float3", "float"), encoding="utf-8")
+            (Path(work) / "tick.inc").write_text("\n".join(tick_definitions(gpu)), encoding="utf-8")
             finder = gpu[gpu.index("struct FinderDraw"):gpu.index("struct PipelineStorage")]
             definitions = [function(gpu, name) for name in (
                 "MikuPan_VitaQueueFinderEffects", "CanQueueFinder", "QueueFinder", "ResolveFinder",
@@ -47,10 +79,12 @@ class Pipeline(unittest.TestCase):
 MOCK = r"""
 static struct {
     FinderDraw pending[3];
-    unsigned count, fclip_hits;
+    struct { unsigned current; } hall;
+    unsigned count, fclip_hits, fclip3d_hits;
     bool queue, copy, predicted;
     FinderClip::Scene finder;
 } g_pipeline{};
+[[maybe_unused]] static void FlushHallBase() { g_pipeline.hall.current=0; }
 static bool QueueHallContrast(const float *,int) { return false; }
 static void ResolveFinder(const FinderClip::Rect *clip = nullptr);
 static void FlushFinder() { if (g_pipeline.count) ResolveFinder(); }

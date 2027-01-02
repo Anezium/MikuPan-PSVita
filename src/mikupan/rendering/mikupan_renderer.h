@@ -182,6 +182,9 @@ void MikuPan_SetGameCursorVisible(int visible);
 int MikuPan_IsGameCursorVisible(void);
 void MikuPan_Clear();
 void MikuPan_BeginRenderedTick(void);
+#ifdef MIKUPAN_USE_GXM_BACKEND
+void MikuPan_PredictFinderBeforeDraw(void);
+#endif
 void MikuPan_RendererDiscardSkippedTick(void);
 #ifdef __vita__
 /// True while SDL_AppIterate runs the hidden tick of the 30 FPS mode

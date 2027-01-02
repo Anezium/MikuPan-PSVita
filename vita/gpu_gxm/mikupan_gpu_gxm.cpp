@@ -2939,6 +2939,11 @@ extern "C" void MikuPan_VitaPredictFinder(FinderClip::Aperture a, int w, int h)
     p.predicted=p.finder.armed;
 }
 
+extern "C" bool MikuPan_VitaFinder3dClippedThisFrame()
+{
+    return g_pipeline.finder.used;
+}
+
 static bool ClipFinderMesh()
 {
     auto &p=g_pipeline;
@@ -10083,6 +10088,7 @@ extern "C" void MikuPan_VitaFinishFinderEffects(const FinderClip::Aperture *a, i
                 scene.pending=!g_pass_failed && g_in_scene && g_target==MIKUPAN_GPU_TARGET_SCENE &&
                               g_target_color_id==g_scene_color_id;
             }
+            if (g_pipeline.hall.current) FlushHallBase();
             if (g_pipeline.count) ResolveFinder(&rect);
             return;
         }

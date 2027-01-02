@@ -15,6 +15,9 @@
 
 MIKUPAN_NAMESPACE_BEGIN
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+bool HasActiveBlurOrFocus();
+#endif
 extern int ef_exfade1_flow1;
 extern int ef_exfade1_flow2;
 extern int ef_exfade1_time1;

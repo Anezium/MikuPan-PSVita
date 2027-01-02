@@ -153,6 +153,13 @@ typedef struct { // 0xd0
     .max = 0,
 };
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+bool HasActiveBlurOrFocus()
+{
+    return eff_blur.flow != 3 || eff_focus.flow != 3;
+}
+#endif
+
 /* sdata 356438 */ EFF_DEFORM eff_deform = {
     .type = 0,
     .otype = 0,

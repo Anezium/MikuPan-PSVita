@@ -335,7 +335,7 @@ float vu0Rand(){++rng;return .5f;}
 bool CamChangeCheck(){return false;}
 void Vu0CopyVector(float *a,const float *b){memcpy(a,b,16);}
 void EffectScrDitherMotion(float*,float &x,float &y){x=y=0;}
-void SetTexDirectS2(int,SPRITE_DATA*,DRAW_ENV*,int){std::abort();}
+void SetTexDirectS2(int,SPRITE_DATA*,DRAW_ENV*,int=0){std::abort();}
 """
 
 TICK_MAIN = r"""
@@ -414,6 +414,30 @@ int main(){
     before=uploads;
     assert(EffectScrDrawGrain(sd,0x48,0,0,40,10));
     assert(uploads==before && rng==33280 && waits==1);
+    GrainPredict(0x41,75,31);
+    GrainBeginFrame();
+    GrainTrySubmit();
+    assert(grain.inflight);
+    fail_upload=true;
+    grain_changed=true;
+    assert(!EffectScrDrawGrain(sd,0x41,0,0,75,31));
+    assert(grain_changed && !grain.ready && !grain.inflight);
+    fail_upload=false;
+    assert(EffectScrDrawGrain(sd,0x41,0,0,75,31));
+    assert(!grain_changed && rng==33280);
+    GrainBeginFrame();
+    GrainTrySubmit();
+    assert(!grain.inflight); // no new prediction since the previous submission
+    SubDither4(10,8);
+    GrainBeginFrame();
+    GrainTrySubmit();
+    assert(grain.inflight);
+    SubDither4(10,8);
+    assert(!grain.inflight && !grain.ready);
+    before=uploads;
+    assert(EffectScrDrawGrain(sd,0x44,0,0,8,10) && uploads==before);
+    SubDither3(2,10,8,64,128);
+    assert(uploads==before+1 && rng==33280 && gs_uploads==4);
     MikuPanSkinPool::Shutdown();
 }
 """
@@ -517,8 +541,22 @@ class Grain(unittest.TestCase):
         swizzle = (ROOT / "vita/gpu_gxm/gxm_swizzle.h").read_text(encoding="utf-8")
         swizzle = swizzle[:swizzle.rindex("#if defined", 0, swizzle.index("// GXM surfaces start"))] + "#endif\n"
         run(code + "\n" + swizzle + GRAIN_MAIN)
-        run(code + "\n" + swizzle + TICKS + function(screen, "EffectScrUploadGrain") + "\n"
-            + function(screen, "SubDither3") + TICK_MAIN)
+        # Test a rejected ring upload and retry with the real GXM draw branch.
+        tick_code = code.replace("struct GrainKey", r"""
+#define MIKUPAN_USE_GXM_BACKEND 1
+bool fail_upload;
+unsigned MikuPan_VitaGrainTexture(const unsigned *p) {
+    if (!p) return creates ? 5 : 0;
+    assert(!fail_upload || creates);
+    if (fail_upload) return 0;
+    if (creates) ++uploads;
+    else ++creates;
+    memcpy(texels,p,sizeof(texels));
+    return 5;
+}
+struct GrainKey""", 1)
+        run(tick_code + "\n" + swizzle + TICKS + function(screen, "EffectScrUploadGrain") + "\n"
+            + function(screen, "SubDither3") + "\n" + function(screen, "SubDither4") + TICK_MAIN)
 
     def test_noise_ini(self):
         ini = (MIKU / "mikupan_config_ini.cpp").read_text(encoding="utf-8")

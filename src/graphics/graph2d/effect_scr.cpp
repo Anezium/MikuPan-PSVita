@@ -3779,6 +3779,12 @@ static GrainKey GrainWeights(u_long blend, float phase, float alp)
 
 static void GrainPredict(u_long blend, float phase, float alp)
 {
+    if ((MikuPan_VitaFinderSkipMask & (MIKUPAN_SKIP_GRAIN_SPEC | MIKUPAN_SKIP_GRAIN_WORKER)) ||
+        mikupan_configuration.renderer.noise_mode == MIKUPAN_NOISE_OFF)
+    {
+        grain.next = {};
+        return;
+    }
     grain.next = GrainWeights(blend, phase, alp);
 }
 
@@ -3941,6 +3947,7 @@ void GrainTrySubmit()
 
     grain.attempted = true;
     grain.job = grain.next;
+    grain.next = {}; // No repeated work when the effect ends after this prediction.
     grain.simd = !(mask & MIKUPAN_SKIP_GRAIN_SIMD);
     grain.inflight = MikuPanSkinPool::Submit([](void *) {
         const auto &w = grain.job.weight;

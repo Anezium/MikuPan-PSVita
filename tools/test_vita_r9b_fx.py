@@ -345,6 +345,10 @@ void MikuPan_SetUniform2fToCurrentShader(float x,float y,const char *key){
         code += r"""
 unsigned char grain_alpha[16384], grain_grey[16384];
 bool grain_changed;
+int predictions, invalidations;
+float predicted_phase;
+void GrainInvalidatePattern(){ ++invalidations; }
+void GrainPredict(unsigned long, float phase, float){ ++predictions; predicted_phase=phase; }
 bool EffectScrDrawGrain(SPRITE_DATA &sd,unsigned long blend,float cx,float cy,float phase,float alp){
     assert(!mikupan_hidden_game_tick);
     auto *tex=&sd.g_GsTex0;
@@ -412,6 +416,7 @@ int main(){
         assert(last_phase==last+8);last=last_phase;
     }
     assert(draws==4 && uploads==2 && rng==16640 && waits==1);
+    assert(invalidations==1 && predictions>draws && predicted_phase==last_phase+8);
 }
 """
         run(code)

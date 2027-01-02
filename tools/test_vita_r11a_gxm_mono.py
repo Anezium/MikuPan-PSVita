@@ -238,6 +238,9 @@ static void transitions() {
     MISS(last_mono.sampler, nullptr);
     MISS(v.matrices_shadow_recv, true);
     MISS(f.spots, nullptr);
+    MISS(v.fog_gen, v.fog_gen+1);
+    MISS(v.mono_lights, !v.mono_lights);
+    MISS(f.spots_gen, f.spots_gen+1);
     MISS(f.fog_gen, f.fog_gen+1);
     MISS(f.mono_lights, !f.mono_lights);
     for(auto *img : {&v,&f}) {

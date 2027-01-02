@@ -130,6 +130,8 @@ int main(){
 using namespace parts;
 using std::isfinite;
 #define __vita__ 1
+constexpr unsigned MIKUPAN_SKIP_ACTOR_GRID=1u<<19;
+unsigned MikuPan_VitaFinderSkipMask;
 using sceVu0IVECTOR=int[4];
 using Q_WORDDATA=int;
 using sceGsTex0=unsigned long;
@@ -265,6 +267,7 @@ int main(){
         float original[289][2];
         memcpy(original,s_parts_source.uv,sizeof(original));
         deform.pnt[1]=&ene_wrk[0].d_pd2;
+        MikuPan_VitaFinderSkipMask = trial&1 ? MIKUPAN_SKIP_ACTOR_GRID : 0;
         submit(.73f);
         assert(ni==indices && nv==vertices && draws==(ni>0));
         assert(!memcmp(original,s_parts_source.uv,sizeof(original)));

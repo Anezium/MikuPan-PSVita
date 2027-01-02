@@ -39,4 +39,43 @@ inline Rect Tiles(Aperture a, int lw, int lh, int w, int h)
     };
     return {low(a.left,w,lw), low(a.top,h,lh), high(a.right,w,lw), high(a.bottom,h,lh)};
 }
+
+// Only the preceding frame's actual opaque mask can arm the next scene.
+// Keep "used" latched through late queries even after the scene has ended.
+struct Scene
+{
+    Rect rect{};
+    bool pending=false, confirmed=false, armed=false, cleared=false, used=false;
+    unsigned cooldown=0;
+
+    void next()
+    {
+        armed=confirmed && !cooldown;
+        pending=confirmed=cleared=used=false;
+        if (cooldown) --cooldown;
+    }
+
+    void predict(bool safe, Rect current)
+    {
+        armed=armed && safe && rect.left==current.left && rect.top==current.top &&
+              rect.right==current.right && rect.bottom==current.bottom;
+    }
+
+    bool mesh(bool main)
+    {
+        if (!armed || !cleared || !main) return false;
+        used=true;
+        return true;
+    }
+
+    bool probe(float x, float y)
+    {
+        if ((!armed && !used && !confirmed) ||
+            (x>=rect.left+2 && x<=rect.right-2 && y>=rect.top+2 && y<=rect.bottom-2))
+            return true;
+        armed=false;
+        cooldown=60;
+        return !used; // Never report a hit against clear depth. Retain the prior result.
+    }
+};
 }

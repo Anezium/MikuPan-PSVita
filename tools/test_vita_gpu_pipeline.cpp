@@ -27,6 +27,31 @@ static void finder()
         assert(!Allowed(changed));
     }
     for (int alpha=0;alpha<100;++alpha) { s.alpha=alpha; assert(!Allowed(s)); }
+    Scene scene;
+    scene.rect={96,32,863,511};
+    scene.next();
+    scene.predict(true,scene.rect);
+    assert(!scene.mesh(true));
+    scene.confirmed=true;
+    scene.next();
+    scene.predict(true,scene.rect);
+    assert(!scene.mesh(true)); // no successful full clear yet
+    scene.cleared=true;
+    assert(!scene.mesh(false) && scene.mesh(true) && scene.probe(98,34));
+    assert(!scene.probe(97,100) && !scene.mesh(true) && !scene.probe(862,100));
+    for (int i=0;i<=60;++i) {
+        scene.confirmed=true;
+        scene.next();
+        scene.predict(true,scene.rect);
+        scene.cleared=true;
+        assert(scene.mesh(true)==(i==60));
+    }
+    scene.next(); // mask disappeared
+    assert(!scene.armed);
+    scene.confirmed=true;
+    scene.next();
+    scene.predict(false,scene.rect);
+    assert(!scene.armed);
     std::puts("finder guards and 360/510 native tiles OK");
 }
 
@@ -36,14 +61,18 @@ namespace Deferred
 {
 using MikuPan_GPUUniformBlock = int;
 using SceGxmTexture = int;
-struct RenderState { bool depth_write; } g_state;
+constexpr int GL_TRIANGLES=7, UNTEXTURED_COLOURED_SPRITE_SHADER=0, MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD=0;
+float solid[48], ring[48];
+[[maybe_unused]] void *AllocRing(size_t n,int) { assert(n==192); return ring; }
+[[maybe_unused]] void CopyToGpuMemory(void *to,const void *from,size_t n) { memcpy(to,from,n); }
+struct RenderState { bool depth_write; int blend_mode_low; bool blend_enabled; } g_state;
 struct { int raster_has_depth; } g_dc;
 struct { SceGxmTexture gxm_tex; int last_nearest; } g_textures[2];
 constexpr unsigned kMaxBuffers=2, kMaxVaos=2, MIKUPAN_GPU_TARGET_SCENE=1;
 constexpr int SCE_GXM_REGION_CLIP_OUTSIDE=3, FS_COUNT=8;
 unsigned g_bound_vao=1, g_bound_tex[1]={1};
 struct { bool used; unsigned num_buffers, buffers[1]; } g_vaos[2]={{},{true,1,{1}}};
-struct { bool used, is_streaming; unsigned size; } g_buffers[2]={{},{true,true,192}};
+struct { bool used, is_streaming; unsigned size,capacity; } g_buffers[2]={{},{true,true,192,128*1024}};
 int streams[4], g_current_shader, g_sampler_nearest_override, g_uniforms, g_shader_override=-1;
 void *g_buffer_data[2], *g_ctx;
 bool g_skip_draw, g_pending_clear_color, g_pending_clear_depth, g_scissor_enabled, g_pass_failed;
@@ -62,8 +91,11 @@ void sceGxmSetRegionClip(void *,int mode,int l,int t,int r,int b)
 }
 int DrawArraysInternal(unsigned mode,int first,int count,const float *color)
 {
+    if (count==24) return color[3]==1 ? 0 : FS_COUNT;
     assert(mode==7 && !first && !g_state.depth_write && clipped==expect_clip);
-    assert(g_buffer_data[1]==streams+draws && g_uniforms==draws);
+    assert(g_uniforms==draws);
+    if (draws<2) assert(g_buffer_data[1]==streams+draws);
+    else assert(g_buffer_data[1]==ring && ring[47]==3);
     if (draws<2) assert(count==4 && !color && g_textures[1].gxm_tex==10+draws);
     else assert(count==6 && color && color[0]==.25f);
     ++draws;
@@ -73,11 +105,12 @@ int DrawArraysInternal(unsigned mode,int first,int count,const float *color)
 void test()
 {
     const auto a=FinderClip::Opening(791,448,75.5f,0,640,448,28);
-    for (int reason=0;reason<6;reason++)
+    unsigned hits=0;
+    for (int reason=-299;reason<6;reason++)
     {
         g_pipeline={};
         draws=0;
-        expect_clip=reason==0;
+        expect_clip=reason<=0;
         MikuPan_VitaQueueFinderEffects(true);
         float color[4]={.25f};
         for (int j=0;j<3;j++)
@@ -85,8 +118,14 @@ void test()
             g_buffer_data[1]=streams+j;
             g_uniforms=j;
             if (j<2) g_textures[1]={10+j,0};
-            assert(CanQueueFinder());
-            QueueFinder(7,j==2?6:4,j==2?color:nullptr);
+            g_buffers[1].is_streaming=j<2;
+            if (j<2) { assert(CanQueueFinder()); QueueFinder(7,4,nullptr); }
+            else {
+                g_buffer_data[1]=solid;
+                solid[47]=3;
+                MikuPan_VitaGpuDrawSolidTriangles(color,6);
+                solid[47]=-1;
+            }
         }
         assert(!CanQueueFinder() && draws==0);
         g_buffer_data[1]=streams+3;
@@ -98,10 +137,22 @@ void test()
         if (reason==5) opening.top=opening.bottom=448;
         MikuPan_VitaFinishFinderEffects(reason==2?nullptr:&opening,reason==3?640:791,448);
         assert(!clipped && !g_pass_failed && !g_pipeline.count && draws==3);
+        assert(!g_pipeline.finder.confirmed);
+        float mask[24][8]={};
+        for (auto &v:mask) v[3]=1;
+        MikuPan_VitaGpuDrawSolidTriangles(mask[0],24);
+        assert(g_pipeline.finder.confirmed==expect_clip);
+        hits+=g_pipeline.fclip_hits;
         assert(g_pipeline.fclip_hits==(expect_clip?3u:0u));
         assert(g_uniforms==42 && g_buffer_data[1]==streams+3 && g_textures[1].gxm_tex==11);
     }
-    std::puts("deferred grain descriptors, contrast, clip restore and full-size fallback OK");
+    assert(hits==900);
+    g_pipeline={};
+    MikuPan_VitaFinishFinderEffects(&a,791,448);
+    float failed[24][8]={};
+    MikuPan_VitaGpuDrawSolidTriangles(failed[0],24);
+    assert(g_pass_failed && !g_pipeline.finder.confirmed);
+    std::puts("900/300f deferred grain descriptors, contrast, clip restore and full-size fallback OK");
 }
 }
 #include "gxm_hud.h"

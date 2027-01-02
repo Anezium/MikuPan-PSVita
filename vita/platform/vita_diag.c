@@ -1016,6 +1016,7 @@ static void ParseKeyValueLine(MikuPan_StartupConfig *cfg, char *line)
     else
     {
         static const struct { const char *key; unsigned int bit; } finder_keys[] = {
+            {"finder_skip_3dclip", MIKUPAN_FINDER_SKIP_3DCLIP},
             {"finder_skip_hud", MIKUPAN_FINDER_SKIP_HUD},
             {"finder_skip_grain", MIKUPAN_FINDER_SKIP_GRAIN},
             {"finder_skip_contrast", MIKUPAN_FINDER_SKIP_CONTRAST},

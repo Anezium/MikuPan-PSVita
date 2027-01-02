@@ -33,7 +33,7 @@ class Pipeline(unittest.TestCase):
             finder = gpu[gpu.index("struct FinderDraw"):gpu.index("struct PipelineStorage")]
             definitions = [function(gpu, name) for name in (
                 "MikuPan_VitaQueueFinderEffects", "CanQueueFinder", "QueueFinder", "ResolveFinder",
-                "MikuPan_VitaFinishFinderEffects")]
+                "MikuPan_VitaFinishFinderEffects", "MikuPan_VitaGpuDrawSolidTriangles")]
             (Path(work) / "finder.inc").write_text(finder + MOCK + "\n".join(definitions), encoding="utf-8")
             (Path(work) / "hud.inc").write_text(hud_definitions(gpu), encoding="utf-8")
             subprocess.run(args + ["-I", work, Path(__file__).with_suffix(".cpp"), "-o", exe], check=True)
@@ -44,7 +44,8 @@ MOCK = r"""
 static struct {
     FinderDraw pending[3];
     unsigned count, fclip_hits;
-    bool queue, copy;
+    bool queue, copy, predicted;
+    FinderClip::Scene finder;
 } g_pipeline{};
 static void ResolveFinder(const FinderClip::Rect *clip = nullptr);
 static void FlushFinder() { if (g_pipeline.count) ResolveFinder(); }

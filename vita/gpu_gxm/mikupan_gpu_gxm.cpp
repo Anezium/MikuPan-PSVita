@@ -1050,6 +1050,8 @@ static inline bool IsMeshVS(GxmVsId id)
     return (id >= VS_MESH_0x2 && id <= VS_MESH_0x12) || (id >= VS_MESH_0x12_AMB && id < VS_COUNT);
 }
 
+static bool ClipFinderMesh();
+static void ApplyViewportAndClip();
 // The first real draw may share the write serial of a deferred clear.
 static uint32_t g_black_scene_serial = 0;
 // A target can span multiple GXM scenes. Latch any failure until the next bind.
@@ -1061,7 +1063,9 @@ static inline int DrawGxm(SceGxmPrimitiveType prim, SceGxmIndexFormat format,
 {
     if (vs != VS_COUNT)
         g_black_scene_serial = 0;
+    const bool clipped = IsMeshVS(vs) && ClipFinderMesh();
     const int rc = sceGxmDraw(g_ctx, prim, format, indices, count);
+    if (clipped) ApplyViewportAndClip();
     if (rc != 0)
         g_pass_failed = true;
     if (PipelineMarkers() && rc == 0 && IsMeshVS(vs)) RecordMeshDraw(prim,count);
@@ -2173,7 +2177,9 @@ struct PipelineStorage
     // Unsigned elapsed time is already one retry period at frame zero.
     uint32_t temporal_depth_miss = 0u - kGridDepthRetryFrames;
     unsigned direct = 0, fallback_blur = 0, zro_hits = 0, zro_reopen = 0;
-    unsigned fclip_hits = 0;
+    unsigned fclip_hits = 0, fclip3d_hits = 0;
+    FinderClip::Scene finder;
+    bool predicted = false;
     uint64_t hud_px_saved = 0;
     bool markers = false;
     Alpha::Decision decision;
@@ -2211,15 +2217,15 @@ extern "C" void MikuPan_VitaLogPipeline(unsigned frame)
     auto &p=g_pipeline;
     MikuPan_DiagLogDeferred("perf [DIAG] frame=%u spot_mask=00/01/10/11 draws=%u/%u/%u/%u "
         "triangles=%u/%u/%u/%u mblend_saved=%u mblend_refuse=%u/%u/%u/%u/%u (mat/mode/semi/cut/notex) "
-        "hud_px_saved=%llu tblur_direct/fb=%u/%u zro_hits/reopen=%u/%u fclip_hits=%u",
+        "hud_px_saved=%llu tblur_direct/fb=%u/%u zro_hits/reopen=%u/%u fclip_hits=%u fclip3d_hits=%u",
         frame,p.spots[0],p.spots[1],p.spots[2],p.spots[3],
         p.triangles[0],p.triangles[1],p.triangles[2],p.triangles[3],p.blend[Alpha::Saved],
         p.blend[0],p.blend[1],p.blend[2],p.blend[3],p.blend[4],
-        (unsigned long long)p.hud_px_saved,p.direct,p.fallback_blur,p.zro_hits,p.zro_reopen,p.fclip_hits);
+        (unsigned long long)p.hud_px_saved,p.direct,p.fallback_blur,p.zro_hits,p.zro_reopen,p.fclip_hits,p.fclip3d_hits);
     memset(p.spots,0,sizeof(p.spots));
     memset(p.triangles,0,sizeof(p.triangles));
     memset(p.blend,0,sizeof(p.blend));
-    p.hud_px_saved=p.direct=p.fallback_blur=p.zro_hits=p.zro_reopen=p.fclip_hits=0;
+    p.hud_px_saved=p.direct=p.fallback_blur=p.zro_hits=p.zro_reopen=p.fclip_hits=p.fclip3d_hits=0;
 }
 
 static void ResolveFinder(const FinderClip::Rect *clip = nullptr);
@@ -2900,6 +2906,29 @@ extern "C" int MikuPan_VitaGpuBlackReviewDraw(unsigned int serial, int blend, in
            g_uniforms.uFlags2[3] == mode;
 }
 
+extern "C" void MikuPan_VitaPredictFinder(FinderClip::Aperture a, int w, int h)
+{
+    auto &p=g_pipeline;
+    p.finder.predict(!g_skip_draw && !p.copy && !g_in_scene && g_pending_clear_color &&
+        g_pending_clear_depth && w==g_logical_scene_w && h==g_logical_scene_h &&
+        g_scene_w==960 && g_scene_h==544 && !(MikuPan_VitaFinderSkipMask & MIKUPAN_FINDER_SKIP_3DCLIP),
+        FinderClip::Tiles(a,w,h,g_scene_w,g_scene_h));
+    p.predicted=p.finder.armed;
+}
+
+static bool ClipFinderMesh()
+{
+    auto &p=g_pipeline;
+    const bool first=!p.finder.used;
+    if (!p.predicted || !p.finder.mesh(!p.copy && !g_scissor_enabled && !g_pass_failed &&
+        g_shader_override<0 && g_target==MIKUPAN_GPU_TARGET_SCENE &&
+        g_target_color_id==g_scene_color_id && g_target_depth_id==g_scene_depth_id)) return false;
+    const auto r=p.finder.rect;
+    sceGxmSetRegionClip(g_ctx,SCE_GXM_REGION_CLIP_OUTSIDE,r.left,r.top,r.right,r.bottom);
+    if (first && PipelineMarkers()) ++p.fclip3d_hits;
+    return true;
+}
+
 static void DrawClearQuad(bool clear_color, bool clear_depth)
 {
     if (!g_in_scene || !g_ctx || !g_clear_quad_verts || !g_clear_quad_idx)
@@ -2953,7 +2982,10 @@ static void DrawClearQuad(bool clear_color, bool clear_depth)
     const int stream_rc = sceGxmSetVertexStream(g_ctx, 0, g_clear_quad_verts);
     const int draw_rc = DrawGxm(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, g_clear_quad_idx, 6);
     if (g_check_scene_clear && clear_color && color_ok && z_ok && !stream_rc && !draw_rc)
+    {
         g_black_scene_serial = g_textures[g_scene_color_id].write_serial;
+        g_pipeline.finder.cleared = clear_depth;
+    }
     if (!color_ok || !z_ok || stream_rc || draw_rc)
         g_pass_failed = true;
     InvalidateDrawCache();
@@ -5801,6 +5833,7 @@ static void Submit()
             CacheSet(req.key, 0, frame);
             continue;
         }
+        if (!g_pipeline.finder.probe(px,py)) continue;
         /* Pixel centre in full-target NDC (inverse of the viewport set above). */
         const float cx = floorf(px) + 0.5f;
         const float cy = floorf(py) + 0.5f;
@@ -6419,6 +6452,9 @@ void MikuPan_GPUBeginFrame(void)
         ApplyGpuSkinningState(req);
     }
     g_pipeline.temporal.cancel();
+    if (g_pipeline.copy) g_pipeline.finder.confirmed=false;
+    g_pipeline.finder.next();
+    g_pipeline.predicted = false;
     g_pipeline.copy = false;
     g_opaque_grid = {};
     g_trace_room_meshes = g_trace_char_meshes = 0;
@@ -6684,6 +6720,7 @@ void MikuPan_GPUEndFrame(void)
 static int FlushRenderPassWithTrace(TraceScene *trace, const SceGxmNotification *photo)
 {
     FlushFinder();
+    if (g_in_scene || g_target==MIKUPAN_GPU_TARGET_MIRROR) g_pipeline.predicted=false;
     g_pipeline.temporal.cancel();
     if (g_skip_draw)
         return -1;
@@ -9806,7 +9843,7 @@ extern "C" void MikuPan_VitaQueueFinderEffects(bool enable)
     g_pipeline.queue = enable && !g_pipeline.copy;
 }
 
-static bool CanQueueFinder()
+static bool CanQueueFinder(bool solid = false)
 {
     if (!g_pipeline.queue || g_pipeline.copy || g_pipeline.count >= 3 ||
         !g_bound_vao || g_bound_vao >= kMaxVaos) return false;
@@ -9814,7 +9851,7 @@ static bool CanQueueFinder()
     const unsigned id = v.buffers[0];
     // Both formats occupy 48 floats (four textured or six solid vertices).
     return v.used && v.num_buffers == 1 && id && id < kMaxBuffers &&
-           g_buffers[id].used && g_buffers[id].is_streaming &&
+           g_buffers[id].used && (solid || g_buffers[id].is_streaming) &&
            g_buffers[id].size == 48 * sizeof(float) && g_buffer_data[id] &&
            g_in_scene && !g_skip_draw && !g_pending_clear_color && !g_pending_clear_depth &&
            g_target == MIKUPAN_GPU_TARGET_SCENE && g_target_color_id == g_scene_color_id &&
@@ -9823,11 +9860,21 @@ static bool CanQueueFinder()
            g_shader_override < 0 && !g_state.depth_write;
 }
 
-static void QueueFinder(unsigned mode, int count, const float *color)
+static bool QueueFinder(unsigned mode, int count, const float *color)
 {
+    void *stream = g_buffer_data[g_vaos[g_bound_vao].buffers[0]];
+    if (color)
+    {
+        // The small solid VBO is mutable. Own the snapshot through GPU
+        // retirement, even if a second mask reuses this queue in the same frame.
+        void *snapshot = AllocRing(48 * sizeof(float), 16);
+        if (!snapshot) return false;
+        CopyToGpuMemory(snapshot, stream, 48 * sizeof(float));
+        stream = snapshot;
+    }
     auto &d = g_pipeline.pending[g_pipeline.count++];
     d = {g_state, g_uniforms, g_bound_vao, g_bound_tex[0], mode, g_current_shader,
-         g_sampler_nearest_override, count, g_buffer_data[g_vaos[g_bound_vao].buffers[0]], {}, {}, -1};
+         g_sampler_nearest_override, count, stream, {}, {}, -1};
     if (color) memcpy(d.color, color, sizeof(d.color));
     else
     {
@@ -9838,6 +9885,7 @@ static void QueueFinder(unsigned mode, int count, const float *color)
         d.grain_filter = t.last_nearest;
     }
     MarkTextureWritten(g_scene_color_id); // invalidate cached screen copies immediately
+    return true;
 }
 
 static void ResolveFinder(const FinderClip::Rect *clip)
@@ -9893,7 +9941,8 @@ static void ResolveFinder(const FinderClip::Rect *clip)
 
 extern "C" void MikuPan_VitaFinishFinderEffects(const FinderClip::Aperture *a, int w, int h)
 {
-    if (!g_pipeline.count) return;
+    g_pipeline.predicted=false;
+    g_pipeline.finder.pending=false;
     if (a && w == g_logical_scene_w && h == g_logical_scene_h && !g_pipeline.copy &&
         !g_scissor_enabled && g_shader_override < 0)
     {
@@ -9901,7 +9950,15 @@ extern "C" void MikuPan_VitaFinishFinderEffects(const FinderClip::Aperture *a, i
         if (rect.left >= 0 && rect.top >= 0 && rect.left <= rect.right && rect.top <= rect.bottom &&
             rect.right < g_scene_w && rect.bottom < g_scene_h)
         {
-            ResolveFinder(&rect);
+            auto &scene=g_pipeline.finder;
+            if (!scene.used || (rect.left==scene.rect.left && rect.top==scene.rect.top &&
+                               rect.right==scene.rect.right && rect.bottom==scene.rect.bottom))
+            {
+                scene.rect=rect;
+                scene.pending=!g_pass_failed && g_in_scene && g_target==MIKUPAN_GPU_TARGET_SCENE &&
+                              g_target_color_id==g_scene_color_id;
+            }
+            if (g_pipeline.count) ResolveFinder(&rect);
             return;
         }
     }
@@ -9914,8 +9971,7 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
     {
         g_pipeline.sampled[g_pipeline.cursor] = g_frame_index;
         g_pipeline.busy[g_pipeline.cursor] = true;
-        if (CanQueueFinder())
-            return QueueFinder(gl_mode, count, nullptr);
+        if (CanQueueFinder() && QueueFinder(gl_mode, count, nullptr)) return;
     }
     if (g_uniforms.uFlags2[1] && g_current_shader == POSTPROCESS_SHADER &&
         TryPhotoNegativeWindow(gl_mode, first, count))
@@ -9927,10 +9983,19 @@ void MikuPan_GPUDrawArrays(unsigned int gl_mode, int first, int count)
 extern "C" void MikuPan_VitaGpuDrawSolidTriangles(const float *rgba, int count)
 {
     if (count == 6 && g_current_shader == UNTEXTURED_COLOURED_SPRITE_SHADER &&
-        g_state.blend_mode_low == MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD && CanQueueFinder())
-        return QueueFinder(GL_TRIANGLES, count, rgba);
+        g_state.blend_mode_low == MIKUPAN_GPU_BLEND_SRC_TIMES_DST_ADD && rgba && CanQueueFinder(true) &&
+        QueueFinder(GL_TRIANGLES, count, rgba)) return;
     if (DrawArraysInternal(GL_TRIANGLES, 0, count, rgba) == FS_COUNT && count > 0)
         g_pass_failed = true;
+    auto &scene=g_pipeline.finder;
+    if (scene.pending)
+    {
+        scene.pending=false;
+        scene.confirmed=!g_pass_failed && !g_pipeline.copy && !g_scissor_enabled &&
+            g_shader_override<0 && !g_state.blend_enabled && !g_state.depth_write &&
+            g_current_shader==UNTEXTURED_COLOURED_SPRITE_SHADER && count==24 && rgba &&
+            rgba[0]==0 && rgba[1]==0 && rgba[2]==0 && rgba[3]==1;
+    }
 }
 
 void MikuPan_GPUDrawElements(unsigned int gl_mode, int count, unsigned int gl_index_type, const void *indices)

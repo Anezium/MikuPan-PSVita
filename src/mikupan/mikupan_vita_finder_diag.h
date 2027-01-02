@@ -11,6 +11,7 @@ enum {
     /* A/B the optimized programs against their full shader equivalents. */
     MIKUPAN_FINDER_SKIP_SPOT2    = 1u << 6,
     MIKUPAN_FINDER_SKIP_SPRITE_CUTOUT = 1u << 7,
+    MIKUPAN_FINDER_SKIP_3DCLIP = 1u << 8,
 };
 
 #ifdef __cplusplus

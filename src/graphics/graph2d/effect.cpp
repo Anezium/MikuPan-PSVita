@@ -2186,6 +2186,27 @@ static Ig2Timers ig2;
 #define IG2_TIME(action) ((void)0)
 #endif
 
+#ifdef MIKUPAN_USE_GXM_BACKEND
+bool FinderHasSceneEffects()
+{
+    const auto *fixed = change_efbank ? efcnt : efcnt_cnt;
+    const auto *sorted = change_efbank ? efcntm : efcntm_cnt;
+    for (int j=0; j<64; ++j)
+    {
+        const int id = fixed[j].dat.uc8[0];
+        if (id == EF_DEFORM || id == EF_BLUR_N || id == EF_BLUR_B ||
+            id == EF_BLUR_W || id == EF_FOCUS || id == EF_OVERLAP) return true;
+    }
+    for (int j=0; j<48; ++j)
+    {
+        const int id = sorted[j].dat.uc8[0];
+        if (id == EF_PDEFORM || id == EF_ENEIN || id == EF_PBLUR ||
+            id == EF_ENEFIRE || id == EF_ENEOUT) return true;
+    }
+    return false;
+}
+#endif
+
 void EffectControl(int no)
 {
     static int fl;

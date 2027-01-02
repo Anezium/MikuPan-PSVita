@@ -1638,6 +1638,7 @@ void MikuPan_CaptureGhostFrame(void)
 }
 
 #ifdef MIKUPAN_USE_GXM_BACKEND
+void InformationPredictFinder();
 extern "C" void MikuPan_VitaPredictBlur(unsigned texture, bool same_camera, bool finder,
                                          bool paused, bool photo, bool mirror);
 extern "C" bool MikuPan_VitaCaptureBlur(unsigned texture);
@@ -2214,6 +2215,7 @@ void MikuPan_BeginRenderedTick(void)
     MikuPan_SetViewportCached(0, 0, render_back_msaa.texture.width, render_back_msaa.texture.height);
     MikuPan_GPUSetTarget(MIKUPAN_GPU_TARGET_SCENE, 1);
 #ifdef MIKUPAN_USE_GXM_BACKEND
+    if (!g_mirror_reflection_pass && !g_mirror_texture_valid) InformationPredictFinder();
     const auto &current = g_blur_frames[g_blur_capture_slot];
     const auto &previous = g_blur_frames[g_blur_capture_slot ^ 1];
     if (!current.valid && current.texture && previous.valid && nowcamera

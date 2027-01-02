@@ -487,7 +487,8 @@ enum MikuPan_GPUTarget { MIKUPAN_GPU_TARGET_WINDOW, MIKUPAN_GPU_TARGET_SCENE,
 #include "gxm_temporal.h"
 ''' + retry + r'''
 static struct {
-    bool copy;
+    bool copy, predicted;
+    struct { bool cleared; } finder;
 ''' + temporal + r'''
 } g_pipeline;
 static bool PipelineMarkers() { return false; }
@@ -501,6 +502,7 @@ using SceGxmSyncObject = int;
 using SceGxmPrimitiveType = int;
 using SceGxmIndexFormat = int;
 enum GxmVsId { VS_MESH, VS_COUNT };
+static bool ClipFinderMesh() { return false; }
 static void RecordMeshDraw(int,unsigned) {}
 enum { kDispW = 960, kDispH = 544, kMaxTextures = 8,
     MIKUPAN_VITA_SECT_ROOM_3D, MIKUPAN_VITA_SECT_CHARA_3D,

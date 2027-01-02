@@ -145,6 +145,8 @@ bool InformationDispMayDrawFinder(void)
 
 #ifdef MIKUPAN_USE_GXM_BACKEND
 extern "C" void MikuPan_VitaFinishFinderEffects(const FinderClip::Aperture *, int, int);
+bool FinderHasSceneEffects();
+extern "C" void MikuPan_VitaPredictFinder(FinderClip::Aperture aperture, int w, int h);
 bool InformationDispCanClip(bool deform)
 {
     return FinderClip::Allowed({
@@ -157,6 +159,16 @@ bool InformationDispCanClip(bool deform)
             ingame_wrk.mode != INGAME_MODE_NOMAL || MikuPan_VitaFinderDiagSkip(MIKUPAN_FINDER_SKIP_SURROUND),
         photo_wrk.mode != PHOTO_MODE_NO_REQ, pic_save_flag != 0, plyr_wrk.ap_timer != 0,
         inf_dsp.phot_shot != 0, MikuPan_ArePhotoCaptureScreenCopyEffectsSuppressed() != 0, deform});
+}
+
+void InformationPredictFinder()
+{
+    if (!InformationDispCanClip(false) || FinderHasSceneEffects()) return;
+    const int w=MikuPan_GetRenderResolutionWidth(), h=MikuPan_GetRenderResolutionHeight();
+    if (w<=0 || h<=0) return;
+    float x,y,vw,vh,scale;
+    MikuPan_GetPS2Viewport(w,h,&x,&y,&vw,&vh,&scale);
+    MikuPan_VitaPredictFinder(FinderClip::Opening(w,h,x,y,vw,vh,28.f),w,h);
 }
 #endif
 

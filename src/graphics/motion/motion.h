@@ -112,6 +112,22 @@ void ReqPlayerAnime(u_char flame);
 void ReqEnemyAnime(u_char work_no, u_char flame);
 void motSetAnime(ANI_CTRL *ani_ctrl, ANI_CODE **tbl, int req_no);
 void* GetFileInPak(void *pak_head, int num);
+#ifdef __vita__
+// Sub-object draws start at file 1. Sizes are bytes, including zero,
+// and each member (including file 0) has its own 16-byte header.
+struct MpkCursor
+{
+    char *header;
+    explicit MpkCursor(void *pack) : header(static_cast<char *>(pack)+16) {}
+    void *next()
+    {
+        int bytes;
+        __builtin_memcpy(&bytes,header,sizeof(bytes));
+        header+=16+bytes;
+        return header+16;
+    }
+};
+#endif
 u_int* GetPakTaleAddr(void *pak_head);
 void GetMdlNeckPos(sceVu0FVECTOR pos, ANI_CTRL *ani_ctrl, u_short mdl_no);
 u_int GetMdlBonePos(sceVu0FVECTOR *pos, u_char work_no);

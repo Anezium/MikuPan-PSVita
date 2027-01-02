@@ -2938,17 +2938,22 @@ static void Gra3dEnemyPrepWeightedSkin(ANI_CTRL *ani_ctrl, u_int *model,
         return;
     }
 
-    // Avoid repeatedly walking the pack. Keep common packs on the stack.
-    u_int *local[32];
+    // Keep an exact prefix. Oversized packs rewalk only when the prefix
+    // did not already find an alias. No allocation on the skin worker.
+    u_int *resolved[32];
     const u_int obj_num = ani_ctrl->mpk_p[0];
-    u_int **resolved = obj_num <= 32 ? local : (u_int **)calloc(obj_num, sizeof(*local));
-    if (!resolved)
-        return; // Optional prep only. Unprepared models use synchronous skinning.
-
+#ifdef __vita__
+    MpkCursor cursor(ani_ctrl->mpk_p);
+#endif
     for (u_int i = 1; i < obj_num; ++i)
     {
+#ifdef __vita__
+        u_int *sub_obj = (MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_MPK_CURSOR)
+            ? (u_int *)GetFileInPak(ani_ctrl->mpk_p, i) : static_cast<u_int *>(cursor.next());
+#else
         u_int *sub_obj = (u_int *)GetFileInPak(ani_ctrl->mpk_p, i);
-        resolved[i] = sub_obj;
+#endif
+        if (i<32) resolved[i] = sub_obj;
         if (!sub_obj || sub_obj == model)
             continue;
 #if MIKUPAN_VITA_HARDWARE
@@ -2959,13 +2964,23 @@ static void Gra3dEnemyPrepWeightedSkin(ANI_CTRL *ani_ctrl, u_int *model,
 #endif
 
         bool duplicate = false;
-        for (u_int k = 1; k < i && !duplicate; ++k)
+        for (u_int k = 1; k < i && k < 32 && !duplicate; ++k)
             duplicate = sub_obj == resolved[k];
+        if (!duplicate && i>32) {
+#ifdef __vita__
+            MpkCursor prior(ani_ctrl->mpk_p);
+            for (u_int k=1;k<i && !duplicate;++k) {
+                void *p=prior.next();
+                duplicate=k>=32 && sub_obj==p;
+            }
+#else
+            for (u_int k=32;k<i && !duplicate;++k)
+                duplicate=sub_obj==GetFileInPak(ani_ctrl->mpk_p,k);
+#endif
+        }
         if (!duplicate)
             MikuPan_SgPrepAsyncEnemyWeightedSkin(sub_obj, cp, frame);
     }
-    if (resolved != local)
-        free(resolved);
 }
 
 static void Gra3dEnemyPrepWorker(void *ctx)

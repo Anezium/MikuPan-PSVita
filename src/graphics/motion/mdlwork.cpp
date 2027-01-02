@@ -1,5 +1,6 @@
 #include "mikupan/mikupan_region.h"
 #include "mdlwork.h"
+#include "mikupan/mikupan_vita_finder_diag.h"
 #include "common.h"
 MIKUPAN_NAMESPACE_BEGIN
 #include "data/plyr_file_id.h"// static PLYR_FILE_ID plyr_file_id[];
@@ -117,9 +118,17 @@ void DrawGirlSubObj(u_int *mpk_p, u_char alpha)
     tmpvec[2] = 0.0f;
     tmpvec[3] = 0.0f;
 
+#ifdef __vita__
+    MpkCursor cursor(mpk_p);
+#endif
     for (i = 1; i < obj_num; i++)
     {
-        hs = (HeaderSection *)GetFileInPak(mpk_p, i);
+#ifdef __vita__
+        if (!(MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_MPK_CURSOR))
+            hs = static_cast<HeaderSection *>(cursor.next());
+        else
+#endif
+            hs = (HeaderSection *)GetFileInPak(mpk_p, i);
 
         switch (i)
         {
@@ -161,11 +170,19 @@ void DrawEneSubObj(u_int *mpk_p, u_char alpha1, u_char alpha2)
     //cp = (SgCOORDUNIT* )mpk_p[10];
     cp = (SgCOORDUNIT*)MikuPan_GetHostAddress(mpk_p[10]);
 
+#ifdef __vita__
+    MpkCursor cursor(mpk_p);
+#endif
     for (i = 1; i < obj_num; i++)
     {
         alpha = i == 1 ? alpha2 : alpha1;
 
-        hs = (HeaderSection *)GetFileInPak(mpk_p, i);
+#ifdef __vita__
+        if (!(MikuPan_VitaFinderSkipMask & MIKUPAN_SKIP_MPK_CURSOR))
+            hs = static_cast<HeaderSection *>(cursor.next());
+        else
+#endif
+            hs = (HeaderSection *)GetFileInPak(mpk_p, i);
         ManmdlSetAlpha(hs, alpha);
         ManTexflush();
         {

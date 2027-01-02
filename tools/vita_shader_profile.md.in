@@ -149,6 +149,9 @@ compare des flottants exacts. Son GXP sert de base à `reassemble_heat` dans
 [le test de parité](../tools/test_vita_shaders_wave2.py). La fonction vérifie
 le SHA-256 de l’entrée avant de réassembler le programme avec `gxptool`.
 Les tests flottants des modes 2 à 5 pilotent directement les branches.
+Aucun prédicat du programme ne porte le modificateur `onceonly`. Le test
+`test_heat_reassembly` vérifie les 85 + 4 instructions et compare le GXP
+réassemblé au fichier livré, octet par octet, avec `GXPTOOL` disponible.
 Les modes 3 à 5 partagent la modulation. Les modes à lecture unique évitent
 de préparer des coordonnées de destination inutilisées. Le bloc de rejet,
 les offsets des uniformes et les cinq registres temporaires sont conservés.

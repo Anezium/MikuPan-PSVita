@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -130,10 +131,9 @@ def reassemble_heat(original, output):
         raise ValueError("Unexpected heat program layout")
 
     # Primary instruction indices in the pinned input. For modes 2 through 5 the
-    # uniform float comparison can feed the branch directly. Keep the
-    # once-only predicate on that test and the original discard sequence.
+    # uniform float comparison feeds the branch directly. Drop the
+    # intermediate byte predicates without changing the discard sequence.
     for pc in (18, 23, 28, 33):
-        code[pc] = code[pc].replace("skipinv", "skipinv onceonly")
         code[pc + 1:pc + 4] = [""] * 3
 
     # Modes 3/4/5 already have their source in r2. Share the modulation
@@ -142,6 +142,10 @@ def reassemble_heat(original, output):
     keep = [i for i, op in enumerate(code) if op and i not in (50, 51, 53, 54, 55, 60, 73)]
     targets = {32: 59, 52: 59}  # mode 4 and mode 5 join mode 3
     for pc in keep:
+        # Strip the flag inherited from the compiler on the four remaining
+        # byte predicates. Leave skipinv and all branch targets intact.
+        if code[pc].startswith("tst.fpsub.u8 "):
+            code[pc] = code[pc].replace(" onceonly", "")
         branch = re.fullmatch(r"(.*br )\+(\d+)", code[pc])
         if branch:
             target = targets.get(pc, pc + int(branch[2]))
@@ -189,6 +193,25 @@ def fragment(name, begin, end, original):
 
 
 class Wave2Tests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("GXPTOOL") or shutil.which("gxptool"),
+                         "set GXPTOOL to check the assembled heat program")
+    def test_heat_reassembly(self):
+        shipped = SHADERS / "heat_haze_f.gxp"
+        with tempfile.TemporaryDirectory(prefix="ff1-heat-") as directory:
+            original = Path(directory) / "base.gxp"
+            original.write_bytes(subprocess.check_output(
+                ["git", "show", "76ce5733:vita/shaders/heat_haze_f.gxp"], cwd=TOOLS))
+            rebuilt = Path(directory) / "heat.gxp"
+            reassemble_heat(original, rebuilt)
+            self.assertEqual(rebuilt.read_bytes(), shipped.read_bytes())
+        text = subprocess.check_output(
+            [os.environ.get("GXPTOOL", "gxptool"), "disasm", shipped], text=True)
+        self.assertEqual(text.count("onceonly"), 0, "unexpected onceonly in heat_haze_f")
+        secondary, primary = text.split("\n.secondary\n")[1].split("\n.primary\n")
+        self.assertEqual((len(primary.strip().splitlines()), len(secondary.strip().splitlines())),
+                         (85, 4))
+        self.assertEqual(len(re.findall(r"tst\.sub\.f32 p0,[^\n]*\n\s*p0 br ", primary)), 4)
+
     def test_fragment_parity(self):
         fragments = [
             *(diffuse(f"mesh_{kind}_spot{count}du_f")

@@ -44,7 +44,7 @@
     },
     "heat_haze_f": {
       "cg_sha256": "284223fc5ac606e4ff323dd4002618e4824a31aa1f8abffaeaa0546b1d99fd6d",
-      "gxp_sha256": "a90dc419b09467d32c97ea313a955bbd97d125683f11cfc57e5cbec68c943625",
+      "gxp_sha256": "19d0c2b1d8df162f15450d26483cf216f2a7b96d12f267ab26a99747ed0e9311",
       "gxp_bytes": 1288,
       "discard": true
     },
